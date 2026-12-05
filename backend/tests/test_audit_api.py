@@ -455,3 +455,76 @@ def test_date_range_password_excel_and_category_exports(client):
         df_exp = pd.read_excel(io.BytesIO(exp.content))
         assert len(df_exp) >= 1
 
+
+def test_vclaim_kunjungan_csv_upload_mapping_and_visits(client: TestClient):
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+
+    csv_content = (
+        "NMR,NOSEP,TGLSEP,RIRJ,NOKARTU,MR,NAMAPESERTA,DIAGNOSA,POLI\n"
+        "1,0290R0271126V000001,2026-11-01,RJ,000248***6165,,NO*******,H81.4,IGD\n"
+        "2,0290R0271126V000002,2026-11-01,RI,000351***2438,12345,AN** NU********,Z03.8,IGD\n"
+    ).encode("utf-8")
+
+    up = client.post(
+        "/uploads",
+        data={"periode": "2026-11", "source_system": "auto", "auto_process": "false"},
+        files={"files": ("data_vclaim_kunjungan.csv", csv_content, "text/csv")},
+        headers=headers,
+    )
+    assert up.status_code == 200, up.text
+    batch = up.json()["uploaded"][0]
+    assert batch["file_type"] == "csv"
+    assert batch["source_system"] == "vclaim"
+
+    prev = client.post(
+        f"/vclaim/preview-mapping/{batch['id']}",
+        json={"password": ""},
+        headers=headers,
+    )
+    assert prev.status_code == 200, prev.text
+    detected = prev.json()["detected_mapping"]
+    assert detected["no_sep"] == "NOSEP"
+    assert detected["no_kartu"] == "NOKARTU"
+    assert detected["nama_pasien"] == "NAMAPESERTA"
+    assert detected["jenis_pelayanan"] == "RIRJ"
+    assert detected["tgl_sep"] == "TGLSEP"
+    assert detected["no_rm"] == "MR"
+    assert detected["diagnosa_awal"] == "DIAGNOSA"
+    assert detected["poli_tujuan"] == "POLI"
+
+    imp = client.post(
+        "/vclaim/import",
+        json={"batch_id": batch["id"], "column_mapping": detected},
+        headers=headers,
+    )
+    assert imp.status_code == 200, imp.text
+    assert imp.json()["success_rows"] == 2
+
+    res_rj = client.get(
+        "/vclaim/visits?jenis_pelayanan=RJ&search=0290R0271126V000001",
+        headers=headers,
+    )
+    assert res_rj.status_code == 200, res_rj.text
+    items_rj = res_rj.json()["items"]
+    assert len(items_rj) == 1
+    v1 = items_rj[0]
+    assert v1["no_sep"] == "0290R0271126V000001"
+    assert v1["no_kartu"] == "000248***6165"
+    assert v1["nama_pasien"] == "NO*******"
+    assert v1["jenis_pelayanan"] == "Rawat Jalan"
+    assert v1["tgl_sep"] == "2026-11-01"
+    assert v1["diagnosa_awal"] == "H81.4"
+    assert v1["poli_tujuan"] == "IGD"
+    assert v1["kelas_rawat"] == ""
+
+    res_ri = client.get(
+        "/vclaim/visits?jenis_pelayanan=RI&search=0290R0271126V000002",
+        headers=headers,
+    )
+    assert res_ri.status_code == 200, res_ri.text
+    items_ri = res_ri.json()["items"]
+    assert len(items_ri) == 1
+    assert items_ri[0]["jenis_pelayanan"] == "Rawat Inap"
+    assert items_ri[0]["no_rm"] == "12345"
+

@@ -30,8 +30,8 @@ def _build_vclaim_preview(
         UploadBatch.id == batch_id,
         UploadBatch.facility_id == current_user.facility_id,
     ).first()
-    if not batch or batch.file_type != "excel":
-        raise HTTPException(status_code=404, detail="File Excel V-Claim tidak ditemukan.")
+    if not batch or batch.file_type not in {"excel", "csv"}:
+        raise HTTPException(status_code=404, detail="File Excel/CSV V-Claim tidak ditemukan.")
 
     raw = decrypt_file(Path(batch.encrypted_path))
     try:
@@ -93,8 +93,8 @@ def import_vclaim(
         UploadBatch.id == payload.batch_id,
         UploadBatch.facility_id == current_user.facility_id,
     ).first()
-    if not batch or batch.file_type != "excel":
-        raise HTTPException(status_code=404, detail="Batch Excel V-Claim tidak ditemukan.")
+    if not batch or batch.file_type not in {"excel", "csv"}:
+        raise HTTPException(status_code=404, detail="Batch Excel/CSV V-Claim tidak ditemukan.")
 
     res = process_upload_batch(
         db,
@@ -164,7 +164,13 @@ def list_vclaim_visits(
     if tanggal_akhir:
         q = q.filter(VclaimVisit.tgl_sep != "", VclaimVisit.tgl_sep <= tanggal_akhir.strip())
     if jenis_pelayanan and jenis_pelayanan != "all":
-        q = q.filter(VclaimVisit.jenis_pelayanan == jenis_pelayanan)
+        jp = jenis_pelayanan.strip()
+        if jp.upper() in {"RI", "RAWAT INAP"}:
+            q = q.filter(VclaimVisit.jenis_pelayanan.in_(["RI", "Rawat Inap"]))
+        elif jp.upper() in {"RJ", "RAWAT JALAN"}:
+            q = q.filter(VclaimVisit.jenis_pelayanan.in_(["RJ", "Rawat Jalan"]))
+        else:
+            q = q.filter(VclaimVisit.jenis_pelayanan == jp)
     if search:
         like = f"%{search.strip()}%"
         q = q.filter(
@@ -181,7 +187,9 @@ def list_vclaim_visits(
     allowed_sort = {
         "id": VclaimVisit.id,
         "no_sep": VclaimVisit.no_sep,
+        "no_kartu": VclaimVisit.no_kartu,
         "nama_pasien": VclaimVisit.nama_pasien,
+        "jenis_pelayanan": VclaimVisit.jenis_pelayanan,
         "tgl_sep": VclaimVisit.tgl_sep,
         "biaya_diajukan": VclaimVisit.biaya_diajukan,
     }

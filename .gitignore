@@ -1,2 +1,16 @@
 frontend/node_modules/ 
 my-app/node_modules/ 
+
+frontend/.next/
+backend/data/
+backend/tests/test_uploads/
+__pycache__/
+*.py[cod]
+*.db
+*.sqlite
+*.sqlite3
+frontend/tsconfig.tsbuildinfo
+**/
+**/__pycache__/
+*.pyc
+*.pyo

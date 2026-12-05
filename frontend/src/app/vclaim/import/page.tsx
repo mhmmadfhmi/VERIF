@@ -26,7 +26,7 @@ const FIELD_LABELS: Record<string, string> = {
   tgl_sep: "Tanggal SEP / Kunjungan",
   tgl_pulang: "Tanggal Pulang",
   poli_tujuan: "Poli Tujuan",
-  jenis_pelayanan: "Jenis Pelayanan",
+  jenis_pelayanan: "Layanan (RI / RJ)",
   kelas_rawat: "Kelas Rawat",
   diagnosa_awal: "Diagnosa Awal (ICD-10)",
   faskes_perujuk: "Faskes Perujuk",
@@ -139,10 +139,10 @@ export default function VclaimImportPage() {
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold text-slate-900">
-          Import V-Claim (Excel)
+          Import V-Claim (Excel / CSV)
         </h1>
         <p className="mt-1 text-sm text-slate-500">
-          Unggah Excel ekspor V-Claim (.xls / .xlsx), periksa pemetaan kolom
+          Unggah file ekspor Data V-Claim Kunjungan (.xls / .xlsx / .csv), periksa pemetaan kolom
           otomatis, dan lakukan koreksi manual sebelum impor final.
         </p>
       </div>
@@ -163,11 +163,11 @@ export default function VclaimImportPage() {
             </div>
             <div>
               <label className="block text-xs font-semibold uppercase text-slate-600">
-                File Excel V-Claim (.xls / .xlsx)
+                File Data V-Claim (.xls / .xlsx / .csv)
               </label>
               <input
                 type="file"
-                accept=".xls,.xlsx"
+                accept=".xls,.xlsx,.csv"
                 disabled={!canEdit}
                 onChange={(e) => {
                   setFile(e.target.files?.[0] || null);

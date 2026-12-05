@@ -98,6 +98,7 @@ export default function UploadPage() {
     maxSize: 50 * 1024 * 1024,
     accept: {
       "text/plain": [".txt"],
+      "text/csv": [".csv"],
       "application/vnd.ms-excel": [".xls"],
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [
         ".xlsx",
@@ -135,6 +136,8 @@ export default function UploadPage() {
       setSelectedFiles([]);
       queryClient.invalidateQueries({ queryKey: ["uploads-history"] });
       queryClient.invalidateQueries({ queryKey: ["validation-summary"] });
+      queryClient.invalidateQueries({ queryKey: ["vclaim-visits"] });
+      queryClient.invalidateQueries({ queryKey: ["eklaim-claims"] });
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "Gagal mengunggah");
     } finally {
@@ -178,7 +181,7 @@ export default function UploadPage() {
             Upload File Klaim &amp; Dokumen
           </h1>
           <p className="mt-1 text-sm text-slate-500">
-            Unggah banyak file sekaligus: TXT E-Klaim, Excel V-Claim (.xls/.xlsx),
+            Unggah banyak file sekaligus: TXT E-Klaim, Excel/CSV V-Claim (.xls/.xlsx/.csv),
             dan PDF Rekam Medis / SEP.
           </p>
         </div>
@@ -225,9 +228,9 @@ export default function UploadPage() {
               onChange={(e) => setSourceSystem(e.target.value)}
               className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
             >
-              <option value="auto">Deteksi Otomatis (.txt → E-Klaim, .xlsx → V-Claim, .pdf → Dokumen)</option>
+              <option value="auto">Deteksi Otomatis (.txt → E-Klaim, .xlsx/.xls/.csv → V-Claim, .pdf → Dokumen)</option>
               <option value="eklaim">E-Klaim (TXT)</option>
-              <option value="vclaim">V-Claim (Excel)</option>
+              <option value="vclaim">V-Claim (Excel / CSV)</option>
               <option value="dokumen">Rekam Medis / SEP (PDF)</option>
             </select>
           </div>
@@ -259,7 +262,7 @@ export default function UploadPage() {
             Seret &amp; lepaskan file ke sini, atau klik untuk memilih file
           </p>
           <p className="mt-1 text-xs text-slate-500">
-            Mendukung multi-file `.txt`, `.xls`, `.xlsx`, dan `.pdf` (maksimal 50 MB per file). File dienkripsi saat disimpan.
+            Mendukung multi-file `.txt`, `.xls`, `.xlsx`, `.csv`, dan `.pdf` (maksimal 50 MB per file). File dienkripsi saat disimpan.
           </p>
         </div>
 
@@ -297,7 +300,7 @@ export default function UploadPage() {
                   className="flex items-center justify-between px-3 py-2 text-sm"
                 >
                   <div className="flex items-center gap-2">
-                    {f.name.endsWith(".xlsx") || f.name.endsWith(".xls") ? (
+                    {f.name.endsWith(".xlsx") || f.name.endsWith(".xls") || f.name.endsWith(".csv") ? (
                       <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
                     ) : (
                       <FileText className="h-4 w-4 text-bpjs-600" />

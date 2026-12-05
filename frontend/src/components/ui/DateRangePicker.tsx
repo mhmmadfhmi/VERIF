@@ -145,16 +145,9 @@ export function DateRangePicker({
     }
   }
 
-  const rightYear = viewMonth0 === 11 ? viewYear + 1 : viewYear;
-  const rightMonth0 = viewMonth0 === 11 ? 0 : viewMonth0 + 1;
-
-  const leftCells = useMemo(
+  const monthCells = useMemo(
     () => buildMonthGrid(viewYear, viewMonth0),
     [viewYear, viewMonth0]
-  );
-  const rightCells = useMemo(
-    () => buildMonthGrid(rightYear, rightMonth0),
-    [rightYear, rightMonth0]
   );
 
   function handleDayClick(iso: string) {
@@ -216,7 +209,7 @@ export function DateRangePicker({
     showNext: boolean
   ) {
     return (
-      <div className="w-[248px]">
+      <div className="w-full">
         <div className="mb-2 flex items-center justify-between px-1">
           {showPrev ? (
             <button
@@ -324,58 +317,59 @@ export function DateRangePicker({
       </div>
 
       {open && (
-        <div className="absolute right-0 z-40 mt-2 w-[548px] max-w-[95vw] rounded-xl border border-slate-200 bg-white p-3.5 shadow-xl">
-          {/* Header date inputs + Apply / Cancel matching reference screenshot */}
-          <div className="mb-3 flex flex-wrap items-center gap-2 border-b border-slate-100 pb-3">
-            <div className="relative flex-1 min-w-[140px]">
-              <Calendar className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-500" />
-              <input
-                type="text"
-                value={draftStart}
-                placeholder="YYYY-MM-DD"
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setDraftStart(val);
-                  const p = parseIsoDate(val);
-                  if (p) {
-                    setViewYear(p.getFullYear());
-                    setViewMonth0(p.getMonth());
-                  }
-                }}
-                className="w-full rounded-md border border-blue-500 py-1.5 pl-8 pr-2 text-xs font-medium text-slate-800 focus:outline-none"
-              />
+        <div className="absolute right-0 z-40 mt-2 w-[310px] max-w-[95vw] rounded-xl border border-slate-200 bg-white p-3.5 shadow-xl">
+          {/* Header date inputs + Apply / Cancel */}
+          <div className="mb-3 space-y-2 border-b border-slate-100 pb-3">
+            <div className="grid grid-cols-2 gap-2">
+              <div className="relative">
+                <Calendar className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-500" />
+                <input
+                  type="text"
+                  value={draftStart}
+                  placeholder="YYYY-MM-DD"
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setDraftStart(val);
+                    const p = parseIsoDate(val);
+                    if (p) {
+                      setViewYear(p.getFullYear());
+                      setViewMonth0(p.getMonth());
+                    }
+                  }}
+                  className="w-full rounded-md border border-blue-500 py-1.5 pl-8 pr-2 text-xs font-medium text-slate-800 focus:outline-none"
+                />
+              </div>
+              <div className="relative">
+                <Calendar className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-500" />
+                <input
+                  type="text"
+                  value={draftEnd}
+                  placeholder="YYYY-MM-DD"
+                  onChange={(e) => setDraftEnd(e.target.value)}
+                  className="w-full rounded-md border border-slate-300 py-1.5 pl-8 pr-2 text-xs font-medium text-slate-800 focus:border-blue-500 focus:outline-none"
+                />
+              </div>
             </div>
-            <div className="relative flex-1 min-w-[140px]">
-              <Calendar className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-500" />
-              <input
-                type="text"
-                value={draftEnd}
-                placeholder="YYYY-MM-DD"
-                onChange={(e) => setDraftEnd(e.target.value)}
-                className="w-full rounded-md border border-slate-300 py-1.5 pl-8 pr-2 text-xs font-medium text-slate-800 focus:border-blue-500 focus:outline-none"
-              />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={handleApply}
+                className="rounded-md bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+              >
+                Apply
+              </button>
+              <button
+                type="button"
+                onClick={handleCancel}
+                className="rounded-md border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-200"
+              >
+                Cancel
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={handleApply}
-              className="rounded-md bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
-            >
-              Apply
-            </button>
-            <button
-              type="button"
-              onClick={handleCancel}
-              className="rounded-md border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-200"
-            >
-              Cancel
-            </button>
           </div>
 
-          {/* Dual Month Calendar Grid */}
-          <div className="flex flex-col gap-4 sm:flex-row sm:justify-between">
-            {renderMonth(viewYear, viewMonth0, leftCells, true, false)}
-            {renderMonth(rightYear, rightMonth0, rightCells, false, true)}
-          </div>
+          {/* Single Month Calendar Grid */}
+          {renderMonth(viewYear, viewMonth0, monthCells, true, true)}
         </div>
       )}
     </div>

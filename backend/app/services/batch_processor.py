@@ -55,7 +55,7 @@ def process_upload_batch(
             batch.error_rows = len(errors)
             batch.error_report = errors
 
-        elif batch.file_type == "excel" or batch.source_system == "vclaim":
+        elif batch.file_type in {"excel", "csv"} or batch.source_system == "vclaim":
             visits, errors, active_mapping, _columns = parse_vclaim_excel(
                 raw_bytes,
                 batch.filename,

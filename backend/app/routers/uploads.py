@@ -20,6 +20,7 @@ ALLOWED_EXTENSIONS = {
     ".txt": "txt",
     ".xls": "excel",
     ".xlsx": "excel",
+    ".csv": "csv",
     ".pdf": "pdf",
 }
 
@@ -78,7 +79,7 @@ async def upload_files(
         if ext not in ALLOWED_EXTENSIONS:
             raise HTTPException(
                 status_code=400,
-                detail=f"Format file '{filename}' tidak didukung. Gunakan file .txt, .xls, .xlsx, atau .pdf.",
+                detail=f"Format file '{filename}' tidak didukung. Gunakan file .txt, .xls, .xlsx, .csv, atau .pdf.",
             )
 
         raw_bytes = await f.read()
@@ -95,7 +96,7 @@ async def upload_files(
         if eff_source == "auto":
             if file_type == "txt":
                 eff_source = "eklaim"
-            elif file_type == "excel":
+            elif file_type in {"excel", "csv"}:
                 eff_source = "vclaim"
             else:
                 eff_source = "dokumen"
@@ -265,6 +266,7 @@ def download_decrypted_file(
     media_map = {
         "pdf": "application/pdf",
         "txt": "text/plain; charset=utf-8",
+        "csv": "text/csv; charset=utf-8",
         "excel": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     }
     return Response(

@@ -3,7 +3,7 @@
 import React, { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ColumnDef } from "@tanstack/react-table";
-import { Search, X } from "lucide-react";
+import { RefreshCw, Search, X } from "lucide-react";
 import { apiFetch, formatRupiah } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { VirtualizedDataTable } from "@/components/VirtualizedDataTable";
@@ -62,9 +62,13 @@ export default function EklaimClaimsPage() {
   const [tanggalAkhir, setTanggalAkhir] = useState("");
   const [selected, setSelected] = useState<EklaimClaim | null>(null);
 
-  const { data, isLoading } = useQuery<{ total: number; items: EklaimClaim[] }>({
+  const { data, isLoading, isFetching, refetch } = useQuery<{
+    total: number;
+    items: EklaimClaim[];
+  }>({
     queryKey: ["eklaim-claims", tanggalAwal, tanggalAkhir, jenisRawat, search],
     enabled: isAdmin,
+    refetchOnMount: "always",
     queryFn: () => {
       const qs = new URLSearchParams();
       if (tanggalAwal) qs.set("tanggal_awal", tanggalAwal);
@@ -196,6 +200,15 @@ export default function EklaimClaimsPage() {
             tervirtualisasi (klik baris untuk detail).
           </p>
         </div>
+        <button
+          type="button"
+          onClick={() => refetch()}
+          disabled={isFetching}
+          className="inline-flex items-center gap-1.5 self-start rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} />
+          {isFetching ? "Memuat..." : "Refresh"}
+        </button>
       </div>
 
       <Card className="flex flex-wrap items-center gap-3 p-4">

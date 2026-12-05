@@ -110,12 +110,12 @@ DISCHARGE_STATUS_MAP = {
 VCLAIM_CANONICAL_FIELDS = {
     "no_sep": ["no_sep", "no. sep", "nosep", "nomor sep", "sep"],
     "no_kartu": ["no_kartu", "no. kartu", "nokartu", "no kartu bpjs", "noka", "no peserta"],
-    "no_rm": ["no_rm", "no. rm", "norm", "no mr", "rekam medis"],
-    "nama_pasien": ["nama_pasien", "nama peserta", "nama pasien", "nama"],
-    "tgl_sep": ["tgl_sep", "tgl. sep", "tanggal sep", "tgl kunjungan", "tgl masuk", "tgl pelayanan"],
-    "tgl_pulang": ["tgl_pulang", "tgl. pulang", "tanggal pulang", "tgl keluar"],
+    "no_rm": ["no_rm", "no. rm", "norm", "no mr", "mr", "rekam medis"],
+    "nama_pasien": ["nama_pasien", "nama peserta", "namapeserta", "nama pasien", "nama"],
+    "tgl_sep": ["tgl_sep", "tgl. sep", "tglsep", "tanggal sep", "tgl kunjungan", "tgl masuk", "tgl pelayanan"],
+    "tgl_pulang": ["tgl_pulang", "tgl. pulang", "tglpulang", "tanggal pulang", "tgl keluar"],
     "poli_tujuan": ["poli_tujuan", "poli", "poliklinik", "poli tujuan", "instalasi"],
-    "jenis_pelayanan": ["jenis_pelayanan", "jenis rawat", "pelayanan", "jns pelayanan"],
+    "jenis_pelayanan": ["jenis_pelayanan", "jenis rawat", "pelayanan", "layanan", "jns pelayanan", "rirj", "ri/rj"],
     "kelas_rawat": ["kelas_rawat", "kelas", "hak kelas", "kls rawat"],
     "diagnosa_awal": ["diagnosa_awal", "diagnosa", "diag awal", "kode icd", "icd10"],
     "faskes_perujuk": ["faskes_perujuk", "perujuk", "ppk perujuk", "asal rujukan"],
@@ -471,16 +471,38 @@ def _decrypt_excel_if_needed(raw_bytes: bytes, password: str = "") -> bytes:
         return raw_bytes
 
 
+def _read_csv_dataframe(raw_bytes: bytes) -> pd.DataFrame:
+    try:
+        text = raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw_bytes.decode("latin-1", errors="replace")
+    try:
+        df = pd.read_csv(io.StringIO(text), sep=None, engine="python", dtype=str)
+    except Exception:
+        df = pd.read_csv(io.StringIO(text), dtype=str)
+    df = df.dropna(how="all")
+    df.columns = [str(c).strip() for c in df.columns]
+    return df
+
+
 def read_excel_dataframe(
     raw_bytes: bytes, filename: str = "", password: str = ""
 ) -> pd.DataFrame:
-    raw_bytes = _decrypt_excel_if_needed(raw_bytes, password=password)
     ext = filename.lower().split(".")[-1] if "." in filename else "xlsx"
+    if ext == "csv":
+        return _read_csv_dataframe(raw_bytes)
+    raw_bytes = _decrypt_excel_if_needed(raw_bytes, password=password)
     engine = "xlrd" if ext == "xls" else "openpyxl"
     try:
         df = pd.read_excel(io.BytesIO(raw_bytes), engine=engine, dtype=str)
     except Exception:
-        df = pd.read_excel(io.BytesIO(raw_bytes), dtype=str)
+        try:
+            df = pd.read_excel(io.BytesIO(raw_bytes), dtype=str)
+        except Exception:
+            # Handle plain CSV text exported with an .xls extension
+            if b"\x00" not in raw_bytes[:512] and (b"," in raw_bytes[:512] or b";" in raw_bytes[:512]):
+                return _read_csv_dataframe(raw_bytes)
+            raise
     df = df.dropna(how="all")
     df.columns = [str(c).strip() for c in df.columns]
     return df
@@ -552,6 +574,15 @@ def parse_vclaim_excel(
             })
             continue
 
+        raw_layanan = get_field("jenis_pelayanan").strip()
+        layanan_up = raw_layanan.upper()
+        if layanan_up in {"1", "RI", "RAWAT INAP", "INAP"}:
+            jenis_pelayanan = "Rawat Inap"
+        elif layanan_up in {"2", "RJ", "RAWAT JALAN", "JALAN"}:
+            jenis_pelayanan = "Rawat Jalan"
+        else:
+            jenis_pelayanan = raw_layanan
+
         parsed.append({
             "no_sep": no_sep,
             "no_kartu": get_field("no_kartu"),
@@ -560,12 +591,12 @@ def parse_vclaim_excel(
             "tgl_sep": _normalize_date(get_field("tgl_sep")),
             "tgl_pulang": _normalize_date(get_field("tgl_pulang")),
             "poli_tujuan": get_field("poli_tujuan"),
-            "jenis_pelayanan": get_field("jenis_pelayanan", "Rawat Inap"),
-            "kelas_rawat": get_field("kelas_rawat", "3"),
+            "jenis_pelayanan": jenis_pelayanan,
+            "kelas_rawat": get_field("kelas_rawat"),
             "diagnosa_awal": get_field("diagnosa_awal").upper(),
             "faskes_perujuk": get_field("faskes_perujuk"),
             "dpjp": get_field("dpjp"),
-            "status_klaim": get_field("status_klaim", "Siap Kirim"),
+            "status_klaim": get_field("status_klaim"),
             "biaya_diajukan": _parse_float(get_field("biaya_diajukan")),
             "biaya_disetujui": _parse_float(get_field("biaya_disetujui")),
             "pcare_kode_faskes": get_field("pcare_kode_faskes"),

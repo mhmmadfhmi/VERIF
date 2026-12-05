@@ -3,8 +3,8 @@
 import React, { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ColumnDef } from "@tanstack/react-table";
-import { Search } from "lucide-react";
-import { apiFetch, formatRupiah } from "@/lib/api";
+import { RefreshCw, Search, X } from "lucide-react";
+import { apiFetch } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { VirtualizedDataTable } from "@/components/VirtualizedDataTable";
 import { DateRangePicker } from "@/components/ui/DateRangePicker";
@@ -36,16 +36,23 @@ export default function VclaimVisitsPage() {
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";
   const [search, setSearch] = useState("");
+  const [jenisPelayanan, setJenisPelayanan] = useState("all");
   const [tanggalAwal, setTanggalAwal] = useState("");
   const [tanggalAkhir, setTanggalAkhir] = useState("");
+  const [selected, setSelected] = useState<VclaimVisit | null>(null);
 
-  const { data, isLoading } = useQuery<{ total: number; items: VclaimVisit[] }>({
-    queryKey: ["vclaim-visits", tanggalAwal, tanggalAkhir, search],
+  const { data, isLoading, isFetching, refetch } = useQuery<{
+    total: number;
+    items: VclaimVisit[];
+  }>({
+    queryKey: ["vclaim-visits", tanggalAwal, tanggalAkhir, jenisPelayanan, search],
     enabled: isAdmin,
+    refetchOnMount: "always",
     queryFn: () => {
       const qs = new URLSearchParams();
       if (tanggalAwal) qs.set("tanggal_awal", tanggalAwal);
       if (tanggalAkhir) qs.set("tanggal_akhir", tanggalAkhir);
+      if (jenisPelayanan !== "all") qs.set("jenis_pelayanan", jenisPelayanan);
       if (search.trim()) qs.set("search", search.trim());
       qs.set("limit", "2000");
       return apiFetch<{ total: number; items: VclaimVisit[] }>(
@@ -60,86 +67,57 @@ export default function VclaimVisitsPage() {
         accessorKey: "no_sep",
         header: "No. SEP",
         cell: ({ row }) => (
-          <div>
-            <div className="font-mono text-xs font-semibold text-slate-900">
-              {row.original.no_sep}
-            </div>
-            <div className="text-[11px] text-slate-500">
-              {row.original.tgl_sep} s/d {row.original.tgl_pulang || "-"}
-            </div>
-          </div>
+          <span className="font-mono text-xs font-semibold text-slate-900">
+            {row.original.no_sep}
+          </span>
+        ),
+      },
+      {
+        accessorKey: "no_kartu",
+        header: "No. Kartu",
+        cell: ({ row }) => (
+          <span className="font-mono text-xs text-slate-700">
+            {row.original.no_kartu || "-"}
+          </span>
         ),
       },
       {
         accessorKey: "nama_pasien",
-        header: "Peserta",
+        header: "Nama",
         cell: ({ row }) => (
-          <div>
-            <div className="font-medium text-slate-900">
-              {row.original.nama_pasien}
-            </div>
-            <div className="text-xs text-slate-500">
-              Kartu: {row.original.no_kartu || "-"}
-            </div>
-          </div>
+          <span className="font-medium text-slate-900">
+            {row.original.nama_pasien || "-"}
+          </span>
         ),
       },
       {
-        accessorKey: "poli_tujuan",
-        header: "Poli / Pelayanan",
-        cell: ({ row }) => (
-          <div className="text-xs">
-            <div className="font-medium text-slate-800">
-              {row.original.poli_tujuan || "-"}
-            </div>
-            <div className="text-slate-500">
-              {row.original.jenis_pelayanan} (Kls {row.original.kelas_rawat})
-            </div>
-          </div>
-        ),
+        accessorKey: "jenis_pelayanan",
+        header: "Layanan",
+        cell: ({ row }) => {
+          const val = row.original.jenis_pelayanan || "-";
+          const isRj = val === "RJ" || val.toLowerCase().includes("jalan");
+          const isRi = val === "RI" || val.toLowerCase().includes("inap");
+          const badgeClass = isRj
+            ? "bg-sky-50 text-sky-700 border-sky-200"
+            : isRi
+            ? "bg-indigo-50 text-indigo-700 border-indigo-200"
+            : "bg-slate-100 text-slate-700 border-slate-200";
+          return (
+            <span
+              className={`inline-flex rounded-md border px-2 py-0.5 text-xs font-semibold ${badgeClass}`}
+            >
+              {val}
+            </span>
+          );
+        },
       },
       {
-        accessorKey: "diagnosa_awal",
-        header: "Diagnosa SEP & PCare",
+        accessorKey: "tgl_sep",
+        header: "Tgl SEP",
         cell: ({ row }) => (
-          <div className="text-xs">
-            <div>
-              SEP:{" "}
-              <span className="font-mono font-bold text-bpjs-700">
-                {row.original.diagnosa_awal || "-"}
-              </span>
-            </div>
-            <div className="text-slate-500">
-              PCare:{" "}
-              <span className="font-mono">
-                {row.original.pcare_diagnosa || "-"}
-              </span>
-            </div>
-          </div>
-        ),
-      },
-      {
-        accessorKey: "faskes_perujuk",
-        header: "Perujuk & DPJP",
-        cell: ({ row }) => (
-          <div className="text-xs">
-            <div className="text-slate-800">
-              {row.original.faskes_perujuk || "-"}
-            </div>
-            <div className="text-slate-500">{row.original.dpjp || "-"}</div>
-          </div>
-        ),
-      },
-      {
-        accessorKey: "biaya_diajukan",
-        header: "Biaya / Status",
-        cell: ({ row }) => (
-          <div className="text-xs">
-            <div className="font-semibold text-slate-900">
-              {formatRupiah(row.original.biaya_diajukan)}
-            </div>
-            <div className="text-slate-500">{row.original.status_klaim}</div>
-          </div>
+          <span className="font-mono text-xs text-slate-700">
+            {row.original.tgl_sep || "-"}
+          </span>
         ),
       },
     ],
@@ -159,13 +137,24 @@ export default function VclaimVisitsPage() {
 
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900">
-          Data Kunjungan V-Claim
-        </h1>
-        <p className="mt-1 text-sm text-slate-500">
-          Menampilkan {data?.total ?? 0} data kunjungan V-Claim hasil impor Excel.
-        </p>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">
+            Data Kunjungan V-Claim
+          </h1>
+          <p className="mt-1 text-sm text-slate-500">
+            Menampilkan {data?.total ?? 0} data kunjungan V-Claim (klik baris untuk detail).
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => refetch()}
+          disabled={isFetching}
+          className="inline-flex items-center gap-1.5 self-start rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} />
+          {isFetching ? "Memuat..." : "Refresh"}
+        </button>
       </div>
 
       <Card className="flex flex-wrap items-center gap-3 p-4">
@@ -173,7 +162,7 @@ export default function VclaimVisitsPage() {
           <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
           <input
             type="text"
-            placeholder="Cari No. SEP, peserta, diagnosa, atau poli..."
+            placeholder="Cari No. SEP, No. Kartu, nama, diagnosa, atau poli..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm focus:border-bpjs-500 focus:outline-none"
@@ -190,12 +179,22 @@ export default function VclaimVisitsPage() {
             }}
           />
         </div>
-        {(tanggalAwal || tanggalAkhir || search) && (
+        <select
+          value={jenisPelayanan}
+          onChange={(e) => setJenisPelayanan(e.target.value)}
+          className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+        >
+          <option value="all">Semua Layanan</option>
+          <option value="RJ">Rawat Jalan (RJ)</option>
+          <option value="RI">Rawat Inap (RI)</option>
+        </select>
+        {(tanggalAwal || tanggalAkhir || jenisPelayanan !== "all" || search) && (
           <button
             type="button"
             onClick={() => {
               setTanggalAwal("");
               setTanggalAkhir("");
+              setJenisPelayanan("all");
               setSearch("");
             }}
             className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
@@ -210,7 +209,80 @@ export default function VclaimVisitsPage() {
           Memuat data kunjungan V-Claim...
         </div>
       ) : (
-        <VirtualizedDataTable data={data?.items || []} columns={columns} />
+        <VirtualizedDataTable
+          data={data?.items || []}
+          columns={columns}
+          onRowClick={(row) => setSelected(row)}
+        />
+      )}
+
+      {selected && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/40">
+          <div className="h-full w-full max-w-lg overflow-y-auto bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-4">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">
+                  Detail Kunjungan {selected.no_sep}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  {selected.nama_pasien || "-"} • Kartu {selected.no_kartu || "-"}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelected(null)}
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <dl className="mt-5 grid grid-cols-2 gap-4 text-sm">
+              <div>
+                <dt className="text-xs text-slate-500">No. SEP</dt>
+                <dd className="font-mono font-semibold">{selected.no_sep}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-slate-500">No. Kartu BPJS</dt>
+                <dd className="font-mono font-semibold">{selected.no_kartu || "-"}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-slate-500">Nama Peserta</dt>
+                <dd className="font-medium">{selected.nama_pasien || "-"}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-slate-500">No. RM</dt>
+                <dd className="font-mono">{selected.no_rm || "-"}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-slate-500">Layanan</dt>
+                <dd className="font-medium">{selected.jenis_pelayanan || "-"}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-slate-500">Tgl SEP</dt>
+                <dd className="font-mono">{selected.tgl_sep || "-"}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-slate-500">Poli Tujuan</dt>
+                <dd>{selected.poli_tujuan || "-"}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-slate-500">Diagnosa Awal</dt>
+                <dd className="font-mono font-bold text-bpjs-700">
+                  {selected.diagnosa_awal || "-"}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-xs text-slate-500">Tgl Pulang</dt>
+                <dd className="font-mono">{selected.tgl_pulang || "-"}</dd>
+              </div>
+              <div>
+                <dt className="text-xs text-slate-500">Kelas Rawat</dt>
+                <dd>{selected.kelas_rawat || "-"}</dd>
+              </div>
+            </dl>
+          </div>
+        </div>
       )}
     </div>
   );

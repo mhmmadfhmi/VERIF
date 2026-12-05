@@ -1,0 +1,15 @@
+{
+  "headers": {
+    "x-nextjs-stale-time": "300",
+    "x-nextjs-prerender": "1",
+    "x-next-cache-tags": "_N_T_/layout,_N_T_/vclaim/layout,_N_T_/vclaim/visits/layout,_N_T_/vclaim/visits/page,_N_T_/vclaim/visits"
+  },
+  "routeCache": {
+    "key": "/route-cache/APP_PAGE/70c45ed8bbb1689e79c8063d81f351b25947e8e3cee96b0a4ae0d0de39172d6a/$/vclaim/visits",
+    "owner": {
+      "kind": "APP_PAGE",
+      "sourceRoute": "/vclaim/visits/page"
+    },
+    "isFallback": false
+  }
+}

@@ -1,0 +1,76 @@
+from typing import Optional
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import or_
+from sqlalchemy.orm import Session
+
+from app.database import get_db
+from app.models import MedicalRecordCheck, User
+from app.security import get_current_user
+
+router = APIRouter(prefix="/medical-records", tags=["Kelengkapan Rekam Medis"])
+
+
+@router.get("/checks")
+def list_medical_record_checks(
+    periode: Optional[str] = None,
+    status: Optional[str] = None,
+    search: Optional[str] = None,
+    limit: int = Query(500, le=5000),
+    offset: int = 0,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    q = db.query(MedicalRecordCheck).filter(
+        MedicalRecordCheck.facility_id == current_user.facility_id
+    )
+    if periode:
+        import re
+        p = periode.strip()
+        if re.fullmatch(r"\d{2}-\d{2}-\d{4}", p):
+            dd, mm, yyyy = p.split("-")
+            q = q.filter(MedicalRecordCheck.periode == f"{yyyy}-{mm}")
+        elif re.fullmatch(r"\d{4}-\d{2}-\d{2}", p):
+            q = q.filter(MedicalRecordCheck.periode == p[:7])
+        else:
+            q = q.filter(MedicalRecordCheck.periode == p)
+    if status and status != "all":
+        q = q.filter(MedicalRecordCheck.status == status)
+    if search:
+        like = f"%{search.strip()}%"
+        q = q.filter(
+            or_(
+                MedicalRecordCheck.no_sep.ilike(like),
+                MedicalRecordCheck.nama_pasien.ilike(like),
+                MedicalRecordCheck.no_rm.ilike(like),
+            )
+        )
+
+    total = q.count()
+    items = q.order_by(MedicalRecordCheck.id.desc()).offset(offset).limit(limit).all()
+
+    return {
+        "total": total,
+        "items": [
+            {
+                "id": m.id,
+                "upload_batch_id": m.upload_batch_id,
+                "periode": m.periode,
+                "no_sep": m.no_sep,
+                "no_rm": m.no_rm,
+                "nama_pasien": m.nama_pasien,
+                "status": m.status,
+                "anamnesis_ok": m.anamnesis_ok,
+                "pemeriksaan_fisik_ok": m.pemeriksaan_fisik_ok,
+                "diagnosis_ok": m.diagnosis_ok,
+                "rencana_terapi_ok": m.rencana_terapi_ok,
+                "komponen_kurang": m.komponen_kurang or [],
+                "sheet_checks": m.sheet_checks or {},
+                "extracted_metadata": m.extracted_metadata or {},
+                "confidence_score": m.confidence_score,
+                "ocr_used": m.ocr_used,
+                "extracted_text_preview": m.extracted_text_preview,
+                "catatan": m.catatan,
+            }
+            for m in items
+        ],
+    }

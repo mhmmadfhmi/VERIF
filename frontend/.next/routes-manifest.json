@@ -1,0 +1,128 @@
+{
+  "version": 3,
+  "pages404": true,
+  "caseSensitive": false,
+  "basePath": "",
+  "redirects": [
+    {
+      "source": "/:path+/",
+      "destination": "/:path+",
+      "internal": true,
+      "statusCode": 308,
+      "regex": "^(?:/((?:[^/]+?)(?:/(?:[^/]+?))*))/$"
+    }
+  ],
+  "headers": [],
+  "rewrites": {
+    "beforeFiles": [],
+    "afterFiles": [],
+    "fallback": []
+  },
+  "dynamicRoutes": [
+    {
+      "page": "/validasi/[kategori]",
+      "regex": "^/validasi/([^/]+?)(?:/)?$",
+      "routeKeys": {
+        "nxtPkategori": "nxtPkategori"
+      },
+      "namedRegex": "^/validasi/(?<nxtPkategori>[^/]+?)(?:/)?$"
+    }
+  ],
+  "staticRoutes": [
+    {
+      "page": "/",
+      "regex": "^/(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/(?:/)?$"
+    },
+    {
+      "page": "/_not-found",
+      "regex": "^/_not\\-found(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/_not\\-found(?:/)?$"
+    },
+    {
+      "page": "/eklaim/claims",
+      "regex": "^/eklaim/claims(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/eklaim/claims(?:/)?$"
+    },
+    {
+      "page": "/eklaim/import",
+      "regex": "^/eklaim/import(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/eklaim/import(?:/)?$"
+    },
+    {
+      "page": "/kesesuaian-dokumen",
+      "regex": "^/kesesuaian\\-dokumen(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/kesesuaian\\-dokumen(?:/)?$"
+    },
+    {
+      "page": "/koding",
+      "regex": "^/koding(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/koding(?:/)?$"
+    },
+    {
+      "page": "/laporan",
+      "regex": "^/laporan(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/laporan(?:/)?$"
+    },
+    {
+      "page": "/rekam-medis",
+      "regex": "^/rekam\\-medis(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/rekam\\-medis(?:/)?$"
+    },
+    {
+      "page": "/upload",
+      "regex": "^/upload(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/upload(?:/)?$"
+    },
+    {
+      "page": "/users",
+      "regex": "^/users(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/users(?:/)?$"
+    },
+    {
+      "page": "/validasi/aturan",
+      "regex": "^/validasi/aturan(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/validasi/aturan(?:/)?$"
+    },
+    {
+      "page": "/vclaim/import",
+      "regex": "^/vclaim/import(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/vclaim/import(?:/)?$"
+    },
+    {
+      "page": "/vclaim/visits",
+      "regex": "^/vclaim/visits(?:/)?$",
+      "routeKeys": {},
+      "namedRegex": "^/vclaim/visits(?:/)?$"
+    }
+  ],
+  "dataRoutes": [],
+  "rsc": {
+    "header": "rsc",
+    "varyHeader": "rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch",
+    "prefetchHeader": "next-router-prefetch",
+    "didPostponeHeader": "x-nextjs-postponed",
+    "contentTypeHeader": "text/x-component",
+    "suffix": ".rsc",
+    "prefetchSuffix": ".prefetch.rsc",
+    "prefetchSegmentHeader": "next-router-segment-prefetch",
+    "prefetchSegmentSuffix": ".segment.rsc",
+    "prefetchSegmentDirSuffix": ".segments"
+  },
+  "rewriteHeaders": {
+    "pathHeader": "x-nextjs-rewritten-path",
+    "queryHeader": "x-nextjs-rewritten-query"
+  }
+}

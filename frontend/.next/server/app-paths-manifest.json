@@ -1,0 +1,16 @@
+{
+  "/_not-found/page": "app/_not-found/page.js",
+  "/eklaim/claims/page": "app/eklaim/claims/page.js",
+  "/kesesuaian-dokumen/page": "app/kesesuaian-dokumen/page.js",
+  "/eklaim/import/page": "app/eklaim/import/page.js",
+  "/laporan/page": "app/laporan/page.js",
+  "/koding/page": "app/koding/page.js",
+  "/page": "app/page.js",
+  "/rekam-medis/page": "app/rekam-medis/page.js",
+  "/upload/page": "app/upload/page.js",
+  "/validasi/[kategori]/page": "app/validasi/[kategori]/page.js",
+  "/validasi/aturan/page": "app/validasi/aturan/page.js",
+  "/vclaim/import/page": "app/vclaim/import/page.js",
+  "/vclaim/visits/page": "app/vclaim/visits/page.js",
+  "/users/page": "app/users/page.js"
+}

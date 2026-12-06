@@ -6,8 +6,29 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import MedicalRecordCheck, User
 from app.security import get_current_user
+from app.services.coding_helper import split_merged_diagnosa
 
 router = APIRouter(prefix="/medical-records", tags=["Kelengkapan Rekam Medis"])
+
+
+def _normalize_mr_metadata(meta: dict) -> dict:
+    if not meta:
+        return {}
+    out = dict(meta)
+    if out.get("diagnosa_pengkajian_pdf"):
+        out["diagnosa_pengkajian_pdf"] = split_merged_diagnosa(out["diagnosa_pengkajian_pdf"])
+    if isinstance(out.get("pengkajian_medis"), dict) and out["pengkajian_medis"].get("diagnosis_a"):
+        pm = dict(out["pengkajian_medis"])
+        pm["diagnosis_a"] = split_merged_diagnosa(pm["diagnosis_a"])
+        out["pengkajian_medis"] = pm
+    if isinstance(out.get("pengkajian_medis_list"), list):
+        out["pengkajian_medis_list"] = [
+            {**s, "diagnosis_a": split_merged_diagnosa(s["diagnosis_a"])}
+            if isinstance(s, dict) and s.get("diagnosis_a")
+            else s
+            for s in out["pengkajian_medis_list"]
+        ]
+    return out
 
 
 @router.get("/checks")
@@ -65,7 +86,7 @@ def list_medical_record_checks(
                 "rencana_terapi_ok": m.rencana_terapi_ok,
                 "komponen_kurang": m.komponen_kurang or [],
                 "sheet_checks": m.sheet_checks or {},
-                "extracted_metadata": m.extracted_metadata or {},
+                "extracted_metadata": _normalize_mr_metadata(m.extracted_metadata or {}),
                 "confidence_score": m.confidence_score,
                 "ocr_used": m.ocr_used,
                 "extracted_text_preview": m.extracted_text_preview,

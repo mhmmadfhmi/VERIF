@@ -688,16 +688,11 @@ def _detect_sheet_titles(pages_text: List[str], full_text: str) -> Tuple[Dict[st
 
 
 def _strip_diagnosa_labels(text: str) -> str:
-    """Strip leading 'Diagnosa Primer/Sekunder/Utama/Banding : Diagnosa:' labels."""
+    """Strip leading 'Diagnosa Primer/Sekunder/Utama/Banding : Diagnosa:' labels and split merged diagnoses."""
     if not text:
         return ""
-    cleaned = re.sub(
-        r"^\s*(?:Diagnosa(?:\s+(?:Primer|Sekunder|Utama|Banding))?\s*[:\-]\s*)+",
-        "",
-        text,
-        flags=re.IGNORECASE,
-    ).strip()
-    return cleaned or text.strip()
+    from app.services.coding_helper import split_merged_diagnosa
+    return split_merged_diagnosa(text)
 
 
 def _extract_pengkajian_medis_fields(pengkajian_txt: str, full_text: str, page_num: int = 0) -> Dict[str, Any]:
@@ -738,12 +733,12 @@ def _extract_pengkajian_medis_fields(pengkajian_txt: str, full_text: str, page_n
         src,
         re.IGNORECASE | re.DOTALL,
     )
-    diagnosis_a = _clean_block(diag_a_m)
-    if not diagnosis_a:
+    raw_diag_a = diag_a_m.group(1).strip(" :-\n\t")[:300] if diag_a_m else ""
+    if not raw_diag_a:
         icd10_m = re.search(r"ICD\s*10\s*Utama\s*[:\-]?\s*([^\n]+)", src, re.IGNORECASE)
-        diagnosis_a = icd10_m.group(1).strip() if icd10_m else ""
-    # Remove redundant 'Diagnosa Primer/Sekunder/Utama : Diagnosa:' labels from PDF layout
-    diagnosis_a = _strip_diagnosa_labels(diagnosis_a)
+        raw_diag_a = icd10_m.group(1).strip() if icd10_m else ""
+    # Preserve multi-line breaks & split merged diagnoses like 'LBPOA Genu' / 'SciaticaOA genu'
+    diagnosis_a = _strip_diagnosa_labels(raw_diag_a)
 
     subyektif_m = re.search(
         r"Subyektif\s*\(S\)\s*[:\-]\s*(.*?)(?=\n\s*Obyektif\s*\(O\)|$)",
@@ -924,24 +919,15 @@ def _extract_rincian_items(rincian_txt: str) -> List[Dict[str, str]]:
                 current_lines.append(first_part)
             continue
 
-        # Continuation line of current item (wrapped description / doctor name / /FORNERO TAB)
-        if current_lines and (
-            ln.startswith("(")
-            or ln.startswith("/")
-            or ln.startswith("Dengan ")
-            or ln.startswith("Abdomen")
-            or ln.startswith("FATHIA")
-            or ln.startswith("BAYU")
-            or ln.startswith("NANI")
-            or ln.startswith("MAYLA")
-            or ln.startswith("MUTIARA")
-            or ln.startswith("DARI SELATAN")
-            or ln.startswith("(Laboratorium)")
-            or ln.startswith("Subsp.")
-            or ln.endswith(")")
-            or "Sp." in ln
-            or "dr." in ln.lower()
-        ):
+        # Continuation line of current item unless a clear unit header starts
+        is_unit_header = bool(
+            re.match(
+                r"^(?:Poli(?:\s|$)|Instalasi(?:\s|$)|Depo\s|Radiologi|Laboratorium|Farmasi|IGD|Hemodialisa|Kamar\s)",
+                ln,
+                re.IGNORECASE,
+            )
+        )
+        if current_lines and not is_unit_header:
             current_lines.append(ln)
         else:
             # New unit header (e.g. "Poli THT", "Instalasi Rehab Medik", "Radiologi", "Laboratorium Klinis", "Depo Obat Sentral")

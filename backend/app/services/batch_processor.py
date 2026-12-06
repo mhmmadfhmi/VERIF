@@ -1,9 +1,15 @@
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, List, Optional, Tuple
 from sqlalchemy.orm import Session
 
-from app.models import EklaimClaim, MedicalRecordCheck, UploadBatch, VclaimVisit
+from app.models import (
+    EklaimClaim,
+    MedicalRecordCheck,
+    UploadBatch,
+    ValidationResult,
+    VclaimVisit,
+)
 from app.security import decrypt_file
 from app.services.parsers import (
     extract_pdf_text_and_analyze,
@@ -11,6 +17,63 @@ from app.services.parsers import (
     parse_vclaim_excel,
 )
 from app.services.validator import rebuild_document_matches, run_all_validations
+
+
+def _deduplicate_by_sep(rows: List[dict]) -> Tuple[List[dict], int]:
+    """Pertahankan satu baris per no_sep unik (baris terbaru menimpa duplikat dalam file)."""
+    seen: Dict[str, int] = {}
+    deduped: List[dict] = []
+    duplicates = 0
+    for row in rows:
+        sep = (row.get("no_sep") or "").strip()
+        row["no_sep"] = sep
+        if sep and sep in seen:
+            deduped[seen[sep]] = row
+            duplicates += 1
+        else:
+            if sep:
+                seen[sep] = len(deduped)
+            deduped.append(row)
+    return deduped, duplicates
+
+
+def _delete_rows_safely(db: Session, model, query) -> int:
+    """Hapus baris model target setelah melepas FK di ValidationResult."""
+    ids = [r[0] for r in query.with_entities(model.id).all()]
+    if not ids:
+        return 0
+    fk_col = None
+    if model is EklaimClaim:
+        fk_col = ValidationResult.claim_id
+    elif model is VclaimVisit:
+        fk_col = ValidationResult.visit_id
+
+    for i in range(0, len(ids), 500):
+        chunk = ids[i : i + 500]
+        if fk_col is not None:
+            db.query(ValidationResult).filter(fk_col.in_(chunk)).update(
+                {fk_col: None}, synchronize_session=False
+            )
+        db.query(model).filter(model.id.in_(chunk)).delete(
+            synchronize_session=False
+        )
+    return len(ids)
+
+
+def _delete_existing_by_seps(
+    db: Session, model, facility_id: int, seps: List[str]
+) -> int:
+    """Hapus data eksisting dengan no_sep yang sama pada fasilitas agar SEP tetap unik."""
+    clean_seps = [s for s in dict.fromkeys(seps) if s]
+    deleted = 0
+    for i in range(0, len(clean_seps), 500):
+        chunk = clean_seps[i : i + 500]
+        q = db.query(model).filter(
+            model.facility_id == facility_id,
+            model.no_sep.in_(chunk),
+        )
+        deleted += _delete_rows_safely(db, model, q)
+    return deleted
 
 
 def process_upload_batch(
@@ -35,12 +98,23 @@ def process_upload_batch(
 
         if batch.file_type == "txt" or batch.source_system == "eklaim":
             claims, errors = parse_eklaim_txt(raw_bytes)
+            claims, dup_in_file = _deduplicate_by_sep(claims)
             batch.progress = 70
             db.commit()
 
-            # Replace previous rows from this batch if re-processed (reliability: fail-safe)
+            # Replace previous rows from this batch or overlapping SEP (SEP is unique per facility)
             if claims:
-                db.query(EklaimClaim).filter(EklaimClaim.upload_batch_id == batch.id).delete()
+                _delete_rows_safely(
+                    db,
+                    EklaimClaim,
+                    db.query(EklaimClaim).filter(EklaimClaim.upload_batch_id == batch.id),
+                )
+                _delete_existing_by_seps(
+                    db,
+                    EklaimClaim,
+                    batch.facility_id,
+                    [c["no_sep"] for c in claims],
+                )
                 for c in claims:
                     db.add(
                         EklaimClaim(
@@ -50,7 +124,7 @@ def process_upload_batch(
                             **c,
                         )
                     )
-            batch.total_rows = len(claims) + len(errors)
+            batch.total_rows = len(claims) + dup_in_file + len(errors)
             batch.success_rows = len(claims)
             batch.error_rows = len(errors)
             batch.error_report = errors
@@ -62,12 +136,23 @@ def process_upload_batch(
                 custom_mapping=custom_mapping,
                 password=excel_password,
             )
+            visits, dup_in_file = _deduplicate_by_sep(visits)
             batch.progress = 70
             batch.column_mapping = active_mapping
             db.commit()
 
             if visits:
-                db.query(VclaimVisit).filter(VclaimVisit.upload_batch_id == batch.id).delete()
+                _delete_rows_safely(
+                    db,
+                    VclaimVisit,
+                    db.query(VclaimVisit).filter(VclaimVisit.upload_batch_id == batch.id),
+                )
+                _delete_existing_by_seps(
+                    db,
+                    VclaimVisit,
+                    batch.facility_id,
+                    [v["no_sep"] for v in visits],
+                )
                 for v in visits:
                     db.add(
                         VclaimVisit(
@@ -77,7 +162,7 @@ def process_upload_batch(
                             **v,
                         )
                     )
-            batch.total_rows = len(visits) + len(errors)
+            batch.total_rows = len(visits) + dup_in_file + len(errors)
             batch.success_rows = len(visits)
             batch.error_rows = len(errors)
             batch.error_report = errors
@@ -87,10 +172,15 @@ def process_upload_batch(
             batch.progress = 75
             db.commit()
 
-            no_sep = pdf_res.get("no_sep") or f"PDF-{batch.id}"
+            extracted_sep = (pdf_res.get("no_sep") or "").strip()
+            no_sep = extracted_sep or f"PDF-{batch.id}"
             db.query(MedicalRecordCheck).filter(
                 MedicalRecordCheck.upload_batch_id == batch.id
             ).delete()
+            if extracted_sep:
+                _delete_existing_by_seps(
+                    db, MedicalRecordCheck, batch.facility_id, [extracted_sep]
+                )
 
             db.add(
                 MedicalRecordCheck(

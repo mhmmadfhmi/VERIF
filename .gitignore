@@ -1,6 +1,9 @@
 frontend/node_modules/ 
 my-app/node_modules/ 
 
+.env
+backend/.env
+frontend/.env.local
 frontend/.next/
 backend/data/
 backend/tests/test_uploads/

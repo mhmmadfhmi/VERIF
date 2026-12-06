@@ -355,6 +355,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             "/eklaim/claims",
             "/vclaim/import",
             "/vclaim/visits",
+            "/koding",
           ].includes(pathname) && (
             <div className="flex items-center gap-2">
               <label className="hidden items-center gap-2 text-xs font-medium text-slate-600 sm:flex">

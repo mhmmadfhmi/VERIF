@@ -293,3 +293,29 @@ class AuditLog(Base):
     detail = Column(Text, default="")
     ip_address = Column(String(64), default="")
     created_at = Column(DateTime(timezone=True), default=utcnow)
+
+
+class IcdReference(Base):
+    __tablename__ = "icd_reference"
+
+    id = Column(Integer, primary_key=True, index=True)
+    facility_id = Column(Integer, ForeignKey("facility.id"), nullable=False, index=True)
+    sistem = Column(String(16), nullable=False, index=True)  # ICD10, ICD9
+    kode = Column(String(32), nullable=False, index=True)
+    deskripsi = Column(Text, nullable=False)
+    is_im = Column(Boolean, default=False)
+    sumber_file = Column(String(255), default="")
+    created_at = Column(DateTime(timezone=True), default=utcnow)
+
+
+class AiCodingCache(Base):
+    __tablename__ = "ai_coding_cache"
+
+    id = Column(Integer, primary_key=True, index=True)
+    facility_id = Column(Integer, ForeignKey("facility.id"), nullable=False, index=True)
+    sistem = Column(String(16), nullable=False, index=True)  # ICD10, ICD9
+    teks_kunci = Column(String(500), nullable=False, index=True)
+    kode = Column(String(64), nullable=False)
+    deskripsi = Column(Text, default="")
+    model = Column(String(64), default="")
+    created_at = Column(DateTime(timezone=True), default=utcnow)

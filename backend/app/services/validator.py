@@ -11,6 +11,8 @@ from app.models import (
     ValidationRule,
     VclaimVisit,
 )
+from app.services.coding_helper import build_koding_entry, suggest_icd9_for_text
+from app.services.icd_dictionary import get_cached_icd_refs
 
 DEFAULT_RULES = [
     {
@@ -126,6 +128,30 @@ DEFAULT_RULES = [
         "saran_perbaikan": "Lengkapi komponen rekam medis yang kurang dan sinkronkan dokumen sebelum diajukan.",
     },
     {
+        "kategori": "indikasi-pending",
+        "kode_aturan": "PND-004",
+        "nama_aturan": "Prosedur 88.78 Berulang pada Bulan yang Sama",
+        "deskripsi": "Pasien menggunakan prosedur ICD-9-CM 88.78 (USG Kebidanan/Kehamilan) lebih dari 1 kali kunjungan pada bulan yang sama.",
+        "tingkat_keparahan": "tinggi",
+        "saran_perbaikan": "Periksa indikasi medis pengulangan USG (88.78) di bulan yang sama dan lampirkan keterangan klinis pada berkas klaim.",
+    },
+    {
+        "kategori": "indikasi-pending",
+        "kode_aturan": "PND-005",
+        "nama_aturan": "Kode ICD-10 IM Sama Lebih dari 5x Kunjungan",
+        "deskripsi": "Pasien menggunakan kode diagnosis ICD-10 IM (Indonesian Modification, seperti KG18) yang sama lebih dari 5 kali kunjungan.",
+        "tingkat_keparahan": "tinggi",
+        "saran_perbaikan": "Evaluasi kelanjutan terapi/episode pelayanan untuk kode ICD-10 IM yang melebihi 5x kunjungan dan pastikan dokumentasi klinis lengkap.",
+    },
+    {
+        "kategori": "indikasi-pending",
+        "kode_aturan": "PND-006",
+        "nama_aturan": "DPJP KFR Tanpa Tindakan Terapi Terkoding (Hanya Konsultasi 89.01/89.07)",
+        "deskripsi": "Klaim dengan DPJP Kedokteran Fisik & Rehabilitasi (KFR) tidak memiliki tindakan terapi ICD-9-CM terkoding, hanya konsultasi (89.01/89.07) atau kosong.",
+        "tingkat_keparahan": "tinggi",
+        "saran_perbaikan": "Pastikan tindakan terapi rehabilitasi medik (misal 93.xx) yang dilakukan telah dikoding di ICD-9-CM E-Klaim, bukan hanya konsultasi 89.01/89.07.",
+    },
+    {
         "kategori": "kunjungan-berulang",
         "kode_aturan": "KB-001",
         "nama_aturan": "Potensi Readmisi Rawat Inap <= 30 Hari",
@@ -152,12 +178,68 @@ DEFAULT_RULES = [
     {
         "kategori": "underklaim",
         "kode_aturan": "UK-002",
-        "nama_aturan": "Diagnosis/Prosedur di Dokumen PDF Belum Tercatat di E-Klaim",
-        "deskripsi": "Ditemukan kode ICD-10 atau prosedur ICD-9-CM di resume medis PDF yang tidak tercantum pada data E-Klaim.",
+        "nama_aturan": "Diagnosis / Tindakan Kelengkapan Rekam Medis Belum Terisi ICD-10 / ICD-9 di E-Klaim",
+        "deskripsi": "Data diagnosis atau tindakan dari Kelengkapan Rekam Medis belum terisi pada ICD-10 maupun ICD-9-CM di E-Klaim (tindakan konsultasi dokter dikecualikan dari validasi ICD-9).",
         "tingkat_keparahan": "tinggi",
-        "saran_perbaikan": "Tambahkan diagnosis sekunder/prosedur yang terlewat di E-Klaim lalu lakukan re-grouping INA-CBG.",
+        "saran_perbaikan": "Lengkapi kode ICD-10 dan/atau prosedur ICD-9-CM yang terlewat di E-Klaim berdasarkan Kelengkapan Rekam Medis lalu lakukan re-grouping INA-CBG.",
+    },
+    {
+        "kategori": "underklaim",
+        "kode_aturan": "UK-003",
+        "nama_aturan": "Special Procedure Belum Dipilih pada Grouper Khusus (H-2-36-0 / U-3-16-0)",
+        "deskripsi": "Klaim dengan kode grouper H-2-36-0 (Prosedur Operasi Katarak) atau U-3-16-0 (Prosedur Pada Gigi) tidak memilih Special Procedure (Phacoemulsification / Odontektomi) di E-Klaim.",
+        "tingkat_keparahan": "tinggi",
+        "saran_perbaikan": "Pilih opsi Special Procedure yang sesuai (Phacoemulsification / YY-10-III untuk H-2-36-0, atau Odontektomi / YY-16-III untuk U-3-16-0) lalu lakukan Grouping ulang di E-Klaim.",
+    },
+    {
+        "kategori": "underklaim",
+        "kode_aturan": "UK-004",
+        "nama_aturan": "Nilai Klaim Pemeriksaan Ultrasonografi (USG) Kurang dari Rp 566.200",
+        "deskripsi": "Klaim dengan tindakan Pemeriksaan Ultrasonografi (USG) memiliki nilai klaim INA-CBG di bawah Rp 566.200 (tarif acuan grup Z-3-23-0).",
+        "tingkat_keparahan": "tinggi",
+        "saran_perbaikan": "Pastikan prosedur Ultrasonografi (ICD-9-CM 88.7x) telah dikoding dan di-grouping ulang di E-Klaim sehingga nilai klaim mencapai >= Rp 566.200.",
+    },
+    {
+        "kategori": "underklaim",
+        "kode_aturan": "UK-005",
+        "nama_aturan": "Nilai Klaim Pemeriksaan MSCT Scan Kurang dari Rp 1.000.000",
+        "deskripsi": "Klaim dengan tindakan Pemeriksaan MSCT Scan memiliki nilai klaim INA-CBG di bawah Rp 1.000.000.",
+        "tingkat_keparahan": "tinggi",
+        "saran_perbaikan": "Pastikan prosedur MSCT Scan / CT Scan telah dikoding pada ICD-9-CM dan di-grouping ulang di E-Klaim sehingga nilai klaim > Rp 1.000.000.",
     },
 ]
+
+
+TINDAKAN_MIN_TARIF_RULES = [
+    {
+        "kode_aturan": "UK-004",
+        "label": "Pemeriksaan Ultrasonografi",
+        "min_tarif": 566200.0,
+        "text_pattern": re.compile(r"\b(?:usg|ultrasonografi|ultrasound)\b", re.IGNORECASE),
+        "icd9_prefixes": ("88.7",),
+    },
+    {
+        "kode_aturan": "UK-005",
+        "label": "Pemeriksaan MSCT Scan",
+        "min_tarif": 1000000.0,
+        "text_pattern": re.compile(r"\b(?:msct(?:\s*scan)?|ct[\s\-]*scan)\b", re.IGNORECASE),
+        "icd9_prefixes": ("87.03", "87.41", "87.71", "88.01", "88.38"),
+    },
+]
+
+
+SPECIAL_PROCEDURE_GROUPERS: Dict[str, Dict[str, str]] = {
+    "H-2-36-0": {
+        "group": "PROSEDUR OPERASI KATARAK",
+        "special_procedure": "Phacoemulsification",
+        "kode_sp": "YY-10-III",
+    },
+    "U-3-16-0": {
+        "group": "PROSEDUR PADA GIGI",
+        "special_procedure": "Odontektomi",
+        "kode_sp": "YY-16-III",
+    },
+}
 
 
 DEFAULT_REG_REFS = {
@@ -175,10 +257,16 @@ DEFAULT_REG_REFS = {
     "PND-001": "PMK 26/2021 & BA Kesepakatan",
     "PND-002": "Juknis V-Claim & E-Klaim",
     "PND-003": "PMK 24/2022 (Rekam Medis)",
+    "PND-004": "BA Kesepakatan & Manual Verifikasi BPJS (88.78)",
+    "PND-005": "Juknis E-Klaim / ICD-10-IM & Manual Verifikasi BPJS",
+    "PND-006": "PMK 26/2021 & BA Kesepakatan KFR",
     "KB-001": "PMK 26/2021 Bab III (Episode Pelayanan)",
     "KB-002": "PMK 26/2021 Bab III",
     "UK-001": "PMK 26/2021 & PMK 3/2023",
     "UK-002": "PMK 26/2021 Bab II",
+    "UK-003": "PMK 3/2023 & Juknis E-Klaim (Special CMG)",
+    "UK-004": "PMK 3/2023 (Tarif INA-CBG Z-3-23-0)",
+    "UK-005": "PMK 3/2023 (Tarif INA-CBG Prosedur CT/MSCT)",
 }
 
 
@@ -221,6 +309,102 @@ def _parse_dt(s: str) -> Optional[datetime]:
 
 def _icd_prefix(code: str) -> str:
     return (code or "").strip().upper()[:3]
+
+
+def _is_empty_tindakan(text: str) -> bool:
+    low = re.sub(r"\s+", " ", (text or "").strip().lower())
+    return low in {"", "-", "--", "tidak ada", "nihil", "kosong", "none", "null"}
+
+
+def _is_konsultasi_dokter(text: str) -> bool:
+    """Deteksi tindakan konsultasi/visite dokter agar dikecualikan dari validasi ICD-9."""
+    low = re.sub(r"\s+", " ", (text or "").strip().lower())
+    if not low:
+        return False
+    if low in {"konsul", "konsultasi"}:
+        return True
+    return bool(
+        re.search(
+            r"\b(?:konsul(?:tasi)?\s*(?:dokter|spesialis|rawat\s*jalan|poli|medis)|visite\s*dokter|pemeriksaan\s*dokter)\b",
+            low,
+        )
+        or re.search(r"\bkonsul(?:tasi)?\s*(?:\(|dr\.?|sp\.?)", low)
+    )
+
+
+def _has_special_procedure(claim: EklaimClaim) -> bool:
+    """Cek apakah Special Procedure (CMG SP) sudah dipilih/terisi pada klaim E-Klaim."""
+    empty_tokens = {"", "-", "--", "NONE", "NULL", "0"}
+    for val in (claim.sp, claim.in_sp, claim.deskripsi_sp):
+        if str(val or "").strip().upper() not in empty_tokens:
+            return True
+    return float(claim.tarif_sp or 0) > 0
+
+
+def _is_icd10_im(code: str) -> bool:
+    """Deteksi kode ICD-10 Indonesian Modification (IM) seperti KG18, kode awalan >=2 huruf, atau ekstensi lokal."""
+    c = (code or "").strip().upper()
+    if not c:
+        return False
+    if re.match(r"^[A-Z]{2,}[0-9]", c) or c.endswith("IM"):
+        return True
+    if "." in c and len(c.split(".", 1)[1]) >= 3:
+        return True
+    return False
+
+
+def _is_dpjp_kfr(
+    claim: EklaimClaim,
+    visit: Optional[VclaimVisit],
+    mr: Optional[MedicalRecordCheck],
+) -> bool:
+    """Deteksi apakah DPJP berasal dari spesialis Kedokteran Fisik & Rehabilitasi (KFR)."""
+    candidates = [
+        claim.dpjp or "",
+        visit.dpjp if visit else "",
+        ((mr.extracted_metadata or {}).get("dokter_pdf") or "") if mr else "",
+    ]
+    return any(
+        re.search(r"\b(?:sp\.?\s*kfr|kfr)\b", cand, re.IGNORECASE)
+        for cand in candidates
+        if cand
+    )
+
+
+def _patient_key(claim: EklaimClaim) -> str:
+    return (claim.no_kartu or claim.no_rm or claim.nama_pasien or "").strip().lower()
+
+
+def _visit_month(claim: EklaimClaim) -> str:
+    tgl = (claim.tgl_masuk or "").strip()
+    if len(tgl) >= 7 and tgl[4] == "-":
+        return tgl[:7]
+    return (claim.periode or "").strip()
+
+
+def _collect_claim_tindakan_texts(
+    claim: EklaimClaim,
+    mr: Optional[MedicalRecordCheck],
+    koding: Optional[Dict[str, Any]],
+) -> List[str]:
+    """Kumpulkan seluruh teks nama tindakan/penunjang dari Rekam Medis & E-Klaim."""
+    texts: List[str] = []
+    if koding:
+        texts.extend(str(tr.get("tindakan") or "") for tr in koding.get("tindakan_rows", []))
+    if mr:
+        meta = mr.extracted_metadata or {}
+        texts.append(str(meta.get("tindakan_pdf") or ""))
+        texts.append(str((meta.get("pengkajian_medis") or {}).get("tindakan") or ""))
+        for sheet in meta.get("pengkajian_medis_list") or []:
+            texts.append(str(sheet.get("tindakan") or ""))
+        for rit in meta.get("rincian_items") or []:
+            texts.append(str(rit.get("nama_item") or ""))
+        pen = meta.get("penunjang_info") or {}
+        texts.append(str(pen.get("jenis") or ""))
+        for rtp in pen.get("rincian_tagihan_penunjang") or []:
+            texts.append(str(rtp or ""))
+    texts.append(str(claim.deskripsi_inacbg or ""))
+    return [t.strip() for t in texts if t and t.strip()]
 
 
 def _add_finding(
@@ -796,8 +980,39 @@ def run_all_validations(
                         claim=c, visit=v,
                     )
 
+            if rule_on("PND-006") and _is_dpjp_kfr(c, v, mr):
+                therapy_procs = [p for p in procs if not p.startswith("89.0")]
+                if not therapy_procs:
+                    consult_only = [p for p in procs if p.startswith("89.0")]
+                    ket_proc = (
+                        f"hanya terkoding tindakan konsultasi ({', '.join(consult_only)})"
+                        if consult_only
+                        else "tidak ada tindakan terapi ICD-9 terkoding"
+                    )
+                    _add_finding(
+                        findings,
+                        facility_id,
+                        eff_p,
+                        "indikasi-pending",
+                        rule_sev("PND-006", "tinggi"),
+                        "PND-006",
+                        "DPJP KFR tanpa tindakan terapi terkoding",
+                        f"Klaim {c.no_sep} dengan DPJP KFR ({c.dpjp or '-'}) {ket_proc}.",
+                        active_rules["PND-006"].saran_perbaikan,
+                        claim=c,
+                        visit=v,
+                        metadata={"dpjp": c.dpjp, "icd9_prosedur": procs},
+                    )
+
         # 5. UNDERKLAIM
         if "underklaim" in allowed_cats:
+            icd10_refs = get_cached_icd_refs(db, facility_id, "ICD10")
+            icd9_refs = get_cached_icd_refs(db, facility_id, "ICD9")
+            koding_cache = (
+                build_koding_entry(mr, icd10_refs=icd10_refs, icd9_refs=icd9_refs)
+                if mr
+                else None
+            )
             if rule_on("UK-001") and c.tarif_inacbg > 0 and c.tarif_rs > c.tarif_inacbg * 1.35 and c.severity_level in {"I", "II"}:
                 selisih = c.tarif_rs - c.tarif_inacbg
                 _add_finding(
@@ -809,23 +1024,198 @@ def run_all_validations(
                     claim=c, visit=v, metadata={"selisih": selisih},
                 )
 
-            if rule_on("UK-002") and dm:
-                res_extra_diags = [
-                    x for x in (dm.resume_medis_data or {}).get("diagnosa_sekunder_resume", [])
-                    if x and x != diag_u and x not in sek
-                ]
-                res_extra_procs = [
-                    x for x in (dm.resume_medis_data or {}).get("tindakan_resume", [])
-                    if x and x not in procs
-                ]
-                if res_extra_diags or res_extra_procs:
+            if rule_on("UK-002") and (mr or dm):
+                eklaim_icd10_all = [x for x in [diag_u] + sek if x]
+                eklaim_icd10_prefixes = {_icd_prefix(x) for x in eklaim_icd10_all}
+                eklaim_icd9_set = set(procs)
+
+                rm_diag_texts: List[str] = []
+                rm_icd10_candidates: List[str] = []
+                missing_tindakan_labels: List[str] = []
+                missing_icd9_codes: List[str] = []
+                seen_tind_labels = set()
+
+                if mr:
+                    koding = koding_cache or {}
+                    for dr in koding.get("diagnosa_rows", []):
+                        d_txt = (dr.get("diagnosa") or "").strip()
+                        if d_txt and d_txt not in {"-", ""}:
+                            rm_diag_texts.append(d_txt)
+                        for tok in (dr.get("icd10") or "").split(","):
+                            tok_u = tok.strip().upper()
+                            if tok_u:
+                                rm_icd10_candidates.append(tok_u)
+
+                    mr_meta = mr.extracted_metadata or {}
+                    for tok in mr_meta.get("icd_codes") or []:
+                        tok_u = str(tok).strip().upper()
+                        if tok_u:
+                            rm_icd10_candidates.append(tok_u)
+
+                    has_tind_override = bool((mr_meta.get("koding_override") or {}).get("tindakan_rows"))
+                    for tr in koding.get("tindakan_rows", []):
+                        t_name = (tr.get("tindakan") or "").strip()
+                        if _is_empty_tindakan(t_name) or _is_konsultasi_dokter(t_name):
+                            continue
+                        if has_tind_override:
+                            t_codes = [
+                                x.strip().upper()
+                                for x in (tr.get("icd9") or "").split(",")
+                                if x.strip()
+                            ]
+                        else:
+                            t_codes = [
+                                s["kode"].strip().upper()
+                                for s in suggest_icd9_for_text(t_name, extra_refs=icd9_refs)
+                                if s.get("kode")
+                            ]
+                        # Abaikan kode 89.07 jika berasal dari konsultasi
+                        t_codes = [tc for tc in t_codes if tc != "89.07"]
+                        if t_codes:
+                            unmatched = [tc for tc in t_codes if tc not in eklaim_icd9_set]
+                            if unmatched:
+                                label = f"{t_name} ({', '.join(unmatched)})"
+                                if label not in seen_tind_labels:
+                                    seen_tind_labels.add(label)
+                                    missing_tindakan_labels.append(label)
+                                for tc in unmatched:
+                                    if tc not in missing_icd9_codes:
+                                        missing_icd9_codes.append(tc)
+                        elif not eklaim_icd9_set:
+                            if t_name not in seen_tind_labels:
+                                seen_tind_labels.add(t_name)
+                                missing_tindakan_labels.append(t_name)
+
+                    for pcode in mr_meta.get("proc_codes") or []:
+                        p_up = str(pcode).strip().upper()
+                        if p_up and p_up != "89.07" and p_up not in eklaim_icd9_set:
+                            if p_up not in missing_icd9_codes:
+                                missing_icd9_codes.append(p_up)
+                            if not any(p_up in lbl for lbl in missing_tindakan_labels):
+                                missing_tindakan_labels.append(p_up)
+
+                if dm:
+                    res_data = dm.resume_medis_data or {}
+                    for x in res_data.get("diagnosa_sekunder_resume", []):
+                        xu = str(x).strip().upper()
+                        if xu:
+                            rm_icd10_candidates.append(xu)
+                    if not mr:
+                        for x in res_data.get("tindakan_resume", []):
+                            xs = str(x).strip()
+                            if _is_empty_tindakan(xs) or _is_konsultasi_dokter(xs):
+                                continue
+                            x_up = xs.upper()
+                            if x_up != "89.07" and x_up not in eklaim_icd9_set:
+                                if xs not in seen_tind_labels:
+                                    seen_tind_labels.add(xs)
+                                    missing_tindakan_labels.append(xs)
+
+                missing_icd10_codes: List[str] = []
+                for code in dict.fromkeys(rm_icd10_candidates):
+                    if code not in eklaim_icd10_all and _icd_prefix(code) not in eklaim_icd10_prefixes:
+                        missing_icd10_codes.append(code)
+
+                icd10_empty_with_rm = (len(eklaim_icd10_all) == 0) and bool(rm_diag_texts or rm_icd10_candidates)
+                has_icd10_gap = icd10_empty_with_rm or bool(missing_icd10_codes)
+                has_icd9_gap = bool(missing_tindakan_labels)
+
+                if has_icd10_gap or has_icd9_gap:
+                    parts = []
+                    if icd10_empty_with_rm:
+                        parts.append(
+                            f"ICD-10 E-Klaim kosong padahal Rekam Medis mencatat diagnosis ({', '.join(rm_diag_texts[:2]) or ', '.join(missing_icd10_codes)})"
+                        )
+                    elif missing_icd10_codes:
+                        parts.append(f"ICD-10 dari Rekam Medis belum masuk E-Klaim: {', '.join(missing_icd10_codes)}")
+                    if has_icd9_gap:
+                        parts.append(
+                            f"Tindakan Rekam Medis belum terisi ICD-9 di E-Klaim: {', '.join(missing_tindakan_labels)}"
+                        )
                     _add_finding(
-                        findings, facility_id, eff_p, "underklaim", rule_sev("UK-002", "tinggi"),
+                        findings,
+                        facility_id,
+                        eff_p,
+                        "underklaim",
+                        rule_sev("UK-002", "tinggi"),
                         "UK-002",
-                        "Diagnosis sekunder/prosedur di Resume Medis belum dikoding di E-Klaim",
-                        f"Pada SEP {c.no_sep}, resume medis memuat kode tambahan (ICD-10: {res_extra_diags or '-'}, ICD-9: {res_extra_procs or '-'}) yang belum masuk E-Klaim.",
+                        "Diagnosis / tindakan Rekam Medis belum terisi ICD-10 / ICD-9 di E-Klaim",
+                        f"Pada SEP {c.no_sep}: {'; '.join(parts)}.",
                         active_rules["UK-002"].saran_perbaikan,
-                        claim=c, visit=v,
+                        claim=c,
+                        visit=v,
+                        metadata={
+                            "missing_icd10": missing_icd10_codes,
+                            "missing_icd9": missing_icd9_codes,
+                            "missing_tindakan": missing_tindakan_labels,
+                        },
+                    )
+
+            if rule_on("UK-003"):
+                cbg_code = (c.kode_inacbg or "").strip().upper()
+                sp_info = SPECIAL_PROCEDURE_GROUPERS.get(cbg_code)
+                if sp_info and not _has_special_procedure(c):
+                    _add_finding(
+                        findings,
+                        facility_id,
+                        eff_p,
+                        "underklaim",
+                        rule_sev("UK-003", "tinggi"),
+                        "UK-003",
+                        f"Special Procedure belum dipilih pada grouper {cbg_code} ({sp_info['special_procedure']})",
+                        (
+                            f"Klaim {c.no_sep} memiliki kode grouper {cbg_code} ({sp_info['group']})"
+                            f"{' dengan ICD-9 ' + ', '.join(procs) if procs else ''}, "
+                            f"namun Special Procedure ({sp_info['special_procedure']} / {sp_info['kode_sp']}) belum dipilih di E-Klaim."
+                        ),
+                        active_rules["UK-003"].saran_perbaikan,
+                        claim=c,
+                        visit=v,
+                        metadata={
+                            "kode_inacbg": cbg_code,
+                            "expected_special_procedure": sp_info["special_procedure"],
+                            "expected_kode_sp": sp_info["kode_sp"],
+                            "icd9_prosedur": procs,
+                        },
+                    )
+
+            tind_texts = _collect_claim_tindakan_texts(c, mr, koding_cache)
+            nilai_klaim = max(float(c.tarif_inacbg or 0), float(c.total_tarif or 0))
+            for trule in TINDAKAN_MIN_TARIF_RULES:
+                kode_r = trule["kode_aturan"]
+                if not rule_on(kode_r):
+                    continue
+                matched_text = next(
+                    (t for t in tind_texts if trule["text_pattern"].search(t)),
+                    None,
+                )
+                matched_proc = any(
+                    p.startswith(trule["icd9_prefixes"]) for p in procs
+                )
+                if (matched_text or matched_proc) and nilai_klaim < trule["min_tarif"]:
+                    selisih_min = trule["min_tarif"] - nilai_klaim
+                    _add_finding(
+                        findings,
+                        facility_id,
+                        eff_p,
+                        "underklaim",
+                        rule_sev(kode_r, "tinggi"),
+                        kode_r,
+                        f"Nilai klaim {trule['label']} di bawah batas minimal (Rp {trule['min_tarif']:,.0f})",
+                        (
+                            f"Klaim {c.no_sep} mencatat {trule['label']} ({matched_text or ', '.join(procs)}), "
+                            f"namun nilai klaim INA-CBG hanya Rp {nilai_klaim:,.0f} "
+                            f"(kurang dari Rp {trule['min_tarif']:,.0f}, selisih Rp {selisih_min:,.0f})."
+                        ),
+                        active_rules[kode_r].saran_perbaikan,
+                        claim=c,
+                        visit=v,
+                        metadata={
+                            "tindakan": matched_text or "",
+                            "nilai_klaim": nilai_klaim,
+                            "min_tarif": trule["min_tarif"],
+                            "selisih": selisih_min,
+                        },
                     )
 
     # Check V-Claim visits without E-Klaim
@@ -840,6 +1230,92 @@ def run_all_validations(
                     "Pastikan klaim sudah digrouping di aplikasi E-Klaim dan diimpor ke audit.",
                     visit=v,
                 )
+
+    # Cross-visit Indikasi Pending checks: PND-004 (88.78 same month) & PND-005 (ICD-10 IM > 5x visits)
+    if "indikasi-pending" in allowed_cats and (rule_on("PND-004") or rule_on("PND-005")):
+        scope_claim_ids = {c.id for c in claims}
+        all_fac_claims = (
+            claims
+            if not periode
+            else db.query(EklaimClaim).filter(EklaimClaim.facility_id == facility_id).all()
+        )
+
+        if rule_on("PND-004"):
+            usg_by_patient_month: Dict[tuple, List[EklaimClaim]] = {}
+            for fc in all_fac_claims:
+                pkey = _patient_key(fc)
+                mkey = _visit_month(fc)
+                fc_procs = {p.strip().upper() for p in (fc.icd9_prosedur or []) if p}
+                if pkey and mkey and "88.78" in fc_procs:
+                    usg_by_patient_month.setdefault((pkey, mkey), []).append(fc)
+
+            for (pkey, mkey), grp in usg_by_patient_month.items():
+                if len(grp) <= 1:
+                    continue
+                grp_sorted = sorted(grp, key=lambda x: (x.tgl_masuk or "", x.id))
+                for idx, curr_c in enumerate(grp_sorted[1:], start=2):
+                    if curr_c.id not in scope_claim_ids:
+                        continue
+                    prev_seps = [x.no_sep for x in grp_sorted[: idx - 1]]
+                    _add_finding(
+                        findings,
+                        facility_id,
+                        curr_c.periode,
+                        "indikasi-pending",
+                        rule_sev("PND-004", "tinggi"),
+                        "PND-004",
+                        f"Penggunaan prosedur 88.78 berulang pada bulan {mkey}",
+                        (
+                            f"Pasien {curr_c.nama_pasien} ({pkey}) menggunakan prosedur 88.78 "
+                            f"sebanyak {len(grp_sorted)} kali pada bulan {mkey} "
+                            f"(kunjungan ke-{idx} pada SEP {curr_c.no_sep}; sebelumnya: {', '.join(prev_seps)})."
+                        ),
+                        active_rules["PND-004"].saran_perbaikan,
+                        claim=curr_c,
+                        visit=visit_by_sep.get(curr_c.no_sep),
+                        metadata={"bulan": mkey, "count": len(grp_sorted), "prev_seps": prev_seps},
+                    )
+
+        if rule_on("PND-005"):
+            im_by_patient_code: Dict[tuple, List[EklaimClaim]] = {}
+            for fc in all_fac_claims:
+                pkey = _patient_key(fc)
+                if not pkey:
+                    continue
+                fc_codes = list(
+                    dict.fromkeys(
+                        code.strip().upper()
+                        for code in [fc.icd10_utama or ""] + list(fc.icd10_sekunder or [])
+                        if code and _is_icd10_im(code)
+                    )
+                )
+                for im_code in fc_codes:
+                    im_by_patient_code.setdefault((pkey, im_code), []).append(fc)
+
+            for (pkey, im_code), grp in im_by_patient_code.items():
+                if len(grp) <= 5:
+                    continue
+                grp_sorted = sorted(grp, key=lambda x: (x.tgl_masuk or "", x.id))
+                for idx, curr_c in enumerate(grp_sorted[5:], start=6):
+                    if curr_c.id not in scope_claim_ids:
+                        continue
+                    _add_finding(
+                        findings,
+                        facility_id,
+                        curr_c.periode,
+                        "indikasi-pending",
+                        rule_sev("PND-005", "tinggi"),
+                        "PND-005",
+                        f"Kode ICD-10 IM {im_code} digunakan lebih dari 5x kunjungan ({len(grp_sorted)}x)",
+                        (
+                            f"Pasien {curr_c.nama_pasien} ({pkey}) menggunakan kode ICD-10 IM {im_code} "
+                            f"sebanyak {len(grp_sorted)} kali kunjungan (kunjungan ke-{idx} pada SEP {curr_c.no_sep})."
+                        ),
+                        active_rules["PND-005"].saran_perbaikan,
+                        claim=curr_c,
+                        visit=visit_by_sep.get(curr_c.no_sep),
+                        metadata={"kode_icd10_im": im_code, "visit_number": idx, "total_visits": len(grp_sorted)},
+                    )
 
     # 6. KUNJUNGAN BERULANG
     if "kunjungan-berulang" in allowed_cats:

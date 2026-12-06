@@ -56,31 +56,48 @@ interface EklaimClaim {
 export default function EklaimClaimsPage() {
   const { user } = useAuth();
   const isAdmin = user?.role === "admin";
-  const [search, setSearch] = useState("");
+  const [searchInput, setSearchInput] = useState("");
+  const [appliedSearch, setAppliedSearch] = useState("");
   const [jenisRawat, setJenisRawat] = useState("all");
   const [tanggalAwal, setTanggalAwal] = useState("");
   const [tanggalAkhir, setTanggalAkhir] = useState("");
   const [selected, setSelected] = useState<EklaimClaim | null>(null);
 
+  const hasActiveFilter = Boolean(
+    appliedSearch || tanggalAwal || tanggalAkhir || jenisRawat !== "all"
+  );
+
   const { data, isLoading, isFetching, refetch } = useQuery<{
     total: number;
     items: EklaimClaim[];
   }>({
-    queryKey: ["eklaim-claims", tanggalAwal, tanggalAkhir, jenisRawat, search],
-    enabled: isAdmin,
-    refetchOnMount: "always",
+    queryKey: ["eklaim-claims", tanggalAwal, tanggalAkhir, jenisRawat, appliedSearch],
+    enabled: isAdmin && hasActiveFilter,
     queryFn: () => {
       const qs = new URLSearchParams();
       if (tanggalAwal) qs.set("tanggal_awal", tanggalAwal);
       if (tanggalAkhir) qs.set("tanggal_akhir", tanggalAkhir);
       if (jenisRawat !== "all") qs.set("jenis_rawat", jenisRawat);
-      if (search.trim()) qs.set("search", search.trim());
+      if (appliedSearch) qs.set("search", appliedSearch);
       qs.set("limit", "2000");
       return apiFetch<{ total: number; items: EklaimClaim[] }>(
         `/eklaim/claims?${qs.toString()}`
       );
     },
   });
+
+  function handleSearchSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setAppliedSearch(searchInput.trim());
+  }
+
+  function handleResetFilters() {
+    setTanggalAwal("");
+    setTanggalAkhir("");
+    setJenisRawat("all");
+    setSearchInput("");
+    setAppliedSearch("");
+  }
 
   const columns = useMemo<ColumnDef<EklaimClaim, unknown>[]>(
     () => [
@@ -196,69 +213,93 @@ export default function EklaimClaimsPage() {
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Data Klaim E-Klaim</h1>
           <p className="mt-1 text-sm text-slate-500">
-            Menampilkan {data?.total ?? 0} klaim hasil impor TXT dengan tabel
-            tervirtualisasi (klik baris untuk detail).
+            {hasActiveFilter
+              ? `Menampilkan ${data?.total ?? 0} klaim hasil pencarian (klik baris untuk detail).`
+              : "Lakukan pencarian atau pilih filter untuk memuat data klaim E-Klaim."}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => refetch()}
-          disabled={isFetching}
-          className="inline-flex items-center gap-1.5 self-start rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} />
-          {isFetching ? "Memuat..." : "Refresh"}
-        </button>
-      </div>
-
-      <Card className="flex flex-wrap items-center gap-3 p-4">
-        <div className="relative flex-1 min-w-[220px]">
-          <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-          <input
-            type="text"
-            placeholder="Cari No. SEP, nama pasien, No. RM, ICD-10, atau INA-CBG..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm focus:border-bpjs-500 focus:outline-none"
-          />
-        </div>
-        <div className="flex items-center gap-2">
-          <label className="text-xs font-medium text-slate-500">Periode:</label>
-          <DateRangePicker
-            startDate={tanggalAwal}
-            endDate={tanggalAkhir}
-            onChange={(s, e) => {
-              setTanggalAwal(s);
-              setTanggalAkhir(e);
-            }}
-          />
-        </div>
-        <select
-          value={jenisRawat}
-          onChange={(e) => setJenisRawat(e.target.value)}
-          className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-        >
-          <option value="all">Semua Jenis Rawat</option>
-          <option value="RI">Rawat Inap (RI)</option>
-          <option value="RJ">Rawat Jalan (RJ)</option>
-        </select>
-        {(tanggalAwal || tanggalAkhir || jenisRawat !== "all" || search) && (
+        {hasActiveFilter && (
           <button
             type="button"
-            onClick={() => {
-              setTanggalAwal("");
-              setTanggalAkhir("");
-              setJenisRawat("all");
-              setSearch("");
-            }}
-            className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+            onClick={() => refetch()}
+            disabled={isFetching}
+            className="inline-flex items-center gap-1.5 self-start rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
-            Reset Filter
+            <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} />
+            {isFetching ? "Memuat..." : "Refresh"}
           </button>
         )}
+      </div>
+
+      <Card className="p-4">
+        <form
+          onSubmit={handleSearchSubmit}
+          className="flex flex-wrap items-center gap-3"
+        >
+          <div className="relative flex-1 min-w-[220px]">
+            <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+            <input
+              type="text"
+              placeholder="Cari No. SEP, nama pasien, No. RM, ICD-10, atau INA-CBG..."
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm focus:border-bpjs-500 focus:outline-none"
+            />
+          </div>
+          <button
+            type="submit"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-bpjs-600 px-4 py-2 text-sm font-semibold text-white hover:bg-bpjs-700"
+          >
+            <Search className="h-4 w-4" />
+            Cari
+          </button>
+          <div className="flex items-center gap-2">
+            <label className="text-xs font-medium text-slate-500">Periode:</label>
+            <DateRangePicker
+              startDate={tanggalAwal}
+              endDate={tanggalAkhir}
+              onChange={(s, e) => {
+                setTanggalAwal(s);
+                setTanggalAkhir(e);
+              }}
+            />
+          </div>
+          <select
+            value={jenisRawat}
+            onChange={(e) => setJenisRawat(e.target.value)}
+            className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+          >
+            <option value="all">Semua Jenis Rawat</option>
+            <option value="RI">Rawat Inap (RI)</option>
+            <option value="RJ">Rawat Jalan (RJ)</option>
+          </select>
+          {(hasActiveFilter || searchInput) && (
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+            >
+              Reset Filter
+            </button>
+          )}
+        </form>
       </Card>
 
-      {isLoading ? (
+      {!hasActiveFilter ? (
+        <Card className="p-10 text-center">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-bpjs-50 text-bpjs-600">
+            <Search className="h-6 w-6" />
+          </div>
+          <h2 className="mt-3 text-base font-bold text-slate-900">
+            Cari Data Klaim E-Klaim
+          </h2>
+          <p className="mx-auto mt-1 max-w-lg text-sm text-slate-500">
+            Data klaim dimuat saat Anda melakukan pencarian agar halaman tetap
+            ringan. Masukkan No. SEP, nama pasien, No. RM, ICD-10, INA-CBG lalu
+            klik <strong>Cari</strong>, atau pilih filter tanggal/jenis rawat.
+          </p>
+        </Card>
+      ) : isLoading ? (
         <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
           Memuat data klaim E-Klaim...
         </div>

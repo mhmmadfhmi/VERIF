@@ -18,6 +18,7 @@ import {
 import {
   AlertTriangle,
   ArrowRight,
+  Building2,
   CheckCircle2,
   ClipboardCheck,
   Download,
@@ -27,6 +28,7 @@ import {
   RefreshCw,
   Sparkles,
   UploadCloud,
+  Wallet,
 } from "lucide-react";
 import { API_BASE_URL, CATEGORY_META, apiFetch, formatRupiah, getStoredToken } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
@@ -40,6 +42,9 @@ interface SummaryResponse {
   klaim_bersih: number;
   total_tarif_inacbg: number;
   total_tarif_rs: number;
+  tarif_rs_bermasalah: number;
+  tarif_rs_bersih: number;
+  selisih_tarif: number;
   by_category: Array<{
     kategori: string;
     label: string;
@@ -242,7 +247,7 @@ export default function DashboardPage() {
       )}
 
       {/* KPI Cards */}
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
         <Card className="p-5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
@@ -289,14 +294,43 @@ export default function DashboardPage() {
         </Card>
 
         <Card className="p-5">
-          <div className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-            Nilai Klaim INA-CBG
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Nilai Klaim INA-CBG
+            </span>
+            <Wallet className="h-4 w-4 text-slate-400" />
           </div>
           <div className="mt-2 text-xl font-bold text-slate-900">
             {formatRupiah(summary?.total_tarif_inacbg)}
           </div>
-          <div className="mt-1 text-xs text-slate-500">
-            Tarif RS: {formatRupiah(summary?.total_tarif_rs)}
+          <div
+            className={`mt-1 text-xs font-medium ${
+              (summary?.selisih_tarif ?? 0) >= 0
+                ? "text-emerald-700"
+                : "text-rose-600"
+            }`}
+          >
+            Selisih vs RS:{" "}
+            {(summary?.selisih_tarif ?? 0) > 0 ? "+" : ""}
+            {formatRupiah(summary?.selisih_tarif)}
+          </div>
+        </Card>
+
+        <Card className="p-5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wide text-bpjs-700">
+              Nilai Rumah Sakit
+            </span>
+            <Building2 className="h-4 w-4 text-bpjs-600" />
+          </div>
+          <div className="mt-2 text-xl font-bold text-slate-900">
+            {formatRupiah(summary?.total_tarif_rs)}
+          </div>
+          <div className="mt-1 space-y-0.5 text-xs text-slate-500">
+            <div>Siap kirim: {formatRupiah(summary?.tarif_rs_bersih)}</div>
+            <div className="text-rose-600">
+              Bermasalah: {formatRupiah(summary?.tarif_rs_bermasalah)}
+            </div>
           </div>
         </Card>
       </div>

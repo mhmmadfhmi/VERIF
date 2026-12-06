@@ -6,7 +6,11 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=(str(BASE_DIR / ".env"), ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
 
     APP_NAME: str = "Aplikasi Audit Klaim BPJS"
     APP_VERSION: str = "1.0.0"
@@ -21,6 +25,11 @@ class Settings(BaseSettings):
     CELERY_BROKER_URL: str = "redis://localhost:6379/0"
     CELERY_RESULT_BACKEND: str = "redis://localhost:6379/1"
     CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
+    AI_API_KEY: str = ""
+    AI_BASE_URL: str = "https://router.ariaseta.com/v1"
+    AI_MODEL: str = "deepseek-v4.1-flash-1017"
+    AI_TIMEOUT_SECONDS: int = 90
+    AI_BATCH_SIZE: int = 8
 
 
 settings = Settings()

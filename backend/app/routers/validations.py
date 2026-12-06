@@ -3,7 +3,7 @@ from typing import Optional
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
-from sqlalchemy import func, or_
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -120,11 +120,21 @@ def get_validation_summary(
 
     total_claims = q_claims.count()
     total_visits = q_visits.count()
-    total_tarif_inacbg = q_claims.with_entities(func.coalesce(func.sum(EklaimClaim.tarif_inacbg), 0)).scalar() or 0
-    total_tarif_rs = q_claims.with_entities(func.coalesce(func.sum(EklaimClaim.tarif_rs), 0)).scalar() or 0
+    claim_tarif_rows = q_claims.with_entities(
+        EklaimClaim.no_sep,
+        EklaimClaim.tarif_inacbg,
+        EklaimClaim.tarif_rs,
+    ).all()
+    total_tarif_inacbg = sum(float(r[1] or 0) for r in claim_tarif_rows)
+    total_tarif_rs = sum(float(r[2] or 0) for r in claim_tarif_rows)
 
     all_findings = q_val.all()
     problematic_seps = {f.no_sep for f in all_findings if f.no_sep and f.status_tindak_lanjut != "diabaikan"}
+    tarif_rs_bermasalah = sum(
+        float(r[2] or 0) for r in claim_tarif_rows if r[0] in problematic_seps
+    )
+    tarif_rs_bersih = max(0.0, total_tarif_rs - tarif_rs_bermasalah)
+    selisih_tarif = total_tarif_inacbg - total_tarif_rs
 
     by_category = []
     for key, label in CATEGORY_LABELS.items():
@@ -181,6 +191,9 @@ def get_validation_summary(
         "klaim_bersih": max(0, total_claims - len(problematic_seps)),
         "total_tarif_inacbg": total_tarif_inacbg,
         "total_tarif_rs": total_tarif_rs,
+        "tarif_rs_bermasalah": tarif_rs_bermasalah,
+        "tarif_rs_bersih": tarif_rs_bersih,
+        "selisih_tarif": selisih_tarif,
         "by_category": by_category,
         "by_severity": by_severity,
         "medical_record_summary": mr_summary,

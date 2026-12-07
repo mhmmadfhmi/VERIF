@@ -1,14 +1,14 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ColumnDef } from "@tanstack/react-table";
-import { RefreshCw, Search, X } from "lucide-react";
+import { Eye, RefreshCw, Search } from "lucide-react";
 import { apiFetch, formatRupiah } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { VirtualizedDataTable } from "@/components/VirtualizedDataTable";
 import { DateRangePicker } from "@/components/ui/DateRangePicker";
-import { Card } from "@/components/ui/Primitives";
+import { AccessibleOverlay, Card, QueryErrorState } from "@/components/ui/Primitives";
 
 interface EklaimClaim {
   id: number;
@@ -67,12 +67,13 @@ export default function EklaimClaimsPage() {
     appliedSearch || tanggalAwal || tanggalAkhir || jenisRawat !== "all"
   );
 
-  const { data, isLoading, isFetching, refetch } = useQuery<{
+  const { data, isLoading, isFetching, isError, error, refetch } = useQuery<{
     total: number;
     items: EklaimClaim[];
   }>({
     queryKey: ["eklaim-claims", tanggalAwal, tanggalAkhir, jenisRawat, appliedSearch],
     enabled: isAdmin && hasActiveFilter,
+    placeholderData: keepPreviousData,
     queryFn: () => {
       const qs = new URLSearchParams();
       if (tanggalAwal) qs.set("tanggal_awal", tanggalAwal);
@@ -106,10 +107,10 @@ export default function EklaimClaimsPage() {
         header: "No. SEP",
         cell: ({ row }) => (
           <div>
-            <div className="font-mono text-xs font-semibold text-slate-900">
+            <div className="font-mono text-xs font-semibold tabular-nums text-slate-900">
               {row.original.no_sep}
             </div>
-            <div className="text-[11px] text-slate-500">
+            <div className="font-mono text-[11px] tabular-nums text-slate-600">
               RM: {row.original.no_rm || "-"}
             </div>
           </div>
@@ -123,7 +124,7 @@ export default function EklaimClaimsPage() {
             <div className="font-medium text-slate-900">
               {row.original.nama_pasien}
             </div>
-            <div className="text-xs text-slate-500">
+            <div className="text-xs tabular-nums text-slate-600">
               {row.original.jenis_kelamin} • {row.original.no_kartu || "-"}
             </div>
           </div>
@@ -134,10 +135,10 @@ export default function EklaimClaimsPage() {
         header: "Rawat / LOS",
         cell: ({ row }) => (
           <div className="text-xs">
-            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-semibold text-slate-700">
+            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-semibold text-slate-800">
               {row.original.jenis_rawat} Kls {row.original.kelas_rawat}
             </span>
-            <div className="mt-1 text-slate-500">
+            <div className="mt-1 tabular-nums text-slate-600">
               {row.original.los_hari} hari ({row.original.tgl_masuk})
             </div>
           </div>
@@ -152,12 +153,12 @@ export default function EklaimClaimsPage() {
               {row.original.icd10_utama || "-"}
             </span>
             {row.original.icd10_sekunder.length > 0 && (
-              <span className="ml-1 text-slate-500">
+              <span className="ml-1 font-mono text-slate-600">
                 + {row.original.icd10_sekunder.join(", ")}
               </span>
             )}
             {row.original.icd9_prosedur.length > 0 && (
-              <div className="mt-0.5 font-mono text-[11px] text-indigo-700">
+              <div className="mt-0.5 font-mono text-[11px] text-slate-700">
                 Proc: {row.original.icd9_prosedur.join(", ")}
               </div>
             )}
@@ -172,7 +173,7 @@ export default function EklaimClaimsPage() {
             <div className="font-mono font-semibold text-slate-900">
               {row.original.kode_inacbg || "-"}
             </div>
-            <div className="max-w-[180px] truncate text-slate-500">
+            <div className="max-w-[180px] truncate text-slate-600">
               {row.original.deskripsi_inacbg}
             </div>
           </div>
@@ -182,14 +183,33 @@ export default function EklaimClaimsPage() {
         accessorKey: "tarif_inacbg",
         header: "Tarif INA-CBG / RS",
         cell: ({ row }) => (
-          <div className="text-xs">
+          <div className="text-right text-xs tabular-nums">
             <div className="font-semibold text-slate-900">
               {formatRupiah(row.original.tarif_inacbg)}
             </div>
-            <div className="text-slate-500">
+            <div className="text-slate-600">
               RS: {formatRupiah(row.original.tarif_rs)}
             </div>
           </div>
+        ),
+      },
+      {
+        id: "actions",
+        header: "Detail",
+        enableSorting: false,
+        cell: ({ row }) => (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setSelected(row.original);
+            }}
+            aria-label={`Lihat detail klaim ${row.original.no_sep}`}
+            className="inline-flex min-h-[36px] items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+            Detail
+          </button>
         ),
       },
     ],
@@ -200,7 +220,7 @@ export default function EklaimClaimsPage() {
     return (
       <Card className="p-8 text-center">
         <h1 className="text-lg font-bold text-slate-900">Akses Khusus Admin</h1>
-        <p className="mt-1 text-sm text-slate-500">
+        <p className="mt-1 text-sm text-slate-600">
           Menu Data Klaim E-Klaim tidak tersedia untuk akun Viewer.
         </p>
       </Card>
@@ -211,10 +231,12 @@ export default function EklaimClaimsPage() {
     <div className="space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Data Klaim E-Klaim</h1>
-          <p className="mt-1 text-sm text-slate-500">
+          <h1 className="text-xl font-bold text-slate-900 sm:text-2xl">
+            Data Klaim E-Klaim
+          </h1>
+          <p className="mt-1 text-sm text-slate-600">
             {hasActiveFilter
-              ? `Menampilkan ${data?.total ?? 0} klaim hasil pencarian (klik baris untuk detail).`
+              ? `Menampilkan ${data?.total ?? 0} klaim hasil pencarian (klik baris atau tombol Detail).`
               : "Lakukan pencarian atau pilih filter untuk memuat data klaim E-Klaim."}
           </p>
         </div>
@@ -223,9 +245,9 @@ export default function EklaimClaimsPage() {
             type="button"
             onClick={() => refetch()}
             disabled={isFetching}
-            className="inline-flex items-center gap-1.5 self-start rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            className="inline-flex min-h-[44px] items-center gap-1.5 self-start rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 sm:min-h-0"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} />
+            <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} aria-hidden="true" />
             {isFetching ? "Memuat..." : "Refresh"}
           </button>
         )}
@@ -236,26 +258,33 @@ export default function EklaimClaimsPage() {
           onSubmit={handleSearchSubmit}
           className="flex flex-wrap items-center gap-3"
         >
-          <div className="relative flex-1 min-w-[220px]">
-            <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+          <div className="relative min-w-[220px] flex-1">
+            <label htmlFor="eklaim-search-input" className="sr-only">
+              Cari klaim E-Klaim
+            </label>
+            <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-600 sm:top-2.5" aria-hidden="true" />
             <input
+              id="eklaim-search-input"
               type="text"
               placeholder="Cari No. SEP, nama pasien, No. RM, ICD-10, atau INA-CBG..."
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm focus:border-bpjs-500 focus:outline-none"
+              className="min-h-[44px] w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm text-slate-900 focus-visible:border-bpjs-600 focus-visible:ring-2 focus-visible:ring-bpjs-600 sm:min-h-0"
             />
           </div>
           <button
             type="submit"
-            className="inline-flex items-center gap-1.5 rounded-lg bg-bpjs-600 px-4 py-2 text-sm font-semibold text-white hover:bg-bpjs-700"
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-bpjs-600 px-4 py-2 text-sm font-semibold text-white hover:bg-bpjs-700 sm:min-h-0"
           >
-            <Search className="h-4 w-4" />
+            <Search className="h-4 w-4" aria-hidden="true" />
             Cari
           </button>
           <div className="flex items-center gap-2">
-            <label className="text-xs font-medium text-slate-500">Periode:</label>
+            <label htmlFor="claims-date-range" className="text-xs font-medium text-slate-700">
+              Periode:
+            </label>
             <DateRangePicker
+              triggerId="claims-date-range"
               startDate={tanggalAwal}
               endDate={tanggalAkhir}
               onChange={(s, e) => {
@@ -264,20 +293,26 @@ export default function EklaimClaimsPage() {
               }}
             />
           </div>
-          <select
-            value={jenisRawat}
-            onChange={(e) => setJenisRawat(e.target.value)}
-            className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-          >
-            <option value="all">Semua Jenis Rawat</option>
-            <option value="RI">Rawat Inap (RI)</option>
-            <option value="RJ">Rawat Jalan (RJ)</option>
-          </select>
+          <div>
+            <label htmlFor="claims-jenis-rawat" className="sr-only">
+              Filter jenis rawat
+            </label>
+            <select
+              id="claims-jenis-rawat"
+              value={jenisRawat}
+              onChange={(e) => setJenisRawat(e.target.value)}
+              className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 sm:min-h-0"
+            >
+              <option value="all">Semua Jenis Rawat</option>
+              <option value="RI">Rawat Inap (RI)</option>
+              <option value="RJ">Rawat Jalan (RJ)</option>
+            </select>
+          </div>
           {(hasActiveFilter || searchInput) && (
             <button
               type="button"
               onClick={handleResetFilters}
-              className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+              className="min-h-[44px] rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 sm:min-h-0"
             >
               Reset Filter
             </button>
@@ -286,109 +321,106 @@ export default function EklaimClaimsPage() {
       </Card>
 
       {!hasActiveFilter ? (
-        <Card className="p-10 text-center">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-bpjs-50 text-bpjs-600">
-            <Search className="h-6 w-6" />
+        <Card className="p-8 text-center sm:p-10">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-bpjs-50 text-bpjs-700">
+            <Search className="h-6 w-6" aria-hidden="true" />
           </div>
           <h2 className="mt-3 text-base font-bold text-slate-900">
             Cari Data Klaim E-Klaim
           </h2>
-          <p className="mx-auto mt-1 max-w-lg text-sm text-slate-500">
+          <p className="mx-auto mt-1 max-w-lg text-sm text-slate-600">
             Data klaim dimuat saat Anda melakukan pencarian agar halaman tetap
             ringan. Masukkan No. SEP, nama pasien, No. RM, ICD-10, INA-CBG lalu
             klik <strong>Cari</strong>, atau pilih filter tanggal/jenis rawat.
           </p>
         </Card>
       ) : isLoading ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+        <Card className="p-8 text-center text-sm text-slate-600">
           Memuat data klaim E-Klaim...
-        </div>
+        </Card>
+      ) : isError ? (
+        <QueryErrorState
+          title="Gagal memuat data klaim E-Klaim"
+          error={error}
+          onRetry={() => refetch()}
+        />
       ) : (
         <VirtualizedDataTable
           data={data?.items || []}
           columns={columns}
+          emptyMessage="Tidak ada data klaim E-Klaim yang sesuai dengan filter."
           onRowClick={(row) => setSelected(row)}
         />
       )}
 
-      {selected && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/40">
-          <div className="h-full w-full max-w-lg overflow-y-auto bg-white p-6 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-4">
-              <div>
-                <h2 className="text-lg font-bold text-slate-900">
-                  Detail Klaim {selected.no_sep}
-                </h2>
-                <p className="text-xs text-slate-500">
-                  {selected.nama_pasien} • RM {selected.no_rm}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelected(null)}
-                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
-              >
-                <X className="h-5 w-5" />
-              </button>
+      <AccessibleOverlay
+        open={Boolean(selected)}
+        onClose={() => setSelected(null)}
+        variant="drawer"
+        title={selected ? `Detail Klaim ${selected.no_sep}` : ""}
+        subtitle={
+          selected ? `${selected.nama_pasien} • RM ${selected.no_rm}` : undefined
+        }
+      >
+        {selected && (
+          <dl className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-2">
+            <div>
+              <dt className="text-xs font-medium text-slate-600">No. Kartu BPJS</dt>
+              <dd className="font-mono font-semibold tabular-nums text-slate-900">
+                {selected.no_kartu || "-"}
+              </dd>
             </div>
-
-            <dl className="mt-5 grid grid-cols-2 gap-4 text-sm">
-              <div>
-                <dt className="text-xs text-slate-500">No. Kartu BPJS</dt>
-                <dd className="font-mono font-semibold">{selected.no_kartu || "-"}</dd>
-              </div>
-              <div>
-                <dt className="text-xs text-slate-500">DPJP</dt>
-                <dd className="font-medium">{selected.dpjp || "-"}</dd>
-              </div>
-              <div>
-                <dt className="text-xs text-slate-500">Tanggal Masuk / Pulang</dt>
-                <dd>
-                  {selected.tgl_masuk} s/d {selected.tgl_pulang} ({selected.los_hari} hr)
-                </dd>
-              </div>
-              <div>
-                <dt className="text-xs text-slate-500">Cara Pulang</dt>
-                <dd>{selected.cara_pulang}</dd>
-              </div>
-              <div>
-                <dt className="text-xs text-slate-500">Diagnosis Utama</dt>
-                <dd className="font-mono font-bold text-bpjs-700">{selected.icd10_utama}</dd>
-              </div>
-              <div>
-                <dt className="text-xs text-slate-500">Diagnosis Sekunder</dt>
-                <dd className="font-mono">
-                  {selected.icd10_sekunder.join(", ") || "-"}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-xs text-slate-500">Prosedur ICD-9-CM</dt>
-                <dd className="font-mono">
-                  {selected.icd9_prosedur.join(", ") || "-"}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-xs text-slate-500">INA-CBG &amp; Severity</dt>
-                <dd className="font-mono font-semibold">
-                  {selected.kode_inacbg} (Level {selected.severity_level})
-                </dd>
-              </div>
-              <div>
-                <dt className="text-xs text-slate-500">Tarif INA-CBG</dt>
-                <dd className="font-bold text-emerald-700">
-                  {formatRupiah(selected.tarif_inacbg)}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-xs text-slate-500">Tarif Rumah Sakit</dt>
-                <dd className="font-bold text-slate-900">
-                  {formatRupiah(selected.tarif_rs)}
-                </dd>
-              </div>
-            </dl>
-          </div>
-        </div>
-      )}
+            <div>
+              <dt className="text-xs font-medium text-slate-600">DPJP</dt>
+              <dd className="font-medium text-slate-900">{selected.dpjp || "-"}</dd>
+            </div>
+            <div>
+              <dt className="text-xs font-medium text-slate-600">Tanggal Masuk / Pulang</dt>
+              <dd className="tabular-nums text-slate-900">
+                {selected.tgl_masuk} s/d {selected.tgl_pulang} ({selected.los_hari} hr)
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs font-medium text-slate-600">Cara Pulang</dt>
+              <dd className="text-slate-900">{selected.cara_pulang}</dd>
+            </div>
+            <div>
+              <dt className="text-xs font-medium text-slate-600">Diagnosis Utama</dt>
+              <dd className="font-mono font-bold text-bpjs-700">{selected.icd10_utama}</dd>
+            </div>
+            <div>
+              <dt className="text-xs font-medium text-slate-600">Diagnosis Sekunder</dt>
+              <dd className="font-mono text-slate-900">
+                {selected.icd10_sekunder.join(", ") || "-"}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs font-medium text-slate-600">Prosedur ICD-9-CM</dt>
+              <dd className="font-mono text-slate-900">
+                {selected.icd9_prosedur.join(", ") || "-"}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs font-medium text-slate-600">INA-CBG &amp; Severity</dt>
+              <dd className="font-mono font-semibold text-slate-900">
+                {selected.kode_inacbg} (Level {selected.severity_level})
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs font-medium text-slate-600">Tarif INA-CBG</dt>
+              <dd className="font-bold tabular-nums text-emerald-800">
+                {formatRupiah(selected.tarif_inacbg)}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs font-medium text-slate-600">Tarif Rumah Sakit</dt>
+              <dd className="font-bold tabular-nums text-slate-900">
+                {formatRupiah(selected.tarif_rs)}
+              </dd>
+            </div>
+          </dl>
+        )}
+      </AccessibleOverlay>
     </div>
   );
 }

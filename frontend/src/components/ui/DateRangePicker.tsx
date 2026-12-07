@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Calendar, ChevronLeft, ChevronRight, X } from "lucide-react";
 
 interface DateRangePickerProps {
@@ -8,6 +8,7 @@ interface DateRangePickerProps {
   endDate: string;
   onChange: (start: string, end: string) => void;
   placeholder?: string;
+  triggerId?: string;
 }
 
 const MONTH_NAMES = [
@@ -15,16 +16,16 @@ const MONTH_NAMES = [
   "Feb",
   "Mar",
   "Apr",
-  "May",
+  "Mei",
   "Jun",
   "Jul",
-  "Aug",
+  "Agu",
   "Sep",
-  "Oct",
+  "Okt",
   "Nov",
-  "Dec",
+  "Des",
 ];
-const WEEKDAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+const WEEKDAYS = ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"];
 
 function pad2(n: number) {
   return n < 10 ? `0${n}` : `${n}`;
@@ -46,7 +47,7 @@ function parseIsoDate(s: string): Date | null {
 
 function buildMonthGrid(year: number, month0: number) {
   const firstOfMonth = new Date(year, month0, 1);
-  const startDow = firstOfMonth.getDay(); // 0 = Sun
+  const startDow = firstOfMonth.getDay();
   const daysInMonth = new Date(year, month0 + 1, 0).getDate();
   const prevMonthDays = new Date(year, month0, 0).getDate();
 
@@ -79,8 +80,13 @@ export function DateRangePicker({
   endDate,
   onChange,
   placeholder = "Pilih rentang tanggal",
+  triggerId,
 }: DateRangePickerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const generatedId = useId();
+  const startInputId = `${generatedId}-start`;
+  const endInputId = `${generatedId}-end`;
   const [open, setOpen] = useState(false);
 
   const initialAnchor = useMemo(() => {
@@ -110,8 +116,19 @@ export function DateRangePicker({
         setOpen(false);
       }
     }
+    function handleEscape(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    }
     document.addEventListener("mousedown", handleOutside);
-    return () => document.removeEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleEscape);
+    };
   }, [open]);
 
   function openPopover() {
@@ -176,6 +193,7 @@ export function DateRangePicker({
       onChange(s, e);
     }
     setOpen(false);
+    triggerRef.current?.focus();
   }
 
   function handleCancel() {
@@ -184,6 +202,7 @@ export function DateRangePicker({
     setPickingEnd(false);
     setHoverIso("");
     setOpen(false);
+    triggerRef.current?.focus();
   }
 
   const previewEnd =
@@ -201,89 +220,6 @@ export function DateRangePicker({
         : draftStart
       : draftEnd;
 
-  function renderMonth(
-    year: number,
-    month0: number,
-    cells: Array<{ iso: string; day: number; inMonth: boolean }>,
-    showPrev: boolean,
-    showNext: boolean
-  ) {
-    return (
-      <div className="w-full">
-        <div className="mb-2 flex items-center justify-between px-1">
-          {showPrev ? (
-            <button
-              type="button"
-              onClick={prevMonth}
-              className="rounded p-1 text-slate-600 hover:bg-slate-100"
-              aria-label="Bulan sebelumnya"
-            >
-              <ChevronLeft className="h-4 w-4" />
-            </button>
-          ) : (
-            <span className="w-6" />
-          )}
-          <span className="text-xs font-bold text-slate-800">
-            {MONTH_NAMES[month0]} {year}
-          </span>
-          {showNext ? (
-            <button
-              type="button"
-              onClick={nextMonth}
-              className="rounded p-1 text-slate-600 hover:bg-slate-100"
-              aria-label="Bulan berikutnya"
-            >
-              <ChevronRight className="h-4 w-4" />
-            </button>
-          ) : (
-            <span className="w-6" />
-          )}
-        </div>
-
-        <div className="grid grid-cols-7 text-center text-[11px] font-bold text-slate-700">
-          {WEEKDAYS.map((w) => (
-            <div key={w} className="py-1">
-              {w}
-            </div>
-          ))}
-        </div>
-
-        <div className="grid grid-cols-7 text-center text-xs">
-          {cells.map((c) => {
-            const isStart = c.inMonth && rangeMin && c.iso === rangeMin;
-            const isEnd = c.inMonth && rangeMax && c.iso === rangeMax;
-            const inRange =
-              c.inMonth &&
-              rangeMin &&
-              rangeMax &&
-              c.iso > rangeMin &&
-              c.iso < rangeMax;
-
-            return (
-              <button
-                key={`${year}-${month0}-${c.iso}`}
-                type="button"
-                onClick={() => handleDayClick(c.iso)}
-                onMouseEnter={() => pickingEnd && setHoverIso(c.iso)}
-                className={`h-8 w-full text-xs transition-colors ${
-                  isStart || isEnd
-                    ? "rounded bg-blue-600 font-semibold text-white"
-                    : inRange
-                    ? "bg-blue-50 text-slate-800 hover:bg-blue-100"
-                    : c.inMonth
-                    ? "rounded text-slate-800 hover:bg-slate-100"
-                    : "rounded text-slate-400 hover:bg-slate-50"
-                }`}
-              >
-                {c.day}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-    );
-  }
-
   const labelText =
     startDate && endDate
       ? `${startDate} s/d ${endDate}`
@@ -293,14 +229,18 @@ export function DateRangePicker({
 
   return (
     <div ref={containerRef} className="relative">
-      <div className="flex items-center gap-1">
+      <div className="flex items-center gap-1.5">
         <button
+          ref={triggerRef}
+          id={triggerId}
           type="button"
+          aria-expanded={open}
+          aria-haspopup="dialog"
           onClick={openPopover}
-          className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 hover:border-slate-400 focus:border-bpjs-500 focus:outline-none"
+          className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 hover:border-slate-400 focus-visible:border-bpjs-600 focus-visible:ring-2 focus-visible:ring-bpjs-600 sm:min-h-0"
         >
-          <Calendar className="h-4 w-4 text-slate-500" />
-          <span className={startDate ? "font-medium text-slate-900" : "text-slate-400"}>
+          <Calendar className="h-4 w-4 text-slate-600" aria-hidden="true" />
+          <span className={startDate ? "font-medium tabular-nums text-slate-900" : "text-slate-600"}>
             {labelText}
           </span>
         </button>
@@ -308,70 +248,154 @@ export function DateRangePicker({
           <button
             type="button"
             onClick={() => onChange("", "")}
+            aria-label="Hapus rentang periode"
             title="Hapus rentang periode"
-            className="rounded-lg border border-slate-200 p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-slate-300 p-2 text-slate-600 hover:bg-slate-100 hover:text-slate-900 sm:min-h-[38px] sm:min-w-[38px]"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-4 w-4" aria-hidden="true" />
           </button>
         )}
       </div>
 
       {open && (
-        <div className="absolute right-0 z-40 mt-2 w-[310px] max-w-[95vw] rounded-xl border border-slate-200 bg-white p-3.5 shadow-xl">
-          {/* Header date inputs + Apply / Cancel */}
-          <div className="mb-3 space-y-2 border-b border-slate-100 pb-3">
+        <div
+          role="dialog"
+          aria-label="Pilih rentang tanggal"
+          className="absolute right-0 z-40 mt-2 w-[320px] max-w-[95vw] rounded-xl border border-slate-200 bg-white p-3.5 shadow-xl"
+        >
+          <div className="mb-3 space-y-2 border-b border-slate-200 pb-3">
             <div className="grid grid-cols-2 gap-2">
-              <div className="relative">
-                <Calendar className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-500" />
-                <input
-                  type="text"
-                  value={draftStart}
-                  placeholder="YYYY-MM-DD"
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setDraftStart(val);
-                    const p = parseIsoDate(val);
-                    if (p) {
-                      setViewYear(p.getFullYear());
-                      setViewMonth0(p.getMonth());
-                    }
-                  }}
-                  className="w-full rounded-md border border-blue-500 py-1.5 pl-8 pr-2 text-xs font-medium text-slate-800 focus:outline-none"
-                />
+              <div>
+                <label htmlFor={startInputId} className="sr-only">
+                  Tanggal awal (YYYY-MM-DD)
+                </label>
+                <div className="relative">
+                  <Calendar className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
+                  <input
+                    id={startInputId}
+                    type="text"
+                    value={draftStart}
+                    placeholder="YYYY-MM-DD"
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDraftStart(val);
+                      const p = parseIsoDate(val);
+                      if (p) {
+                        setViewYear(p.getFullYear());
+                        setViewMonth0(p.getMonth());
+                      }
+                    }}
+                    className="w-full rounded-md border border-bpjs-600 py-1.5 pl-8 pr-2 font-mono text-xs font-medium text-slate-900 focus-visible:ring-2 focus-visible:ring-bpjs-600"
+                  />
+                </div>
               </div>
-              <div className="relative">
-                <Calendar className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-500" />
-                <input
-                  type="text"
-                  value={draftEnd}
-                  placeholder="YYYY-MM-DD"
-                  onChange={(e) => setDraftEnd(e.target.value)}
-                  className="w-full rounded-md border border-slate-300 py-1.5 pl-8 pr-2 text-xs font-medium text-slate-800 focus:border-blue-500 focus:outline-none"
-                />
+              <div>
+                <label htmlFor={endInputId} className="sr-only">
+                  Tanggal akhir (YYYY-MM-DD)
+                </label>
+                <div className="relative">
+                  <Calendar className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
+                  <input
+                    id={endInputId}
+                    type="text"
+                    value={draftEnd}
+                    placeholder="YYYY-MM-DD"
+                    onChange={(e) => setDraftEnd(e.target.value)}
+                    className="w-full rounded-md border border-slate-300 py-1.5 pl-8 pr-2 font-mono text-xs font-medium text-slate-900 focus-visible:border-bpjs-600 focus-visible:ring-2 focus-visible:ring-bpjs-600"
+                  />
+                </div>
               </div>
             </div>
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={handleApply}
-                className="rounded-md bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                onClick={handleCancel}
+                className="min-h-[40px] rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 sm:min-h-0"
               >
-                Apply
+                Batal
               </button>
               <button
                 type="button"
-                onClick={handleCancel}
-                className="rounded-md border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-200"
+                onClick={handleApply}
+                className="min-h-[40px] rounded-md bg-bpjs-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-bpjs-700 sm:min-h-0"
               >
-                Cancel
+                Terapkan
               </button>
             </div>
           </div>
 
-          {/* Single Month Calendar Grid */}
-          {renderMonth(viewYear, viewMonth0, monthCells, true, true)}
+          <div className="w-full">
+            <div className="mb-2 flex items-center justify-between px-1">
+              <button
+                type="button"
+                onClick={prevMonth}
+                className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded p-1 text-slate-700 hover:bg-slate-100"
+                aria-label="Bulan sebelumnya"
+              >
+                <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <span className="text-xs font-bold text-slate-900">
+                {MONTH_NAMES[viewMonth0]} {yearLabel(viewYear)}
+              </span>
+              <button
+                type="button"
+                onClick={nextMonth}
+                className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded p-1 text-slate-700 hover:bg-slate-100"
+                aria-label="Bulan berikutnya"
+              >
+                <ChevronRight className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-7 text-center text-[11px] font-bold text-slate-700">
+              {WEEKDAYS.map((w) => (
+                <div key={w} className="py-1">
+                  {w}
+                </div>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-7 text-center text-xs">
+              {monthCells.map((c) => {
+                const isStart = c.inMonth && rangeMin && c.iso === rangeMin;
+                const isEnd = c.inMonth && rangeMax && c.iso === rangeMax;
+                const inRange =
+                  c.inMonth &&
+                  rangeMin &&
+                  rangeMax &&
+                  c.iso > rangeMin &&
+                  c.iso < rangeMax;
+
+                return (
+                  <button
+                    key={`${viewYear}-${viewMonth0}-${c.iso}`}
+                    type="button"
+                    aria-label={c.iso}
+                    aria-pressed={Boolean(isStart || isEnd)}
+                    onClick={() => handleDayClick(c.iso)}
+                    onMouseEnter={() => pickingEnd && setHoverIso(c.iso)}
+                    className={`h-10 w-full text-xs tabular-nums transition-colors sm:h-8 ${
+                      isStart || isEnd
+                        ? "rounded bg-bpjs-600 font-semibold text-white"
+                        : inRange
+                        ? "bg-bpjs-50 text-bpjs-900 hover:bg-bpjs-100"
+                        : c.inMonth
+                        ? "rounded text-slate-800 hover:bg-slate-100"
+                        : "rounded text-slate-500 hover:bg-slate-50"
+                    }`}
+                  >
+                    {c.day}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
       )}
     </div>
   );
+}
+
+function yearLabel(year: number) {
+  return String(year);
 }

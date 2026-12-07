@@ -21,7 +21,7 @@ EKLAIM_ALIASES = {
     "nama_pasien": ["nama_pasien", "nama", "nama_peserta", "pasien"],
     "tgl_lahir": ["tgl_lahir", "birth_date", "tanggal_lahir"],
     "jenis_kelamin": ["jenis_kelamin", "jk", "gender", "sex", "kelamin"],
-    "tgl_masuk": ["tgl_masuk", "admission_date", "tanggal_masuk", "tgl_mrs"],
+    "tgl_masuk": ["tgl_masuk", "admission_date", "tanggal_masuk", "tgl_mrs", "tgl_pelayanan", "tanggal_pelayanan"],
     "tgl_pulang": ["tgl_pulang", "discharge_date", "tanggal_pulang", "tgl_krs"],
     "los_hari": ["los_hari", "los", "lama_rawat"],
     "jenis_rawat": ["jenis_rawat", "ptd", "rawat", "jenis_pelayanan"],
@@ -121,6 +121,8 @@ VCLAIM_CANONICAL_FIELDS = {
     "faskes_perujuk": ["faskes_perujuk", "perujuk", "ppk perujuk", "asal rujukan"],
     "dpjp": ["dpjp", "dokter", "nama dpjp"],
     "status_klaim": ["status_klaim", "status", "status verifikasi"],
+    "status_pulang": ["status_pulang", "cara_pulang", "kondisi_pulang", "status_keluar", "discharge_status", "ket_pulang"],
+    "tgl_meninggal": ["tgl_meninggal", "tgl. meninggal", "tanggal meninggal", "tglmeninggal", "tgl wafat", "tanggal wafat"],
     "biaya_diajukan": ["biaya_diajukan", "tarif rs", "biaya", "tagihan", "tarif diajukan"],
     "biaya_disetujui": ["biaya_disetujui", "tarif inacbg", "biaya disetujui", "tarif cbg"],
     "pcare_kode_faskes": ["pcare_kode_faskes", "kode pcare", "faskes pcare", "ppk pcare"],
@@ -597,6 +599,8 @@ def parse_vclaim_excel(
             "faskes_perujuk": get_field("faskes_perujuk"),
             "dpjp": get_field("dpjp"),
             "status_klaim": get_field("status_klaim"),
+            "status_pulang": get_field("status_pulang"),
+            "tgl_meninggal": _normalize_date(get_field("tgl_meninggal")),
             "biaya_diajukan": _parse_float(get_field("biaya_diajukan")),
             "biaya_disetujui": _parse_float(get_field("biaya_disetujui")),
             "pcare_kode_faskes": get_field("pcare_kode_faskes"),
@@ -1326,3 +1330,622 @@ def extract_pdf_text_and_analyze(raw_bytes: bytes, filename: str) -> Dict[str, A
         "tindakan_text": tindakan_pdf,
         "tanggal_text": tanggal_text,
     }
+
+
+def _read_excel_sheet_rows(wb, sheet_name: str) -> List[Dict[str, str]]:
+    """Read a worksheet dynamically finding the header row containing 'No SEP'."""
+    ws = wb[sheet_name]
+    all_rows = list(ws.iter_rows(values_only=True))
+    if not all_rows:
+        return []
+
+    header_idx = None
+    for idx in range(min(10, len(all_rows))):
+        row_vals = [str(c).strip() if c is not None else "" for c in all_rows[idx]]
+        norm_vals = {_normalize_header(v) for v in row_vals if v}
+        if "no_sep" in norm_vals or "nosep" in norm_vals:
+            header_idx = idx
+            break
+    if header_idx is None:
+        return []
+
+    headers = [str(c).strip() if c is not None else f"col_{i}" for i, c in enumerate(all_rows[header_idx])]
+    out: List[Dict[str, str]] = []
+    for raw in all_rows[header_idx + 1 :]:
+        vals = [("" if c is None else str(c).strip()) for c in raw]
+        if not any(vals):
+            continue
+        out.append({headers[i]: vals[i] if i < len(vals) else "" for i in range(len(headers))})
+    return out
+
+
+def is_gabungan_excel(raw_bytes: bytes, filename: str = "") -> bool:
+    """Detect whether an uploaded Excel workbook is an extracted GABUNGAN.xlsx report."""
+    ext = filename.lower().split(".")[-1] if "." in filename else ""
+    if ext not in {"xlsx", "xlsm"}:
+        return False
+    try:
+        import openpyxl
+
+        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+        try:
+            names = set(wb.sheetnames)
+            if "Rekap Pelayanan" in names or "Verifikasi Berkas" in names:
+                return True
+            for sname in wb.sheetnames[:3]:
+                ws = wb[sname]
+                for row in ws.iter_rows(min_row=1, max_row=6, values_only=True):
+                    norms = {_normalize_header(str(c)) for c in row if c is not None}
+                    if ("no_sep" in norms or "nosep" in norms) and any(
+                        k in norms
+                        for k in (
+                            "diagnosa_awal_sep",
+                            "status_verifikasi",
+                            "verifikasi_berkas_billing",
+                            "rincian_billing",
+                            "petunjuk_koding_icd_10_9",
+                        )
+                    ):
+                        return True
+        finally:
+            wb.close()
+    except Exception:
+        return False
+    return False
+
+
+def _parse_gabungan_rincian_billing(text: str) -> Tuple[List[Dict[str, str]], str, float]:
+    """Parse 'Rincian Billing' summary string from GABUNGAN.xlsx into rincian_items and total_rs."""
+    if not text or "tidak terlampir" in text.lower():
+        return [], "", 0.0
+
+    total_rs = 0.0
+    m_tot = re.search(r"Total\s*RS\s*:\s*Rp\.?\s*([\d.]+)", text, re.IGNORECASE)
+    if m_tot:
+        total_rs = _parse_float(m_tot.group(1))
+
+    body = re.split(r"\|\s*Total\s*RS\s*:", text, maxsplit=1, flags=re.IGNORECASE)[0].strip()
+    parts = re.split(r"\|\s*\[Depo Obat\]\s*", body, maxsplit=1, flags=re.IGNORECASE)
+    tind_part = parts[0].strip()
+    obat_part = parts[1].strip() if len(parts) > 1 else ""
+
+    rincian_items: List[Dict[str, str]] = []
+    for chunk in [x.strip() for x in tind_part.split("; ") if x.strip()]:
+        m_item = re.match(r"^\[([^\]]*)\]\s*(.+?)\s*\(Rp\.?\s*([\d.]+)\)\s*$", chunk)
+        if m_item:
+            rincian_items.append({
+                "unit": m_item.group(1).strip(),
+                "nama_item": m_item.group(2).strip(),
+                "total": m_item.group(3).strip(),
+            })
+        else:
+            rincian_items.append({"unit": "", "nama_item": chunk, "total": ""})
+
+    if obat_part:
+        for chunk in [x.strip() for x in obat_part.split("; ") if x.strip()]:
+            m_ob = re.match(r"^(.+?)\s*\(Rp\.?\s*([\d.]+)\)\s*$", chunk)
+            if m_ob:
+                rincian_items.append({
+                    "unit": "Depo Obat",
+                    "nama_item": m_ob.group(1).strip(),
+                    "total": m_ob.group(2).strip(),
+                })
+
+    summary = "; ".join(
+        it["nama_item"]
+        for it in rincian_items
+        if it.get("nama_item") and "depo obat" not in (it.get("unit") or "").lower()
+    )
+    return rincian_items, summary, total_rs
+
+
+def _parse_gabungan_resep_items(text: str) -> List[str]:
+    if not text:
+        return []
+    out: List[str] = []
+    for line in text.splitlines():
+        ls = line.strip()
+        if ls.lower().startswith("resep:"):
+            raw = ls.split(":", 1)[1].strip()
+            for item in raw.split(";"):
+                s = item.strip()
+                if s:
+                    out.append(s)
+    return out
+
+
+def parse_gabungan_excel(
+    raw_bytes: bytes,
+    filename: str = "GABUNGAN.xlsx",
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """
+    Parse GABUNGAN.xlsx produced by ekstrak_gabungan_koding.py into MedicalRecordCheck records.
+    Returns (records, errors).
+    """
+    import openpyxl
+
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+    except Exception as exc:
+        raise ValueError(f"Gagal membaca file Excel GABUNGAN: {exc}") from exc
+
+    try:
+        rekap_rows: List[Dict[str, str]] = []
+        verif_rows: List[Dict[str, str]] = []
+
+        if "Rekap Pelayanan" in wb.sheetnames:
+            rekap_rows = _read_excel_sheet_rows(wb, "Rekap Pelayanan")
+        if "Verifikasi Berkas" in wb.sheetnames:
+            verif_rows = _read_excel_sheet_rows(wb, "Verifikasi Berkas")
+
+        if not rekap_rows and not verif_rows:
+            for sname in wb.sheetnames:
+                rows = _read_excel_sheet_rows(wb, sname)
+                if rows:
+                    rekap_rows = rows
+                    break
+    finally:
+        wb.close()
+
+    if not rekap_rows and not verif_rows:
+        return [], [{"row": 0, "raw": filename, "reason": "Sheet 'Rekap Pelayanan' / 'Verifikasi Berkas' tidak ditemukan atau kosong."}]
+
+    verif_by_sep: Dict[str, Dict[str, str]] = {}
+    for vr in verif_rows:
+        sep_v = (vr.get("No SEP") or "").strip()
+        if sep_v:
+            verif_by_sep[sep_v] = vr
+
+    grouped: Dict[str, List[Dict[str, str]]] = {}
+    order_keys: List[str] = []
+    errors: List[Dict[str, Any]] = []
+
+    for idx, row in enumerate(rekap_rows, start=1):
+        sep = (row.get("No SEP") or "").strip()
+        no_rm = (row.get("No RM") or "").strip()
+        nama = (row.get("Nama") or "").strip()
+        key = sep or (f"{no_rm}_{nama}_{idx}" if (no_rm or nama) else "")
+        if not key:
+            errors.append({"row": idx, "raw": str(row)[:200], "reason": "Baris tidak memiliki No SEP maupun identitas pasien."})
+            continue
+        if key not in grouped:
+            grouped[key] = []
+            order_keys.append(key)
+        grouped[key].append(row)
+
+    # Include any SEP present only in Verifikasi Berkas
+    for vr in verif_rows:
+        sep_v = (vr.get("No SEP") or "").strip()
+        if sep_v and sep_v not in grouped:
+            grouped[sep_v] = [vr]
+            order_keys.append(sep_v)
+
+    records: List[Dict[str, Any]] = []
+    for seq, key in enumerate(order_keys, start=1):
+        rows = grouped[key]
+        first = rows[0]
+        no_sep = (first.get("No SEP") or "").strip() or f"GABUNGAN-{seq}"
+        vsum = verif_by_sep.get(no_sep, {})
+
+        nama_pasien = (first.get("Nama") or vsum.get("Nama") or "").strip()
+        no_rm = (first.get("No RM") or vsum.get("No RM") or "").strip()
+        tgl_sep_raw = (first.get("Tgl SEP") or vsum.get("Tgl SEP") or "").strip()
+        tgl_sep_iso = _normalize_date(tgl_sep_raw)
+        spesialis = (first.get("Sub/Spesialis") or vsum.get("Sub/Spesialis") or "").strip()
+        diag_awal_sep = (first.get("Diagnosa Awal SEP") or vsum.get("Diagnosa Awal SEP") or "").strip()
+        tindakan_str = (first.get("Tindakan") or vsum.get("Tindakan") or "").strip()
+        if tindakan_str == "-":
+            tindakan_str = ""
+        tind_jkn_str = (first.get("Tindakan Medis JKN") or "").strip()
+        lap_op_str = (first.get("Laporan Operasi") or "").strip()
+        hasil_penunjang_str = (first.get("Hasil Penunjang") or "").strip()
+        rincian_billing_str = (first.get("Rincian Billing") or "").strip()
+        keterangan_str = (first.get("Keterangan") or "").strip()
+        status_verif = (first.get("Status Verifikasi") or vsum.get("Status Verifikasi") or "").strip().upper()
+        detail_verif = (
+            first.get("Verifikasi Berkas & Billing")
+            or vsum.get("Detail Verifikasi Berkas & Billing")
+            or ""
+        ).strip()
+        petunjuk_koding = (
+            first.get("Petunjuk Koding (ICD-10 & 9)")
+            or vsum.get("Petunjuk Koding (ICD-10 & 9)")
+            or ""
+        ).strip()
+        resep_dan_riwayat = (first.get("Resep & Riwayat Obat") or "").strip()
+        echo_str = (first.get("Echo") or "").strip()
+        spiro_str = (first.get("Spirometri") or "").strip()
+        uji_fungsi_str = (first.get("Uji Fungsi") or "").strip()
+        sitb_str = (first.get("SITB") or "").strip()
+
+        rincian_items, rincian_summary, parsed_total_rs = _parse_gabungan_rincian_billing(rincian_billing_str)
+        total_biaya_pdf = _parse_float(vsum.get("Total Billing RS")) or parsed_total_rs
+
+        # Build deduplicated pengkajian_medis_list from Rekap Pelayanan rows
+        pengkajian_medis_list: List[Dict[str, Any]] = []
+        seen_sheets = set()
+        konsul_pairs: List[Dict[str, str]] = []
+
+        for r_idx, r in enumerate(rows):
+            p_asal = (r.get("Poliklinik Asal") or "").strip()
+            p_tujuan = (r.get("Poliklinik Tujuan") or "").strip()
+            if p_asal and p_tujuan and p_asal != p_tujuan:
+                pair = {"poli_asal": p_asal, "poli_tujuan": p_tujuan}
+                if pair not in konsul_pairs:
+                    konsul_pairs.append(pair)
+
+            # Determine sheet's own Poliklinik (ekstrak_gabungan_koding repeats Asal/Tujuan across 2 harian rows)
+            if p_tujuan and r_idx >= 1 and p_tujuan != p_asal:
+                poli_row = p_tujuan
+            else:
+                poli_row = p_asal or spesialis or p_tujuan
+
+            diag_row = (r.get("Diagnosa") or r.get("Diagnosa Dokter (A)") or "").strip()
+            dpjp_row = (r.get("DPJP") or "").strip()
+            subj_row = (r.get("Keluhan & Anamnesis (S)") or "").strip()
+            ob_row = (r.get("Obyektif & Vital (O)") or "").strip()
+            pi_row = (r.get("Rencana & Instruksi (P/I)") or "").strip()
+            icd9_row = (r.get("ICD 9 Dokter") or "").strip()
+
+            dedup_key = (poli_row.lower(), diag_row.lower(), dpjp_row.lower(), subj_row.lower()[:60])
+            if dedup_key in seen_sheets:
+                continue
+            seen_sheets.add(dedup_key)
+
+            p_part = ""
+            i_part = ""
+            if pi_row:
+                m_pi = re.match(r"^P:\s*(.*?)(?:\s*\|\s*I:\s*(.*))?$", pi_row, re.DOTALL)
+                if m_pi:
+                    p_part = (m_pi.group(1) or "").strip()
+                    i_part = (m_pi.group(2) or "").strip()
+                else:
+                    m_i = re.match(r"^I:\s*(.*)$", pi_row, re.DOTALL)
+                    if m_i:
+                        i_part = (m_i.group(1) or "").strip()
+                    else:
+                        p_part = pi_row
+
+            pengkajian_medis_list.append({
+                "halaman": len(pengkajian_medis_list) + 1,
+                "poli": poli_row,
+                "tanggal_waktu": tgl_sep_iso or tgl_sep_raw,
+                "diagnosis_a": diag_row,
+                "subyektif_s": subj_row,
+                "obyektif_o": ob_row,
+                "rencana_terapi_p": p_part,
+                "instruksi_i": i_part,
+                "tindakan": tindakan_str if len(pengkajian_medis_list) == 0 else "",
+                "dokter_pengkajian": dpjp_row,
+                "icd9_dokter": icd9_row,
+            })
+
+        pengkajian_primary = pengkajian_medis_list[0] if pengkajian_medis_list else {}
+        dokter_pdf = next(
+            (pm.get("dokter_pengkajian") for pm in pengkajian_medis_list if pm.get("dokter_pengkajian")),
+            "",
+        )
+        poli_pdf = next(
+            (pm.get("poli") for pm in pengkajian_medis_list if pm.get("poli")),
+            spesialis,
+        )
+        diagnosa_pengkajian_pdf = "; ".join(
+            dict.fromkeys(pm["diagnosis_a"] for pm in pengkajian_medis_list if pm.get("diagnosis_a"))
+        )
+
+        anamnesis_ok = any(bool(pm.get("subyektif_s")) for pm in pengkajian_medis_list)
+        pemeriksaan_fisik_ok = any(bool(pm.get("obyektif_o")) for pm in pengkajian_medis_list)
+        diagnosis_ok = bool(diagnosa_pengkajian_pdf or diag_awal_sep)
+        rencana_terapi_ok = any(
+            bool(pm.get("rencana_terapi_p") or pm.get("instruksi_i"))
+            for pm in pengkajian_medis_list
+        ) or bool(tindakan_str)
+
+        has_billing = bool(rincian_billing_str and "tidak terlampir" not in rincian_billing_str.lower())
+        has_penunjang = bool(hasil_penunjang_str)
+        has_konsul = bool(konsul_pairs or len(pengkajian_medis_list) >= 2)
+        has_tindakan_jkn = bool(tind_jkn_str and "tidak ada lembar" not in tind_jkn_str.lower())
+        has_resep = bool("resep:" in resep_dan_riwayat.lower())
+
+        sheet_checks = {
+            "sep": bool(no_sep or diag_awal_sep or tgl_sep_iso),
+            "pengkajian": bool(pengkajian_medis_list),
+            "konsultasi": has_konsul,
+            "penunjang": has_penunjang,
+            "rincian_biaya": has_billing,
+            "tindakan": has_tindakan_jkn,
+            "resep": has_resep,
+        }
+
+        komponen_kurang: List[str] = []
+        if not anamnesis_ok:
+            komponen_kurang.append("Anamnesis / Keluhan Utama (S)")
+        if not pemeriksaan_fisik_ok:
+            komponen_kurang.append("Pemeriksaan Fisik / Obyektif (O)")
+        if not diagnosis_ok:
+            komponen_kurang.append("Diagnosis (A)")
+        if not rencana_terapi_ok:
+            komponen_kurang.append("Rencana Terapi (P) / Tindakan")
+        if not has_billing:
+            komponen_kurang.append("Rincian Biaya Pelayanan Pasien (Billing)")
+
+        if keterangan_str and ("tidak terlampir" in keterangan_str.lower() or "tidak lengkap" in keterangan_str.lower()):
+            for line in keterangan_str.splitlines():
+                ls = line.strip()
+                if ls and ("tidak terlampir" in ls.lower() or "tidak lengkap" in ls.lower()):
+                    komponen_kurang.append(ls)
+
+        anti_pending_notes: List[str] = []
+        if detail_verif and status_verif != "SESUAI":
+            for line in detail_verif.splitlines():
+                ls = line.strip()
+                if ls:
+                    anti_pending_notes.append(ls)
+                    if "tidak terlampir" in ls.lower() and ls not in komponen_kurang:
+                        komponen_kurang.append(ls)
+        if petunjuk_koding:
+            anti_pending_notes.append(petunjuk_koding)
+
+        komponen_kurang = list(dict.fromkeys(komponen_kurang))
+
+        if not (nama_pasien or diagnosa_pengkajian_pdf or diag_awal_sep or rincian_billing_str):
+            status_rm = "Tidak Terbaca"
+        elif not komponen_kurang and status_verif != "TIDAK SESUAI":
+            status_rm = "Lengkap"
+        elif not komponen_kurang:
+            # All SOAP + attachments present, but minor/billing cross-check warning
+            status_rm = "Tidak Lengkap" if "tidak terlampir" in detail_verif.lower() else "Lengkap"
+        else:
+            status_rm = "Tidak Lengkap"
+
+        # Collect ICD-10 and ICD-9 codes from dokter boxes + SEP + diagnoses
+        icd_src = " ".join(
+            [
+                diag_awal_sep,
+                diagnosa_pengkajian_pdf,
+                *(r.get("ICD 10 Dokter") or "" for r in rows),
+            ]
+        ).upper()
+        proc_src = " ".join(
+            [
+                tindakan_str,
+                *(r.get("ICD 9 Dokter") or "" for r in rows),
+            ]
+        )
+        icd_codes = list(dict.fromkeys(re.findall(r"\b([A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,2})?)\b", icd_src)))
+        proc_codes = list(dict.fromkeys(re.findall(r"\b([0-9]{2}\.[0-9]{1,2})\b", proc_src)))
+
+        resep_items = _parse_gabungan_resep_items(resep_dan_riwayat)
+        penunjang_lines = [ln.strip() for ln in hasil_penunjang_str.splitlines() if ln.strip()]
+
+        extracted_metadata = {
+            "source_type": "excel_gabungan",
+            "source_filename": vsum.get("File PDF") or filename,
+            "no_sep": no_sep,
+            "no_kartu": "",
+            "no_rm": no_rm,
+            "nama_pasien": nama_pasien,
+            "tgl_sep_pdf": tgl_sep_iso,
+            "poli_pdf": poli_pdf,
+            "dokter_pdf": dokter_pdf,
+            "faskes_perujuk_pdf": "",
+            "diagnosa_sep_pdf": diag_awal_sep,
+            "diagnosa_pengkajian_pdf": diagnosa_pengkajian_pdf,
+            "diagnosa_tindakan_pdf": "",
+            "diagnosa_rincian_pdf": "",
+            "tindakan_pdf": tindakan_str,
+            "resep_items": resep_items,
+            "total_biaya_pdf": total_biaya_pdf,
+            "rincian_items": rincian_items,
+            "rincian_items_summary": rincian_summary,
+            "pengkajian_medis": pengkajian_primary,
+            "pengkajian_medis_list": pengkajian_medis_list,
+            "konsultasi_info": {
+                "ada": has_konsul,
+                "wajib": False,
+                "poli_asal": konsul_pairs[0]["poli_asal"] if konsul_pairs else "",
+                "poli_tujuan": konsul_pairs[0]["poli_tujuan"] if konsul_pairs else "",
+                "dokter_konsulen": pengkajian_medis_list[1]["dokter_pengkajian"] if len(pengkajian_medis_list) > 1 else "",
+                "hasil_konsul": pengkajian_medis_list[1]["diagnosis_a"] if len(pengkajian_medis_list) > 1 else "",
+                "konsultasi_list": konsul_pairs,
+            },
+            "penunjang_info": {
+                "ada": has_penunjang,
+                "wajib": False,
+                "jenis": "; ".join(penunjang_lines)[:220],
+                "ringkasan_hasil": hasil_penunjang_str,
+                "hasil_list": [],
+                "echo": echo_str,
+                "spirometri": spiro_str,
+                "uji_fungsi": uji_fungsi_str,
+                "sitb": sitb_str,
+                "laporan_operasi": lap_op_str,
+            },
+            "anti_pending_notes": anti_pending_notes,
+            "petunjuk_koding": petunjuk_koding,
+            "status_verifikasi_ekstrak": status_verif,
+            "icd_codes": icd_codes,
+            "proc_codes": proc_codes,
+            "sheets_found": [
+                {"key": k, "label": k.upper(), "present": bool(v)}
+                for k, v in sheet_checks.items()
+            ],
+        }
+
+        preview_parts = [
+            f"SEP: {no_sep} | Tgl: {tgl_sep_iso or tgl_sep_raw} | RM: {no_rm} | Nama: {nama_pasien}",
+            f"Poli: {poli_pdf} | Dokter: {dokter_pdf}",
+            f"Diagnosa SEP: {diag_awal_sep} | Diagnosa (A): {diagnosa_pengkajian_pdf}",
+            f"Tindakan: {tindakan_str}" if tindakan_str else "",
+            f"Penunjang: {hasil_penunjang_str}" if hasil_penunjang_str else "",
+            f"Verifikasi ({status_verif}): {detail_verif}" if detail_verif else "",
+        ]
+        catatan_val = detail_verif or (
+            "Diimpor dari rekap Excel GABUNGAN"
+            if status_rm == "Lengkap"
+            else "Komponen rekam medis/berkas belum lengkap di GABUNGAN.xlsx"
+        )
+
+        records.append({
+            "no_sep": no_sep,
+            "no_rm": no_rm,
+            "nama_pasien": nama_pasien,
+            "status": status_rm,
+            "anamnesis_ok": anamnesis_ok,
+            "pemeriksaan_fisik_ok": pemeriksaan_fisik_ok,
+            "diagnosis_ok": diagnosis_ok,
+            "rencana_terapi_ok": rencana_terapi_ok,
+            "komponen_kurang": komponen_kurang,
+            "sheet_checks": sheet_checks,
+            "extracted_metadata": extracted_metadata,
+            "confidence_score": 0.98 if status_rm != "Tidak Terbaca" else 0.2,
+            "ocr_used": False,
+            "extracted_text_preview": "\n".join(p for p in preview_parts if p)[:800],
+            "catatan": catatan_val[:1000],
+        })
+
+    return records, errors
+
+
+VCLAIM_MENINGGAL_FIELDS = {
+    "no_sep": ["no_sep", "no. sep", "nosep", "nomor sep", "sep", "no sep"],
+    "no_kartu": ["no_kartu", "no. kartu", "nokartu", "no kartu bpjs", "no peserta", "noka", "nomor kartu", "kartu bpjs", "no_bpjs"],
+    "nik": ["nik", "no_ktp", "ktp", "nomor induk kependudukan"],
+    "no_rm": ["no_rm", "no. rm", "norm", "no mr", "mr", "rekam medis", "no rekam medis"],
+    "nama_pasien": ["nama_pasien", "nama peserta", "namapeserta", "nama pasien", "nama", "peserta"],
+    "tgl_meninggal": ["tgl_meninggal", "tgl. meninggal", "tanggal meninggal", "tglmeninggal", "tgl wafat", "tanggal wafat", "tgl_kematian", "tanggal kematian"],
+    "tgl_pulang": ["tgl_pulang", "tgl. pulang", "tanggal pulang", "tglpulang", "tgl keluar", "tgl krs", "tgl_sep", "tanggal sep", "tglsep"],
+    "status_pulang": ["status_pulang", "cara_pulang", "kondisi_pulang", "status_keluar", "discharge_status", "status meninggal", "ket_pulang", "keterangan pulang", "status"],
+    "status_kepesertaan": ["status_kepesertaan", "status_peserta", "ket_peserta", "status aktif", "keaktifan", "status kartu"],
+    "penyebab_atau_ket": ["penyebab", "penyebab kematian", "sebab meninggal", "keterangan", "ket", "catatan", "diagnosa"],
+}
+
+
+def _promote_table_header_if_needed(df: pd.DataFrame) -> pd.DataFrame:
+    """Promote the real header row if an Excel export starts with title/banner rows."""
+    cols_str = [str(c) for c in df.columns]
+    unnamed_ratio = sum(1 for c in cols_str if c.startswith("Unnamed:")) / max(1, len(cols_str))
+    if unnamed_ratio < 0.4 or df.empty:
+        return df
+
+    header_tokens = {
+        "no_sep", "nosep", "sep", "no_kartu", "nokartu", "noka", "no_peserta",
+        "nik", "nama", "nama_peserta", "nama_pasien", "tgl_meninggal",
+        "tanggal_meninggal", "status_pulang", "cara_pulang",
+    }
+    max_scan = min(8, len(df))
+    for i in range(max_scan):
+        row_vals = ["" if pd.isna(v) else str(v).strip() for v in df.iloc[i].tolist()]
+        norms = {_normalize_header(v) for v in row_vals if v}
+        if len(norms & header_tokens) >= 2:
+            new_cols = [v if v else f"col_{idx + 1}" for idx, v in enumerate(row_vals)]
+            sub = df.iloc[i + 1 :].copy()
+            sub.columns = new_cols
+            return sub.dropna(how="all").reset_index(drop=True)
+    return df
+
+
+def is_vclaim_meninggal_excel(raw_bytes: bytes, filename: str = "") -> bool:
+    """Detect whether an Excel/CSV file is a V-Claim patient death dataset."""
+    low_name = (filename or "").lower()
+    if any(tok in low_name for tok in ("meninggal", "kematian", "wafat")):
+        return True
+    try:
+        df = read_excel_dataframe(raw_bytes, filename)
+        df = _promote_table_header_if_needed(df)
+        norms = {_normalize_header(c) for c in df.columns}
+        death_cols = {"tgl_meninggal", "tanggal_meninggal", "tglmeninggal", "tgl_wafat", "tanggal_wafat", "tgl_kematian", "status_meninggal"}
+        if norms & death_cols:
+            # Treat as dedicated death list if it lacks general visit columns or lacks No. SEP
+            has_sep = bool(norms & {"no_sep", "nosep", "sep", "nomor_sep"})
+            has_visit_meta = bool(norms & {"poli", "poli_tujuan", "poliklinik", "diagnosa_awal", "diagnosa"})
+            if not has_sep or not has_visit_meta:
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def _detect_meninggal_mapping(columns: List[str]) -> Dict[str, str]:
+    mapping: Dict[str, str] = {}
+    norm_cols = {col: _normalize_header(col) for col in columns}
+    for canonical, aliases in VCLAIM_MENINGGAL_FIELDS.items():
+        norm_aliases = [_normalize_header(a) for a in aliases]
+        matched = None
+        for col, ncol in norm_cols.items():
+            if ncol in norm_aliases:
+                matched = col
+                break
+        if not matched:
+            for col, ncol in norm_cols.items():
+                if any(a in ncol or ncol in a for a in norm_aliases if len(a) >= 4):
+                    if col not in mapping.values():
+                        matched = col
+                        break
+        if matched:
+            mapping[canonical] = matched
+    return mapping
+
+
+def parse_vclaim_meninggal_excel(
+    raw_bytes: bytes,
+    filename: str,
+    password: str = "",
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, str]]:
+    """Parse V-Claim death export (.xls/.xlsx/.csv), supporting No. SEP and/or No. Kartu matching."""
+    df = read_excel_dataframe(raw_bytes, filename, password=password)
+    df = _promote_table_header_if_needed(df)
+    columns = list(df.columns)
+    mapping = _detect_meninggal_mapping(columns)
+
+    parsed: List[Dict[str, Any]] = []
+    errors: List[Dict[str, Any]] = []
+
+    for idx, row in df.iterrows():
+        row_num = int(idx) + 2
+        row_dict = {str(k): ("" if pd.isna(v) else str(v).strip()) for k, v in row.items()}
+
+        def get_field(canonical: str, default: str = "") -> str:
+            col = mapping.get(canonical)
+            if not col:
+                return default
+            val = row_dict.get(col, default).strip()
+            return "" if val.lower() in {"nan", "none", "null"} else val
+
+        no_sep = get_field("no_sep")
+        no_kartu = re.sub(r"\s+", "", get_field("no_kartu"))
+        nik = re.sub(r"\s+", "", get_field("nik"))
+        no_rm = get_field("no_rm")
+        nama_pasien = get_field("nama_pasien")
+
+        if not any([no_sep, no_kartu, nik, no_rm, nama_pasien]):
+            errors.append({
+                "row": row_num,
+                "raw": str(row_dict)[:200],
+                "reason": "Baris tidak memiliki No. SEP, No. Kartu, NIK, No. RM, maupun Nama Pasien.",
+            })
+            continue
+
+        tgl_meninggal = _normalize_date(get_field("tgl_meninggal"))
+        tgl_pulang = _normalize_date(get_field("tgl_pulang")) or tgl_meninggal
+        status_pulang = get_field("status_pulang") or "Meninggal"
+        status_kepesertaan = get_field("status_kepesertaan")
+        penyebab_atau_ket = get_field("penyebab_atau_ket")
+
+        parsed.append({
+            "no_sep": no_sep,
+            "no_kartu": no_kartu,
+            "nik": nik,
+            "no_rm": no_rm,
+            "nama_pasien": nama_pasien,
+            "tgl_meninggal": tgl_meninggal,
+            "tgl_pulang": tgl_pulang,
+            "status_pulang": status_pulang,
+            "status_kepesertaan": status_kepesertaan,
+            "penyebab_atau_ket": penyebab_atau_ket[:255],
+            "raw_data": row_dict,
+        })
+
+    return parsed, errors, mapping
+
+

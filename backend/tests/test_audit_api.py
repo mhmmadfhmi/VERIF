@@ -1588,4 +1588,621 @@ def test_export_koding_excel_filtered(client: TestClient):
     assert rows3[1][2] == "0290R0270626V000002"
 
 
+def test_upload_gabungan_excel_rekam_medis_and_koding(client: TestClient):
+    import io
+    import openpyxl
+
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Rekap Pelayanan"
+    ws["A1"] = "REKAPITULASI PELAYANAN, KODING ICD-10/ICD-9 & VERIFIKASI BERKAS PASIEN"
+
+    headers_rekap = [
+        "Nama", "No RM", "No SEP", "Tgl SEP", "Umur / JK", "Sub/Spesialis",
+        "DPJP", "Poliklinik Asal", "Poliklinik Tujuan", "Diagnosa Awal SEP",
+        "Diagnosa", "ICD 10 Dokter", "Keluhan & Anamnesis (S)",
+        "Obyektif & Vital (O)", "Resep & Riwayat Obat", "ICD 9 Dokter",
+        "Tindakan", "Rencana & Instruksi (P/I)", "Tindakan Medis JKN",
+        "Hasil Penunjang", "Rincian Billing", "Keterangan",
+        "Status Verifikasi", "Verifikasi Berkas & Billing",
+        "Petunjuk Koding (ICD-10 & 9)",
+    ]
+    for ci, h in enumerate(headers_rekap, 1):
+        ws.cell(row=3, column=ci, value=h)
+
+    rows_rekap = [
+        # SEP 1: Konsultasi 2 poli lengkap
+        [
+            "BUDI GABUNGAN", "0-10-34-97", "0290R0271226V900001", "01-12-2026",
+            "Laki-Laki (55 Th)", "REHABILITASI MEDIK", "dr. RAMLAH, Sp.KFR",
+            "Instalasi Rehab Medik", "Poli THT-KL", "M54.5 (Low back pain)",
+            "Low back pain", "Utama: M54.5", "Nyeri pinggang menjalar",
+            "TD 120/80, Lasegue (+)", "Resep: Meloxicam [10]", "93.34",
+            "Ultrasound Diathermy (Rehab Medik)", "P: Fisioterapi 2x/mgg | I: Edukasi postur",
+            "(Tidak ada lembar Tindakan Medis JKN)", "[Lab 2026-12-01] Hb 13.5",
+            "[Instalasi Rehab Medik] Ultrasound Diathermy (Rehab Medik) (Rp 30.000) | Total RS: Rp 150.000",
+            "", "SESUAI", "Berkas, hasil penunjang, resep, dan billing sesuai",
+            "SEP Awal: M54.5",
+        ],
+        [
+            "BUDI GABUNGAN", "0-10-34-97", "0290R0271226V900001", "01-12-2026",
+            "Laki-Laki (55 Th)", "REHABILITASI MEDIK", "dr. THT, Sp.THT-KL",
+            "Instalasi Rehab Medik", "Poli THT-KL", "M54.5 (Low back pain)",
+            "OMSK", "Utama: H66.3", "Telinga berdengung",
+            "Membran timpani perforasi", "Resep: Meloxicam [10]", "",
+            "Ultrasound Diathermy (Rehab Medik)", "P: Tetes telinga | I: Kontrol 1 minggu",
+            "(Tidak ada lembar Tindakan Medis JKN)", "[Lab 2026-12-01] Hb 13.5",
+            "[Instalasi Rehab Medik] Ultrasound Diathermy (Rehab Medik) (Rp 30.000) | Total RS: Rp 150.000",
+            "", "SESUAI", "Berkas, hasil penunjang, resep, dan billing sesuai",
+            "SEP Awal: M54.5",
+        ],
+        # SEP 2: Tidak lengkap (billing & hasil lab tidak terlampir)
+        [
+            "SITI GABUNGAN", "0-22-11-05", "0290R0271226V900002", "02-12-2026",
+            "Perempuan (42 Th)", "JANTUNG", "dr. YUSUF, Sp.JP",
+            "Poli Jantung", "", "I50.0 (Heart failure)",
+            "CHF", "Utama: I50.0", "Sesak saat aktivitas",
+            "Ronkhi basah basal", "", "",
+            "Ekokardiografi", "P: Furosemid 40mg",
+            "(Tidak ada lembar Tindakan Medis JKN)", "",
+            "(Lembar Rincian Biaya tidak terlampir)",
+            "Echo: Hasil Pemeriksaan Tidak terlampir",
+            "TIDAK SESUAI", "Billing (Rincian Biaya Pelayanan Pasien) tidak terlampir",
+            "SEP Awal: I50.0",
+        ],
+    ]
+    for ri, rdata in enumerate(rows_rekap, 4):
+        for ci, val in enumerate(rdata, 1):
+            ws.cell(row=ri, column=ci, value=val)
+
+    ws3 = wb.create_sheet("Verifikasi Berkas")
+    headers_v = [
+        "File PDF", "Nama", "No RM", "No SEP", "Tgl SEP", "Sub/Spesialis",
+        "Diagnosa Awal SEP", "Diagnosa Dokter (A)", "ICD 10 Dokter",
+        "ICD 9 Dokter", "Tindakan", "Total Billing RS",
+        "Jaminan / Sisa Bayar", "Status Verifikasi",
+        "Detail Verifikasi Berkas & Billing", "Petunjuk Koding (ICD-10 & 9)",
+    ]
+    for ci, h in enumerate(headers_v, 1):
+        ws3.cell(row=1, column=ci, value=h)
+    ws3.append([
+        "0290R0271226V900001.pdf", "BUDI GABUNGAN", "0-10-34-97", "0290R0271226V900001",
+        "01-12-2026", "REHABILITASI MEDIK", "M54.5 (Low back pain)", "Low back pain; OMSK",
+        "Utama: M54.5 || Utama: H66.3", "93.34", "Ultrasound Diathermy (Rehab Medik)",
+        150000, "Rp 150.000 / Rp 0", "SESUAI",
+        "Berkas, hasil penunjang, resep, dan billing sesuai", "SEP Awal: M54.5",
+    ])
+    ws3.append([
+        "0290R0271226V900002.pdf", "SITI GABUNGAN", "0-22-11-05", "0290R0271226V900002",
+        "02-12-2026", "JANTUNG", "I50.0 (Heart failure)", "CHF",
+        "Utama: I50.0", "", "Ekokardiografi",
+        "", "-", "TIDAK SESUAI",
+        "Billing (Rincian Biaya Pelayanan Pasien) tidak terlampir", "SEP Awal: I50.0",
+    ])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    up = client.post(
+        "/uploads",
+        data={"periode": "2026-12", "source_system": "auto", "auto_process": "true"},
+        files={
+            "files": (
+                "GABUNGAN.xlsx",
+                buf.getvalue(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+        headers=headers,
+    )
+    assert up.status_code == 200, up.text
+    batch = up.json()["uploaded"][0]
+    assert batch["source_system"] == "rekam_medis"
+
+    mr_res = client.get("/medical-records/checks?search=V90000", headers=headers)
+    assert mr_res.status_code == 200, mr_res.text
+    by_sep = {x["no_sep"]: x for x in mr_res.json()["items"]}
+    assert set(by_sep.keys()) == {"0290R0271226V900001", "0290R0271226V900002"}
+    assert by_sep["0290R0271226V900001"]["status"] == "Lengkap"
+    assert by_sep["0290R0271226V900001"]["extracted_metadata"]["source_type"] == "excel_gabungan"
+    assert by_sep["0290R0271226V900001"]["extracted_metadata"]["total_biaya_pdf"] == 150000.0
+    assert by_sep["0290R0271226V900002"]["status"] == "Tidak Lengkap"
+
+    k_res = client.get("/koding?search=0290R0271226V900001", headers=headers)
+    assert k_res.status_code == 200, k_res.text
+    k_item = k_res.json()["items"][0]
+    assert k_item["tgl_sep"] == "2026-12-01"
+    assert len(k_item["diagnosa_rows"]) == 2
+    assert k_item["diagnosa_rows"][0]["icd10"] == "M54.5"
+    assert k_item["diagnosa_rows"][1]["icd10"] == "H66.3"
+
+
+def test_security_hardening_controls(client: TestClient):
+    from pathlib import Path
+    from app.security import create_access_token, sanitize_excel_cell, sanitize_filename
+
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+
+    # 1. Security headers present
+    h_res = client.get("/health")
+    assert h_res.headers.get("x-content-type-options") == "nosniff"
+    assert h_res.headers.get("x-frame-options") == "SAMEORIGIN"
+    assert h_res.headers.get("cache-control") == "no-store"
+
+    # 2. Query-string JWT (?token=) rejected everywhere (no token leakage in URLs)
+    assert client.get(f"/auth/me?token={tok}").status_code == 401
+
+    # 3. Malformed non-numeric sub returns 401 cleanly (not 500)
+    bad_sub_tok = create_access_token({"sub": "not-an-int", "role": "admin"})
+    assert client.get("/auth/me", headers={"Authorization": f"Bearer {bad_sub_tok}"}).status_code == 401
+
+    # 4. Path traversal & filename sanitization
+    assert sanitize_filename('../../evil"\r\n.pdf') == 'evil_.pdf'
+    assert sanitize_excel_cell("=CMD|' /C calc'!A0") == "'=CMD|' /C calc'!A0"
+    assert sanitize_excel_cell("-12500") == "-12500"
+    assert sanitize_excel_cell("-1+1") == "'-1+1"
+
+    up_trav = client.post(
+        "/uploads",
+        data={"periode": "../../outside", "source_system": "eklaim", "auto_process": "false"},
+        files={"files": ('bad"name.txt', b"no_sep\tnama_pasien\n", "text/plain")},
+        headers=headers,
+    )
+    assert up_trav.status_code == 200, up_trav.text
+    bid = up_trav.json()["uploaded"][0]["id"]
+    dl = client.get(f"/uploads/{bid}/file", headers=headers)
+    assert dl.status_code == 200
+    assert '"' not in dl.headers.get("content-disposition", "").split("filename=")[-1].strip('"')
+    assert dl.headers.get("content-security-policy") == "sandbox"
+
+    # 5. Weak password (<8 chars) rejected
+    weak_u = client.post(
+        "/auth/users",
+        json={
+            "username": "weakuser",
+            "email": "weak@rs.id",
+            "nama_lengkap": "Weak User",
+            "password": "1234567",
+            "role": "viewer",
+        },
+        headers=headers,
+    )
+    assert weak_u.status_code == 400
+
+    # 6. Invalid finding status rejected
+    # Use a non-existent or invalid status -> 400 before/after lookup
+    bad_st = client.patch(
+        "/validations/results/999999",
+        json={"status_tindak_lanjut": "hacked"},
+        headers=headers,
+    )
+    assert bad_st.status_code in (400, 404)
+
+    # 7. Login brute-force rate limit triggers 429 after repeated failures
+    for _ in range(10):
+        r_fail = client.post("/auth/login", json={"username": "bruteforce_user", "password": "wrong"})
+        assert r_fail.status_code == 401
+    r_limited = client.post("/auth/login", json={"username": "bruteforce_user", "password": "wrong"})
+    assert r_limited.status_code == 429
+
+
+def test_purifikasi_tanggal_sep_berbeda(client: TestClient):
+    import pandas as pd
+
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+
+    txt_payload = (
+        "no_sep\tno_kartu\tno_rm\tnama_pasien\ttgl_lahir\tjenis_kelamin\ttgl_masuk\ttgl_pulang\tjenis_rawat\tkelas_rawat\tcara_pulang\tdpjp\ticd10_utama\ticd10_sekunder\ticd9_prosedur\tkode_inacbg\tdeskripsi_inacbg\tseverity_level\ttarif_inacbg\ttarif_rs\n"
+        "0290R0271026V000901\t0001234567891\tRM-901\tPASIEN TANGGAL SAMA\t1980-01-01\tL\t2026-10-05\t2026-10-05\tRJ\t3\t1\tdr. A\tI10\t\t\tQ-5-44-0\tHipertensi\tI\t200000\t180000\n"
+        "0290R0271026V000902\t0001234567892\tRM-902\tPASIEN TANGGAL BEDA\t1975-03-10\tP\t2026-10-08\t2026-10-10\tRI\t2\t1\tdr. B\tJ18.9\t\t\tJ-4-16-I\tPneumonia\tI\t4500000\t4200000\n"
+    ).encode("utf-8")
+
+    up_ek = client.post(
+        "/uploads",
+        data={"periode": "2026-10", "source_system": "eklaim", "auto_process": "false"},
+        files={"files": ("eklaim_sep_date.txt", txt_payload, "text/plain")},
+        headers=headers,
+    )
+    assert up_ek.status_code == 200, up_ek.text
+    ek_batch = up_ek.json()["uploaded"][0]["id"]
+    imp_ek = client.post("/eklaim/import", json={"batch_id": ek_batch}, headers=headers)
+    assert imp_ek.status_code == 200, imp_ek.text
+
+    vclaim_csv = (
+        "NOSEP,NOKARTU,MR,NAMAPESERTA,TGLSEP,POLI,DIAGNOSA,STATUS RUJUKAN,PERUJUK\n"
+        "0290R0271026V000901,0001234567891,RM-901,PASIEN TANGGAL SAMA,2026-10-05,Penyakit Dalam,I10,Rujukan FKTP,Puskesmas Kota\n"
+        "0290R0271026V000902,0001234567892,RM-902,PASIEN TANGGAL BEDA,2026-10-06,Paru,J18.9,Kontrol Ulang,Poli Paru RSUD\n"
+    ).encode("utf-8")
+
+    up_vc = client.post(
+        "/uploads",
+        data={"periode": "2026-10", "source_system": "vclaim", "auto_process": "false"},
+        files={"files": ("vclaim_sep_date.csv", vclaim_csv, "text/csv")},
+        headers=headers,
+    )
+    assert up_vc.status_code == 200, up_vc.text
+    vc_batch = up_vc.json()["uploaded"][0]["id"]
+    prev = client.post(
+        f"/vclaim/preview-mapping/{vc_batch}",
+        json={"password": ""},
+        headers=headers,
+    )
+    assert prev.status_code == 200, prev.text
+    imp_vc = client.post(
+        "/vclaim/import",
+        json={"batch_id": vc_batch, "column_mapping": prev.json()["detected_mapping"]},
+        headers=headers,
+    )
+    assert imp_vc.status_code == 200, imp_vc.text
+
+    run_res = client.post(
+        "/validations/run",
+        json={"periode": "2026-10", "categories": ["purifikasi"]},
+        headers=headers,
+    )
+    assert run_res.status_code == 200, run_res.text
+
+    pur_res = client.get("/validations/purifikasi?periode=2026-10", headers=headers)
+    assert pur_res.status_code == 200, pur_res.text
+    pur_items = pur_res.json()["items"]
+    pur004_items = [x for x in pur_items if x["kode_aturan"] == "PUR-004"]
+    assert len(pur004_items) == 1
+    f = pur004_items[0]
+    assert f["no_sep"] == "0290R0271026V000902"
+    comp = f["metadata_json"]["comparison"]
+    assert comp["eklaim"]["no_kartu"] == "0001234567892"
+    assert comp["eklaim"]["tgl_masuk"] == "2026-10-08"
+    assert comp["eklaim"]["tgl_pulang"] == "2026-10-10"
+    assert comp["vclaim"]["tgl_sep"] == "2026-10-06"
+    assert comp["selisih_hari"] == 2
+    assert "Kontrol Ulang" in comp["vclaim"]["status_rujukan_kontrol"]
+
+    exp = client.get("/validations/purifikasi/export?periode=2026-10", headers=headers)
+    assert exp.status_code == 200, exp.text
+    df_exp = pd.read_excel(io.BytesIO(exp.content), dtype=str)
+    row_902 = df_exp[df_exp["No. SEP"] == "0290R0271026V000902"]
+    assert len(row_902) == 1
+    assert row_902.iloc[0]["Tgl SEP (V-Claim)"] == "2026-10-06"
+
+
+def test_purifikasi_status_pulang_meninggal_sync(client: TestClient):
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+
+    # 3 claims in 2026-09:
+    # - 911: E-Klaim cara_pulang = 1 (Persetujuan Dokter), V-Claim death file says Meninggal (matched by No. Kartu only) -> PUR-005
+    # - 912: E-Klaim cara_pulang = 4 (Meninggal), V-Claim death file does NOT have it -> PUR-005
+    # - 913: E-Klaim cara_pulang = 4 (Meninggal), V-Claim death file ALSO has it (matched by No. SEP) -> Clean (no PUR-005)
+    txt_payload = (
+        "no_sep\tno_kartu\tno_rm\tnama_pasien\ttgl_lahir\tjenis_kelamin\ttgl_masuk\ttgl_pulang\tjenis_rawat\tkelas_rawat\tcara_pulang\tdpjp\ticd10_utama\ticd10_sekunder\ticd9_prosedur\tkode_inacbg\tdeskripsi_inacbg\tseverity_level\ttarif_inacbg\ttarif_rs\n"
+        "0290R0270926V000911\t0009876543211\tRM-911\tPASIEN GROUPER BELUM MENINGGAL\t1960-01-01\tL\t2026-09-10\t2026-09-12\tRI\t3\t1\tdr. A\tI21.9\t\t\tI-4-10-I\tAMI\tI\t5000000\t4800000\n"
+        "0290R0270926V000912\t0009876543212\tRM-912\tPASIEN VCLAIM BELUM MENINGGAL\t1962-02-02\tP\t2026-09-14\t2026-09-16\tRI\t2\t4\tdr. B\tJ18.9\t\t\tJ-4-16-II\tPneumonia\tII\t6000000\t5500000\n"
+        "0290R0270926V000913\t0009876543213\tRM-913\tPASIEN SUDAH SINKRON\t1958-05-05\tL\t2026-09-18\t2026-09-20\tRI\t1\t4\tdr. C\tI63.9\t\t\tG-4-13-II\tStroke\tII\t7000000\t6500000\n"
+    ).encode("utf-8")
+
+    up_ek = client.post(
+        "/uploads",
+        data={"periode": "2026-09", "source_system": "eklaim", "auto_process": "false"},
+        files={"files": ("eklaim_sep_pulang.txt", txt_payload, "text/plain")},
+        headers=headers,
+    )
+    assert up_ek.status_code == 200, up_ek.text
+    imp_ek = client.post(
+        "/eklaim/import",
+        json={"batch_id": up_ek.json()["uploaded"][0]["id"]},
+        headers=headers,
+    )
+    assert imp_ek.status_code == 200, imp_ek.text
+
+    # Upload V-Claim Kunjungan CSV first (has No. SEP 911 without status_pulang to ensure death upload doesn't wipe visits)
+    vclaim_csv = (
+        "NOSEP,NOKARTU,MR,NAMAPESERTA,TGLSEP,POLI,DIAGNOSA\n"
+        "0290R0270926V000911,0009876543211,RM-911,PASIEN GROUPER BELUM MENINGGAL,2026-09-10,Jantung,I21.9\n"
+    ).encode("utf-8")
+    up_vc = client.post(
+        "/uploads",
+        data={"periode": "2026-09", "source_system": "vclaim", "auto_process": "false"},
+        files={"files": ("vclaim_sep_pulang.csv", vclaim_csv, "text/csv")},
+        headers=headers,
+    )
+    assert up_vc.status_code == 200, up_vc.text
+    vc_bid = up_vc.json()["uploaded"][0]["id"]
+    prev = client.post(f"/vclaim/preview-mapping/{vc_bid}", json={"password": ""}, headers=headers)
+    assert prev.status_code == 200
+    imp_vc = client.post(
+        "/vclaim/import",
+        json={"batch_id": vc_bid, "column_mapping": prev.json()["detected_mapping"]},
+        headers=headers,
+    )
+    assert imp_vc.status_code == 200
+
+    # Upload V-Claim Data Meninggal CSV with auto-detection (no NOSEP on row 1, matched by NOKARTU + TGL_MENINGGAL)
+    death_csv = (
+        "NOSEP,NOKARTU,NAMAPESERTA,TGL_MENINGGAL,STATUS_KEPESERTAAN\n"
+        ",0009876543211,PASIEN GROUPER BELUM MENINGGAL,2026-09-12,Meninggal Dunia\n"
+        "0290R0270926V000913,0009876543213,PASIEN SUDAH SINKRON,2026-09-20,Meninggal Dunia\n"
+    ).encode("utf-8")
+    up_death = client.post(
+        "/uploads",
+        data={"periode": "2026-09", "source_system": "auto", "auto_process": "true"},
+        files={"files": ("data_meninggal_vclaim.csv", death_csv, "text/csv")},
+        headers=headers,
+    )
+    assert up_death.status_code == 200, up_death.text
+    death_batch = up_death.json()["uploaded"][0]
+    assert death_batch["source_system"] == "vclaim_meninggal"
+
+    # Existing VclaimVisit must still be intact
+    visits_res = client.get("/vclaim/visits?search=0290R0270926V000911", headers=headers)
+    assert visits_res.status_code == 200
+    assert visits_res.json()["total"] == 1
+
+    pur_res = client.get("/validations/purifikasi?periode=2026-09", headers=headers)
+    assert pur_res.status_code == 200, pur_res.text
+    pur005 = {
+        item["no_sep"]: item
+        for item in pur_res.json()["items"]
+        if item["kode_aturan"] == "PUR-005"
+    }
+    assert set(pur005.keys()) == {"0290R0270926V000911", "0290R0270926V000912"}
+    assert pur005["0290R0270926V000911"]["metadata_json"]["comparison"]["vclaim"]["tgl_meninggal"] == "2026-09-12"
+    assert pur005["0290R0270926V000912"]["metadata_json"]["comparison"]["eklaim"]["cara_pulang"] == "Meninggal"
+
+
+def test_kaidah_koding_ba_kesepakatan_2023_edisi2(client: TestClient):
+    from app.services.coding_helper import suggest_icd9_for_text
+
+    # 1. Verify BA 2023 coding_helper ICD-9 suggestions
+    assert any(s["kode"] == "16.21" for s in suggest_icd9_for_text("Pemeriksaan Funduskopi"))
+    assert any(s["kode"] == "89.41" for s in suggest_icd9_for_text("Treadmill stress test"))
+    assert any(s["kode"] == "38.94" for s in suggest_icd9_for_text("Vena seksi"))
+    assert any(s["kode"] == "39.42" for s in suggest_icd9_for_text("Revisi AV shunt"))
+
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+
+    # Claims testing KK-005..KK-014 in periode 2026-08
+    txt_rows = [
+        "no_sep\tno_kartu\tno_rm\tnama_pasien\ttgl_lahir\tjenis_kelamin\ttgl_masuk\ttgl_pulang\tjenis_rawat\tkelas_rawat\tcara_pulang\tdpjp\ticd10_utama\ticd10_sekunder\ticd9_prosedur\tkode_inacbg\tdeskripsi_inacbg\tseverity_level\ttarif_inacbg\ttarif_rs",
+        # KK-005: K35.2 + K63.1, N20.0 + N39.0, K80.2 + K83.0
+        "0290R0270826V000801\t0001112223301\tRM-801\tBAYU COMBO\t1990-01-01\tL\t2026-08-01\t2026-08-03\tRI\t3\t1\tdr. A\tK35.2\tK63.1\t\tK-1-13-I\tApendisitis\tI\t5000000\t4500000",
+        # KK-006: DM + IHD (E11.8 + I25.1)
+        "0290R0270826V000802\t0001112223302\tRM-802\tBUDI DM IHD\t1970-02-02\tL\t2026-08-02\t2026-08-05\tRI\t2\t1\tdr. B\tI25.1\tE11.8\t\tI-4-10-I\tIHD\tI\t4000000\t3800000",
+        # KK-007: P03.4 as DU with secondary diagnosis
+        "0290R0270826V000803\t0001112223303\tRM-803\tBAYI P034\t2026-08-03\tL\t2026-08-03\t2026-08-06\tRI\t3\t1\tdr. C\tP03.4\tP59.9\t\tP-8-17-I\tNeonatus\tI\t3000000\t2700000",
+        # KK-008: M84.0 + S72.0
+        "0290R0270826V000804\t0001112223304\tRM-804\tDEDI MALUNION\t1982-04-04\tL\t2026-08-04\t2026-08-07\tRI\t3\t1\tdr. D\tM84.0\tS72.0\t\tM-1-10-I\tMalunion\tI\t6000000\t5500000",
+        # KK-009: O34.2 on vaginal delivery (73.59), plus R57.9 on obstetric claim
+        "0290R0270826V000805\t0001112223305\tRM-805\tNY SARI OB\t1995-05-05\tP\t2026-08-05\t2026-08-06\tRI\t3\t1\tdr. E\tO34.2\tR57.9\t73.59\tO-6-13-I\tPersalinan\tI\t2500000\t2200000",
+        # KK-012 + KK-013: 84.91 amputasi NOS + 39.52 with N18.5/39.95 + 66.51 with 74.1/O82
+        "0290R0270826V000806\t0001112223306\tRM-806\tEKO PROC\t1978-06-06\tL\t2026-08-06\t2026-08-08\tRI\t2\t1\tdr. F\tN18.5\t\t84.91;39.52;39.95\tN-1-10-I\tCKD\tI\t5500000\t5000000",
+        # KK-014: U07.1 endemi COVID-19
+        "0290R0270826V000807\t0001112223307\tRM-807\tFANI COVID\t1988-07-07\tP\t2026-08-07\t2026-08-12\tRI\t3\t1\tdr. G\tU07.1\tJ18.9\t\tJ-4-16-I\tCovid\tI\t4500000\t4200000",
+    ]
+    up = client.post(
+        "/uploads",
+        data={"periode": "2026-08", "source_system": "eklaim", "auto_process": "false"},
+        files={"files": ("eklaim_kk_ba2023.txt", "\n".join(txt_rows).encode("utf-8"), "text/plain")},
+        headers=headers,
+    )
+    assert up.status_code == 200, up.text
+    imp = client.post(
+        "/eklaim/import",
+        json={"batch_id": up.json()["uploaded"][0]["id"]},
+        headers=headers,
+    )
+    assert imp.status_code == 200, imp.text
+
+    run_res = client.post(
+        "/validations/run",
+        json={"periode": "2026-08", "categories": ["kaidah-koding"]},
+        headers=headers,
+    )
+    assert run_res.status_code == 200, run_res.text
+
+    kk_res = client.get("/validations/kaidah-koding?periode=2026-08", headers=headers)
+    assert kk_res.status_code == 200, kk_res.text
+    by_sep_rule = {(x["no_sep"], x["kode_aturan"]): x for x in kk_res.json()["items"]}
+
+    assert ("0290R0270826V000801", "KK-005") in by_sep_rule
+    assert ("0290R0270826V000802", "KK-006") in by_sep_rule
+    assert ("0290R0270826V000803", "KK-007") in by_sep_rule
+    assert ("0290R0270826V000804", "KK-008") in by_sep_rule
+    assert ("0290R0270826V000805", "KK-009") in by_sep_rule
+    assert ("0290R0270826V000806", "KK-012") in by_sep_rule
+    assert ("0290R0270826V000806", "KK-013") in by_sep_rule
+    assert ("0290R0270826V000807", "KK-014") in by_sep_rule
+
+
+def test_ai_splits_and_standardizes_merged_diagnosa(client: TestClient, monkeypatch):
+    from app.config import settings
+    from app.database import SessionLocal
+    from app.models import AiCodingCache, MedicalRecordCheck
+    from app.services import ai_coder
+
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+
+    monkeypatch.setattr(settings, "AI_API_KEY", "sk-test-key")
+    monkeypatch.setattr(settings, "AI_MODEL", "deepseek-chat")
+
+    db = SessionLocal()
+    try:
+        db.query(AiCodingCache).delete()
+        db.query(MedicalRecordCheck).filter(MedicalRecordCheck.periode == "2026-07").delete()
+        mr1 = MedicalRecordCheck(
+            facility_id=1,
+            periode="2026-07",
+            no_sep="0290R0270726V000701",
+            nama_pasien="PASIEN GABUNG SATU",
+            status="Lengkap",
+            extracted_metadata={
+                "pengkajian_medis": {
+                    "poli": "Poli Saraf",
+                    "diagnosis_a": "LBPOA Genu Bialteral",
+                    "tindakan": "usg abd + ekg",
+                }
+            },
+        )
+        mr2 = MedicalRecordCheck(
+            facility_id=1,
+            periode="2026-07",
+            no_sep="0290R0270726V000702",
+            nama_pasien="PASIEN GABUNG DUA",
+            status="Lengkap",
+            extracted_metadata={
+                "pengkajian_medis": {
+                    "poli": "Poli Saraf",
+                    "diagnosis_a": "LBPOA Genu Bialteral",
+                    "tindakan": "usg abd + ekg",
+                }
+            },
+        )
+        db.add_all([mr1, mr2])
+        db.commit()
+        db.refresh(mr1)
+        db.refresh(mr2)
+        id1, id2 = mr1.id, mr2.id
+    finally:
+        db.close()
+
+    sent_calls = []
+
+    def fake_call_ai_batch(items):
+        sent_calls.append(items)
+        out = {}
+        for it in items:
+            if it["sistem"] == "ICD10":
+                out[it["idx"]] = {
+                    "kode": "M54.5, M17.0",
+                    "deskripsi": "Low back pain",
+                    "items": [
+                        {
+                            "nama": "Nyeri punggung bawah (Low back pain)",
+                            "kode": "M54.5",
+                            "deskripsi": "Low back pain",
+                        },
+                        {
+                            "nama": "Osteoartritis genu bilateral",
+                            "kode": "M17.0",
+                            "deskripsi": "Primary gonarthrosis, bilateral",
+                        },
+                    ],
+                }
+            else:
+                out[it["idx"]] = {
+                    "kode": "88.76, 89.52",
+                    "deskripsi": "Diagnostic ultrasound of abdomen",
+                    "items": [
+                        {
+                            "nama": "Ultrasonografi abdomen",
+                            "kode": "88.76",
+                            "deskripsi": "Diagnostic ultrasound of abdomen and retroperitoneum",
+                        },
+                        {
+                            "nama": "Elektrokardiografi (EKG)",
+                            "kode": "89.52",
+                            "deskripsi": "Electrocardiogram",
+                        },
+                    ],
+                }
+        return out, 90
+
+    monkeypatch.setattr(ai_coder, "_call_ai_batch", fake_call_ai_batch)
+
+    # First run on id1: splits merged diagnosis & procedure even though partial local rules matched
+    r1 = client.post("/koding/ai-batch", json={"check_id": id1}, headers=headers)
+    assert r1.status_code == 200, r1.text
+    b1 = r1.json()
+    assert b1["patients_updated"] == 1
+    assert b1["diagnosa_split"] == 1
+    assert b1["tindakan_split"] == 1
+    assert b1["icd10_filled"] == 2
+    assert b1["icd9_filled"] == 2
+
+    # Second run on id2: reuses split cache cleanly with 0 AI tokens
+    sent_calls.clear()
+    r2 = client.post("/koding/ai-batch", json={"check_id": id2}, headers=headers)
+    assert r2.status_code == 200, r2.text
+    b2 = r2.json()
+    assert b2["tokens_used"] == 0
+    assert b2["cache_hits"] == 2
+    assert b2["diagnosa_split"] == 1
+    assert len(sent_calls) == 0
+
+    k_res = client.get("/koding?periode=2026-07", headers=headers).json()
+    assert len(k_res["items"]) == 2
+    for item in k_res["items"]:
+        assert item["is_konsul"] is False  # Same Poliklinik despite split diagnoses
+        assert [(d["diagnosa"], d["icd10"]) for d in item["diagnosa_rows"]] == [
+            ("Nyeri punggung bawah (Low back pain)", "M54.5"),
+            ("Osteoartritis genu bilateral", "M17.0"),
+        ]
+        assert [(t["tindakan"], t["icd9"]) for t in item["tindakan_rows"]] == [
+            ("Ultrasonografi abdomen", "88.76"),
+            ("Elektrokardiografi (EKG)", "89.52"),
+        ]
+
+
+def test_per_segment_dm_and_lower_abdominal_pain_plus_ai_config(client: TestClient, tmp_path, monkeypatch):
+    from app import config
+    from app.services.coding_helper import suggest_icd10_for_text
+
+    # 1. Per-segment matching handles DM ; HT and DM ; lower abdominal pain even with extra dictionary entries
+    extra_refs = [
+        {"kode": "E11.7", "deskripsi": "Type 2 diabetes mellitus with multiple complications", "is_im": False},
+        {"kode": "E11.9", "deskripsi": "Type 2 diabetes mellitus without complications", "is_im": False},
+        {"kode": "I10", "deskripsi": "Essential (primary) hypertension", "is_im": False},
+        {"kode": "R10.4", "deskripsi": "Other and unspecified abdominal pain", "is_im": False},
+    ]
+    dm_ht_codes = [s["kode"] for s in suggest_icd10_for_text("DM ; HT", extra_refs=extra_refs)]
+    assert dm_ht_codes == ["E11.9", "I10"]
+
+    dm_pain_codes = [s["kode"] for s in suggest_icd10_for_text("DM ; lower abdominal pain", extra_refs=extra_refs)]
+    assert dm_pain_codes == ["E11.9", "R10.4"]
+
+    # 2. Admin AI configuration endpoint persists without exposing key
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+    monkeypatch.setattr(config, "BASE_DIR", tmp_path)
+    orig_key, orig_url, orig_model = config.settings.AI_API_KEY, config.settings.AI_BASE_URL, config.settings.AI_MODEL
+    try:
+        bad_url = client.post(
+            "/koding/ai-config",
+            json={"api_key": "sk-secret1234", "base_url": "http://169.254.169.254/latest"},
+            headers=headers,
+        )
+        assert bad_url.status_code == 400
+
+        ok = client.post(
+            "/koding/ai-config",
+            json={
+                "api_key": "sk-secret9876",
+                "base_url": "https://router.ariaseta.com/v1",
+                "model": "deepseek-v4.1-flash-1017",
+            },
+            headers=headers,
+        )
+        assert ok.status_code == 200, ok.text
+        body = ok.json()
+        assert body["configured"] is True
+        assert "sk-secret9876" not in ok.text
+        assert body["key_hint"].endswith("9876")
+        assert (tmp_path / ".env").exists()
+    finally:
+        config.settings.AI_API_KEY = orig_key
+        config.settings.AI_BASE_URL = orig_url
+        config.settings.AI_MODEL = orig_model
+
+
+
+
+
+
+
 

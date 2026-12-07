@@ -1,7 +1,7 @@
 import io
 from typing import Optional
 import pandas as pd
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
@@ -14,7 +14,7 @@ from app.models import (
     User,
     ValidationResult,
 )
-from app.security import get_current_user, require_roles
+from app.security import get_current_user, require_roles, sanitize_excel_rows, sanitize_filename
 from app.services.audit_service import log_audit
 from app.services.seed_service import load_sample_dataset
 
@@ -104,16 +104,16 @@ def export_audit_report(
 
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-        pd.DataFrame(val_rows or [{"Info": "Tidak ada temuan validasi"}]).to_excel(
+        pd.DataFrame(sanitize_excel_rows(val_rows) or [{"Info": "Tidak ada temuan validasi"}]).to_excel(
             writer, sheet_name="Temuan Validasi", index=False
         )
-        pd.DataFrame(mr_rows or [{"Info": "Tidak ada data rekam medis"}]).to_excel(
+        pd.DataFrame(sanitize_excel_rows(mr_rows) or [{"Info": "Tidak ada data rekam medis"}]).to_excel(
             writer, sheet_name="Kelengkapan RM", index=False
         )
-        pd.DataFrame(dm_rows or [{"Info": "Tidak ada data pencocokan"}]).to_excel(
+        pd.DataFrame(sanitize_excel_rows(dm_rows) or [{"Info": "Tidak ada data pencocokan"}]).to_excel(
             writer, sheet_name="Kesesuaian Dokumen", index=False
         )
-        pd.DataFrame(claim_rows or [{"Info": "Tidak ada data klaim"}]).to_excel(
+        pd.DataFrame(sanitize_excel_rows(claim_rows) or [{"Info": "Tidak ada data klaim"}]).to_excel(
             writer, sheet_name="Data E-Klaim", index=False
         )
 
@@ -128,7 +128,7 @@ def export_audit_report(
         username=current_user.username,
         ip_address=request.client.host if request.client else "",
     )
-    fname = f"laporan_audit_bpjs_{periode or 'semua'}.xlsx"
+    fname = sanitize_filename(f"laporan_audit_bpjs_{periode or 'semua'}.xlsx")
     return Response(
         content=buf.getvalue(),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -138,7 +138,7 @@ def export_audit_report(
 
 @router.get("/audit-logs")
 def list_audit_logs(
-    limit: int = 100,
+    limit: int = Query(100, ge=1, le=1000),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):

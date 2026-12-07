@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, CheckCircle2, Eye, EyeOff, FileSpreadsheet, Lock, UploadCloud } from "lucide-react";
+import { CheckCircle2, Eye, EyeOff, FileSpreadsheet, Lock, UploadCloud } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { Card } from "@/components/ui/Primitives";
@@ -32,6 +32,8 @@ const FIELD_LABELS: Record<string, string> = {
   faskes_perujuk: "Faskes Perujuk",
   dpjp: "DPJP",
   status_klaim: "Status Klaim",
+  status_pulang: "Status / Cara Pulang",
+  tgl_meninggal: "Tanggal Meninggal",
   biaya_diajukan: "Biaya Diajukan / Tarif RS",
   biaya_disetujui: "Biaya Disetujui / INA-CBG",
   pcare_kode_faskes: "Kode Faskes PCare",
@@ -128,7 +130,7 @@ export default function VclaimImportPage() {
     return (
       <Card className="p-8 text-center">
         <h1 className="text-lg font-bold text-slate-900">Akses Khusus Admin</h1>
-        <p className="mt-1 text-sm text-slate-500">
+        <p className="mt-1 text-sm text-slate-600">
           Fitur V-Claim tidak tersedia untuk akun Viewer.
         </p>
       </Card>
@@ -138,34 +140,42 @@ export default function VclaimImportPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-slate-900">
+        <h1 className="text-xl font-bold text-slate-900 sm:text-2xl">
           Import V-Claim (Excel / CSV)
         </h1>
-        <p className="mt-1 text-sm text-slate-500">
+        <p className="mt-1 text-sm text-slate-600">
           Unggah file ekspor Data V-Claim Kunjungan (.xls / .xlsx / .csv), periksa pemetaan kolom
           otomatis, dan lakukan koreksi manual sebelum impor final.
         </p>
       </div>
 
-      <Card className="p-6">
+      <Card className="p-5 sm:p-6">
         <form onSubmit={handleAnalyzeExcel} className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-3">
             <div>
-              <label className="block text-xs font-semibold uppercase text-slate-600">
+              <label
+                htmlFor="vclaim-import-periode"
+                className="block text-xs font-semibold uppercase text-slate-700"
+              >
                 Periode Kunjungan
               </label>
               <input
+                id="vclaim-import-periode"
                 type="month"
                 value={targetPeriode}
                 onChange={(e) => setTargetPeriode(e.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                className="mt-1.5 min-h-[44px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 sm:min-h-0"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold uppercase text-slate-600">
+              <label
+                htmlFor="vclaim-import-file"
+                className="block text-xs font-semibold uppercase text-slate-700"
+              >
                 File Data V-Claim (.xls / .xlsx / .csv)
               </label>
               <input
+                id="vclaim-import-file"
                 type="file"
                 accept=".xls,.xlsx,.csv"
                 disabled={!canEdit}
@@ -175,32 +185,37 @@ export default function VclaimImportPage() {
                   setPreview(null);
                   setErrMsg("");
                 }}
-                className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                className="mt-1.5 min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 sm:min-h-0"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold uppercase text-slate-600">
+              <label
+                htmlFor="vclaim-excel-password"
+                className="block text-xs font-semibold uppercase text-slate-700"
+              >
                 Password File Excel (Jika Ada)
               </label>
               <div className="relative mt-1.5">
-                <Lock className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                <Lock className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-600 sm:top-2.5" aria-hidden="true" />
                 <input
+                  id="vclaim-excel-password"
                   type={showPassword ? "text" : "password"}
                   value={excelPassword}
                   onChange={(e) => setExcelPassword(e.target.value)}
                   placeholder="Kosongkan jika tanpa password"
-                  className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-9 text-sm focus:border-bpjs-500 focus:outline-none"
+                  className="min-h-[44px] w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-10 text-sm text-slate-900 focus-visible:border-bpjs-600 focus-visible:ring-2 focus-visible:ring-bpjs-600 sm:min-h-0"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword((p) => !p)}
-                  className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600"
+                  aria-label={showPassword ? "Sembunyikan password Excel" : "Lihat password Excel"}
                   title={showPassword ? "Sembunyikan password" : "Lihat password"}
+                  className="absolute right-1.5 top-1.5 inline-flex h-8 w-8 items-center justify-center rounded text-slate-600 hover:bg-slate-100 hover:text-slate-900 sm:top-1"
                 >
                   {showPassword ? (
-                    <EyeOff className="h-4 w-4" />
+                    <EyeOff className="h-4 w-4" aria-hidden="true" />
                   ) : (
-                    <Eye className="h-4 w-4" />
+                    <Eye className="h-4 w-4" aria-hidden="true" />
                   )}
                 </button>
               </div>
@@ -208,7 +223,10 @@ export default function VclaimImportPage() {
           </div>
 
           {errMsg && (
-            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
+            <div
+              role="alert"
+              className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800"
+            >
               {errMsg}
             </div>
           )}
@@ -216,24 +234,24 @@ export default function VclaimImportPage() {
           <button
             type="submit"
             disabled={!file || loading || !canEdit}
-            className="inline-flex items-center gap-2 rounded-lg bg-bpjs-600 px-4 py-2 text-sm font-semibold text-white hover:bg-bpjs-700 disabled:opacity-50"
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-bpjs-600 px-4 py-2 text-sm font-semibold text-white hover:bg-bpjs-700 disabled:opacity-50 sm:min-h-0"
           >
-            <UploadCloud className="h-4 w-4" />
+            <UploadCloud className="h-4 w-4" aria-hidden="true" />
             {loading ? "Membaca Kolom..." : "Deteksi Kolom Excel"}
           </button>
         </form>
       </Card>
 
       {preview && (
-        <Card className="p-6 space-y-5">
+        <Card className="space-y-5 p-5 sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-4">
             <div className="flex items-center gap-2">
-              <FileSpreadsheet className="h-5 w-5 text-emerald-600" />
+              <FileSpreadsheet className="h-5 w-5 text-emerald-700" aria-hidden="true" />
               <div>
                 <h2 className="text-base font-bold text-slate-900">
                   Pemetaan Kolom Otomatis &amp; Koreksi Manual
                 </h2>
-                <p className="text-xs text-slate-500">
+                <p className="text-xs text-slate-600">
                   File: {preview.filename} ({preview.total_rows} baris data)
                 </p>
               </div>
@@ -242,44 +260,51 @@ export default function VclaimImportPage() {
               type="button"
               onClick={handleConfirmImport}
               disabled={loading || !canEdit}
-              className="rounded-lg bg-bpjs-600 px-4 py-2 text-sm font-semibold text-white hover:bg-bpjs-700 disabled:opacity-50"
+              className="min-h-[44px] rounded-lg bg-bpjs-600 px-4 py-2 text-sm font-semibold text-white hover:bg-bpjs-700 disabled:opacity-50 sm:min-h-0"
             >
               {loading ? "Mengimpor..." : "Konfirmasi & Impor Data Kunjungan"}
             </button>
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {preview.canonical_fields.map((field) => (
-              <div key={field} className="rounded-lg border border-slate-200 p-3">
-                <label className="block text-xs font-semibold text-slate-700">
-                  {FIELD_LABELS[field] || field}
-                </label>
-                <select
-                  value={mapping[field] || ""}
-                  onChange={(e) =>
-                    setMapping((prev) => ({ ...prev, [field]: e.target.value }))
-                  }
-                  className="mt-1.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-                >
-                  <option value="">-- Tidak Dipetakan --</option>
-                  {preview.columns.map((col) => (
-                    <option key={col} value={col}>
-                      {col}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            ))}
+            {preview.canonical_fields.map((field) => {
+              const selectId = `vclaim-map-${field}`;
+              return (
+                <div key={field} className="rounded-lg border border-slate-200 p-3">
+                  <label
+                    htmlFor={selectId}
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    {FIELD_LABELS[field] || field}
+                  </label>
+                  <select
+                    id={selectId}
+                    value={mapping[field] || ""}
+                    onChange={(e) =>
+                      setMapping((prev) => ({ ...prev, [field]: e.target.value }))
+                    }
+                    className="mt-1.5 min-h-[40px] w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 sm:min-h-0"
+                  >
+                    <option value="">-- Tidak Dipetakan --</option>
+                    {preview.columns.map((col) => (
+                      <option key={col} value={col}>
+                        {col}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              );
+            })}
           </div>
 
           {preview.preview_rows.length > 0 && (
             <div>
-              <h3 className="mb-2 text-xs font-semibold uppercase text-slate-500">
+              <h3 className="mb-2 text-xs font-semibold uppercase text-slate-600">
                 Pratinjau 5 Baris Pertama
               </h3>
               <div className="overflow-x-auto rounded-lg border border-slate-200">
                 <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 text-slate-600">
+                  <thead className="bg-slate-50 text-slate-700">
                     <tr>
                       {preview.columns.map((c) => (
                         <th key={c} className="whitespace-nowrap px-3 py-2">
@@ -292,7 +317,7 @@ export default function VclaimImportPage() {
                     {preview.preview_rows.map((r, idx) => (
                       <tr key={idx}>
                         {preview.columns.map((c) => (
-                          <td key={c} className="whitespace-nowrap px-3 py-2">
+                          <td key={c} className="whitespace-nowrap px-3 py-2 text-slate-700">
                             {r[c] || "-"}
                           </td>
                         ))}
@@ -305,9 +330,12 @@ export default function VclaimImportPage() {
           )}
 
           {importResult && (
-            <div className="flex items-center justify-between rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+            <div
+              role="status"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900"
+            >
               <div className="flex items-center gap-2">
-                <CheckCircle2 className="h-5 w-5" />
+                <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
                 <span>
                   Berhasil mengimpor <strong>{importResult.success_rows}</strong>{" "}
                   kunjungan V-Claim ({importResult.error_rows} gagal).
@@ -315,9 +343,9 @@ export default function VclaimImportPage() {
               </div>
               <Link
                 href="/vclaim/visits"
-                className="inline-flex items-center gap-1 font-semibold hover:underline"
+                className="font-semibold text-emerald-900 hover:underline"
               >
-                Buka Data Kunjungan <ArrowRight className="h-3.5 w-3.5" />
+                Buka Data Kunjungan
               </Link>
             </div>
           )}

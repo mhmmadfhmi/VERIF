@@ -2,10 +2,10 @@
 
 import React, { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BookOpen, Calendar, Plus, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { AlertCircle, BookOpen, Calendar, Plus, SlidersHorizontal, Trash2 } from "lucide-react";
 import { CATEGORY_META, apiFetch } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
-import { Card, SeverityBadge } from "@/components/ui/Primitives";
+import { AccessibleOverlay, Card, QueryErrorState, SeverityBadge } from "@/components/ui/Primitives";
 
 interface RuleItem {
   id: number;
@@ -26,7 +26,7 @@ const RULE_CATEGORY_CONFIG: Record<
   { codePlaceholder: string; defaultRef: string; hint: string }
 > = {
   "kaidah-koding": {
-    codePlaceholder: "mis. KK-005",
+    codePlaceholder: "mis. KK-015",
     defaultRef: "PMK 26/2021 Bab II",
     hint: "Kaidah Koding (PMK 26/2021 Bab II & ICD-10 Vol. 2): atur logika antar-kode (Wajib Bersama / Dilarang Bersamaan / Wajib Digabung), rentang usia, jenis kelamin, dan indikator Special CMG.",
   },
@@ -36,9 +36,9 @@ const RULE_CATEGORY_CONFIG: Record<
     hint: "BA Kesepakatan: validasi LOS min/maks, hari & jenis ruang intensif (ICU/NICU/PICU), jam ventilator, diagnosis khusus ICD-10, prosedur ICD-9, dan pengecualian status pulang.",
   },
   purifikasi: {
-    codePlaceholder: "mis. PUR-004",
+    codePlaceholder: "mis. PUR-006",
     defaultRef: "PMK 28/2014 & PMK 3/2023",
-    hint: "Purifikasi Administratif: validasi struktur No. SEP 19 karakter + prefix Kode RS, kesesuaian Hak Kelas vs Kelas Rawat, kelengkapan komponen billing RS, No. Kartu 13 digit, DPJP, dan tarif 0.",
+    hint: "Purifikasi Administratif: validasi struktur No. SEP 19 karakter + prefix Kode RS, kesesuaian Tanggal SEP V-Claim vs E-Klaim, Hak Kelas vs Kelas Rawat, kelengkapan komponen billing RS, No. Kartu 13 digit, DPJP, dan tarif 0.",
   },
   "indikasi-pending": {
     codePlaceholder: "mis. PND-004",
@@ -90,6 +90,7 @@ export default function ValidationRulesPage() {
 
   const [showModal, setShowModal] = useState(false);
   const [formErr, setFormErr] = useState("");
+  const [actionErr, setActionErr] = useState("");
 
   // Global rule fields
   const [kategori, setKategori] = useState("ba-kesepakatan");
@@ -132,6 +133,7 @@ export default function ValidationRulesPage() {
   const [checkNokartuNik, setCheckNokartuNik] = useState(true);
   const [checkMissingDpjp, setCheckMissingDpjp] = useState(false);
   const [checkZeroTarif, setCheckZeroTarif] = useState(false);
+  const [checkTglSepMismatch, setCheckTglSepMismatch] = useState(false);
 
   // D. Indikasi Pending
   const [requireVclaim, setRequireVclaim] = useState(false);
@@ -157,7 +159,7 @@ export default function ValidationRulesPage() {
   const [checkMissingSpecialCmg, setCheckMissingSpecialCmg] = useState(false);
   const [kelasRawatFilter, setKelasRawatFilter] = useState("");
 
-  const { data, isLoading } = useQuery<{ items: RuleItem[] }>({
+  const { data, isLoading, isError, error, refetch } = useQuery<{ items: RuleItem[] }>({
     queryKey: ["validation-rules"],
     queryFn: () => apiFetch<{ items: RuleItem[] }>("/validations/rules"),
   });
@@ -169,7 +171,13 @@ export default function ValidationRulesPage() {
         body: JSON.stringify({ is_active }),
       }),
     onSuccess: () => {
+      setActionErr("");
       queryClient.invalidateQueries({ queryKey: ["validation-rules"] });
+    },
+    onError: (err: unknown) => {
+      setActionErr(
+        err instanceof Error ? err.message : "Gagal mengubah status aturan."
+      );
     },
   });
 
@@ -249,7 +257,11 @@ export default function ValidationRulesPage() {
     mutationFn: (id: number) =>
       apiFetch(`/validations/rules/${id}`, { method: "DELETE" }),
     onSuccess: () => {
+      setActionErr("");
       queryClient.invalidateQueries({ queryKey: ["validation-rules"] });
+    },
+    onError: (err: unknown) => {
+      setActionErr(err instanceof Error ? err.message : "Gagal menghapus aturan.");
     },
   });
 
@@ -295,6 +307,7 @@ export default function ValidationRulesPage() {
       if (checkNokartuNik) kondisi.check_nokartu_nik = true;
       if (checkMissingDpjp) kondisi.check_missing_dpjp = true;
       if (checkZeroTarif) kondisi.check_zero_tarif = true;
+      if (checkTglSepMismatch) kondisi.check_tgl_sep_mismatch = true;
     } else if (kategori === "indikasi-pending") {
       if (requireVclaim) kondisi.require_vclaim = true;
       if (requirePdfComplete) kondisi.require_pdf_complete = true;
@@ -343,12 +356,12 @@ export default function ValidationRulesPage() {
     <div className="space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-2.5">
-          <SlidersHorizontal className="h-6 w-6 text-bpjs-600" />
+          <SlidersHorizontal className="h-6 w-6 text-bpjs-700" aria-hidden="true" />
           <div>
-            <h1 className="text-2xl font-bold text-slate-900">
+            <h1 className="text-xl font-bold text-slate-900 sm:text-2xl">
               Pengaturan Aturan Validasi
             </h1>
-            <p className="text-sm text-slate-500">
+            <p className="text-sm text-slate-600">
               Kelola aturan Kaidah Koding, BA Kesepakatan, Purifikasi, Indikasi
               Pending, Kunjungan Berulang, dan Underklaim sesuai regulasi JKN.
             </p>
@@ -358,17 +371,46 @@ export default function ValidationRulesPage() {
           <button
             type="button"
             onClick={() => setShowModal(true)}
-            className="inline-flex items-center gap-2 rounded-lg bg-bpjs-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-bpjs-700"
+            className="inline-flex min-h-[44px] items-center gap-2 self-start rounded-lg bg-bpjs-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-bpjs-700 sm:min-h-0"
           >
-            <Plus className="h-4 w-4" />
+            <Plus className="h-4 w-4" aria-hidden="true" />
             Tambah Aturan Validasi
           </button>
         )}
       </div>
 
+      {actionErr && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm text-rose-800"
+        >
+          <span className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {actionErr}
+          </span>
+          <button
+            type="button"
+            onClick={() => setActionErr("")}
+            className="text-xs font-semibold text-rose-800 hover:underline"
+          >
+            Tutup
+          </button>
+        </div>
+      )}
+
       {isLoading ? (
-        <Card className="p-8 text-center text-sm text-slate-500">
+        <Card className="p-8 text-center text-sm text-slate-600">
           Memuat daftar aturan...
+        </Card>
+      ) : isError ? (
+        <QueryErrorState
+          title="Gagal memuat daftar aturan validasi"
+          error={error}
+          onRetry={() => refetch()}
+        />
+      ) : (data?.items || []).length === 0 ? (
+        <Card className="p-8 text-center text-sm text-slate-600">
+          Belum ada aturan validasi terdaftar. Klik Tambah Aturan Validasi untuk membuat aturan baru.
         </Card>
       ) : (
         <div className="space-y-3">
@@ -377,7 +419,7 @@ export default function ValidationRulesPage() {
               <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-xs font-bold text-slate-700">
+                    <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-xs font-bold text-slate-800">
                       {rule.kode_aturan}
                     </span>
                     <span className="text-xs font-semibold text-bpjs-700">
@@ -385,35 +427,35 @@ export default function ValidationRulesPage() {
                     </span>
                     <SeverityBadge severity={rule.tingkat_keparahan} />
                     {rule.referensi_regulasi && (
-                      <span className="inline-flex items-center gap-1 rounded bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-800 border border-indigo-200">
-                        <BookOpen className="h-3 w-3" />
+                      <span className="inline-flex items-center gap-1 rounded border border-slate-300 bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-800">
+                        <BookOpen className="h-3 w-3" aria-hidden="true" />
                         {rule.referensi_regulasi}
                       </span>
                     )}
                     {rule.tanggal_berlaku && (
-                      <span className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
-                        <Calendar className="h-3 w-3" />
+                      <span className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium tabular-nums text-slate-700">
+                        <Calendar className="h-3 w-3" aria-hidden="true" />
                         Berlaku: {rule.tanggal_berlaku}
                       </span>
                     )}
                   </div>
-                  <h3 className="text-sm font-bold text-slate-900">
+                  <h2 className="text-sm font-bold text-slate-900">
                     {rule.nama_aturan}
-                  </h3>
-                  <p className="text-xs text-slate-600">{rule.deskripsi}</p>
+                  </h2>
+                  <p className="text-xs text-slate-700">{rule.deskripsi}</p>
                   {rule.kondisi_json && Object.keys(rule.kondisi_json).length > 0 && (
                     <div className="flex flex-wrap gap-1.5 pt-1">
                       {Object.entries(rule.kondisi_json).map(([k, v]) => (
                         <span
                           key={k}
-                          className="rounded bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 border border-amber-200"
+                          className="rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-900"
                         >
                           {k}: {Array.isArray(v) ? v.join(", ") : String(v)}
                         </span>
                       ))}
                     </div>
                   )}
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-slate-600">
                     <strong>Saran:</strong> {rule.saran_perbaikan}
                   </p>
                 </div>
@@ -430,7 +472,7 @@ export default function ValidationRulesPage() {
                           is_active: e.target.checked,
                         })
                       }
-                      className="h-4 w-4 rounded border-slate-300 text-bpjs-600 focus:ring-bpjs-500"
+                      className="h-4 w-4 rounded border-slate-300 text-bpjs-600 focus:ring-bpjs-600"
                     />
                     <span className="text-xs font-semibold text-slate-700">
                       {rule.is_active ? "Aktif" : "Nonaktif"}
@@ -444,10 +486,11 @@ export default function ValidationRulesPage() {
                           deleteMutation.mutate(rule.id);
                         }
                       }}
+                      aria-label={`Hapus aturan ${rule.kode_aturan}`}
                       title="Hapus aturan"
-                      className="rounded-md p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                      className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-md p-1.5 text-slate-600 hover:bg-rose-50 hover:text-rose-700 sm:min-h-0 sm:min-w-0"
                     >
-                      <Trash2 className="h-4 w-4" />
+                      <Trash2 className="h-4 w-4" aria-hidden="true" />
                     </button>
                   )}
                 </div>
@@ -457,169 +500,193 @@ export default function ValidationRulesPage() {
         </div>
       )}
 
-      {showModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <h2 className="text-base font-bold text-slate-900">
-                Tambah Aturan Validasi Baru
-              </h2>
-              <button
-                type="button"
-                onClick={() => setShowModal(false)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
-              >
-                <X className="h-5 w-5" />
-              </button>
+      <AccessibleOverlay
+        open={showModal}
+        onClose={() => setShowModal(false)}
+        variant="modal"
+        maxWidthClass="max-w-2xl"
+        title="Tambah Aturan Validasi Baru"
+      >
+        <form onSubmit={handleCreateRule} className="space-y-3.5 text-sm">
+          {formErr && (
+            <div
+              role="alert"
+              className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800"
+            >
+              {formErr}
             </div>
+          )}
 
-            <form onSubmit={handleCreateRule} className="mt-4 space-y-3.5 text-sm">
-              {formErr && (
-                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
-                  {formErr}
-                </div>
-              )}
+          {/* Header Kategori & Kode */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label
+                htmlFor="rule-kategori"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                Kategori Validasi
+              </label>
+              <select
+                id="rule-kategori"
+                value={kategori}
+                onChange={(e) => handleCategoryChange(e.target.value)}
+                className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 sm:min-h-0"
+              >
+                {Object.entries(CATEGORY_META).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label
+                htmlFor="rule-kode"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                Kode Aturan
+              </label>
+              <input
+                id="rule-kode"
+                type="text"
+                required
+                placeholder={
+                  RULE_CATEGORY_CONFIG[kategori]?.codePlaceholder || "mis. AT-001"
+                }
+                value={kodeAturan}
+                onChange={(e) => setKodeAturan(e.target.value)}
+                className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase text-slate-900 sm:min-h-0"
+              />
+            </div>
+          </div>
 
-              {/* Header Kategori & Kode */}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Kategori Validasi
-                  </label>
-                  <select
-                    value={kategori}
-                    onChange={(e) => handleCategoryChange(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                  >
-                    {Object.entries(CATEGORY_META).map(([k, v]) => (
-                      <option key={k} value={k}>
-                        {v.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Kode Aturan
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder={
-                      RULE_CATEGORY_CONFIG[kategori]?.codePlaceholder || "mis. AT-001"
-                    }
-                    value={kodeAturan}
-                    onChange={(e) => setKodeAturan(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
-                  />
-                </div>
-              </div>
+          <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-950">
+            {RULE_CATEGORY_CONFIG[kategori]?.hint}
+          </div>
 
-              <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-950">
-                {RULE_CATEGORY_CONFIG[kategori]?.hint}
-              </div>
-
-              {/* 1. KOLOM GLOBAL (Semua Kategori) */}
-              <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-3 space-y-2.5">
-                <div className="text-[11px] font-bold uppercase tracking-wide text-indigo-800">
-                  Pengaturan Global &amp; Dasar Hukum
-                </div>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-semibold text-slate-700">
-                      Referensi Regulasi / Dasar Hukum
-                    </label>
-                    <input
-                      type="text"
-                      list="regulasi-presets"
-                      placeholder="mis. PMK 26/2021 Bab II, PMK 3/2023, BA Kesepakatan"
-                      value={referensiRegulasi}
-                      onChange={(e) => setReferensiRegulasi(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-                    />
-                    <datalist id="regulasi-presets">
-                      {REGULASI_PRESETS.map((rp) => (
-                        <option key={rp} value={rp} />
-                      ))}
-                    </datalist>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700">
-                      Tanggal Berlaku (Effective Date)
-                    </label>
-                    <input
-                      type="date"
-                      value={tanggalBerlaku}
-                      onChange={(e) => setTanggalBerlaku(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-                    />
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-700">
-                    <input
-                      type="checkbox"
-                      checked={isActiveNew}
-                      onChange={(e) => setIsActiveNew(e.target.checked)}
-                      className="h-4 w-4 rounded border-slate-300 text-bpjs-600"
-                    />
-                    <span>Status Aturan: {isActiveNew ? "Aktif" : "Nonaktif"}</span>
-                  </label>
-                  <div className="flex items-center gap-3">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-semibold text-slate-700">Keparahan:</span>
-                      <select
-                        value={tingkatKeparahan}
-                        onChange={(e) => setTingkatKeparahan(e.target.value)}
-                        className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs"
-                      >
-                        <option value="kritis">Kritis</option>
-                        <option value="tinggi">Tinggi</option>
-                        <option value="sedang">Sedang</option>
-                        <option value="rendah">Rendah</option>
-                      </select>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-semibold text-slate-700">Rawat:</span>
-                      <select
-                        value={jenisRawat}
-                        onChange={(e) => setJenisRawat(e.target.value)}
-                        className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs"
-                      >
-                        <option value="">Semua (RI &amp; RJ)</option>
-                        <option value="RI">Rawat Inap (RI)</option>
-                        <option value="RJ">Rawat Jalan (RJ)</option>
-                      </select>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700">
-                  Nama Aturan
+          {/* 1. KOLOM GLOBAL (Semua Kategori) */}
+          <div className="space-y-2.5 rounded-lg border border-bpjs-200 bg-bpjs-50/40 p-3">
+            <div className="text-[11px] font-bold uppercase tracking-wide text-bpjs-800">
+              Pengaturan Global &amp; Dasar Hukum
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor="rule-ref"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Referensi Regulasi / Dasar Hukum
                 </label>
                 <input
+                  id="rule-ref"
                   type="text"
-                  required
-                  placeholder="Judul aturan validasi..."
-                  value={namaAturan}
-                  onChange={(e) => setNamaAturan(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  list="regulasi-presets"
+                  placeholder="mis. PMK 26/2021 Bab II, PMK 3/2023, BA Kesepakatan"
+                  value={referensiRegulasi}
+                  onChange={(e) => setReferensiRegulasi(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
                 />
+                <datalist id="regulasi-presets">
+                  {REGULASI_PRESETS.map((rp) => (
+                    <option key={rp} value={rp} />
+                  ))}
+                </datalist>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-700">
-                  Deskripsi Aturan
+                <label
+                  htmlFor="rule-tgl"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Tanggal Berlaku (Effective Date)
                 </label>
-                <textarea
-                  required
-                  rows={2}
-                  value={deskripsi}
-                  onChange={(e) => setDeskripsi(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                <input
+                  id="rule-tgl"
+                  type="date"
+                  value={tanggalBerlaku}
+                  onChange={(e) => setTanggalBerlaku(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
                 />
               </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={isActiveNew}
+                  onChange={(e) => setIsActiveNew(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-bpjs-600"
+                />
+                <span>Status Aturan: {isActiveNew ? "Aktif" : "Nonaktif"}</span>
+              </label>
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-1.5">
+                  <label htmlFor="rule-severity" className="text-xs font-semibold text-slate-700">
+                    Keparahan:
+                  </label>
+                  <select
+                    id="rule-severity"
+                    value={tingkatKeparahan}
+                    onChange={(e) => setTingkatKeparahan(e.target.value)}
+                    className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900"
+                  >
+                    <option value="kritis">Kritis</option>
+                    <option value="tinggi">Tinggi</option>
+                    <option value="sedang">Sedang</option>
+                    <option value="rendah">Rendah</option>
+                  </select>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <label htmlFor="rule-rawat" className="text-xs font-semibold text-slate-700">
+                    Rawat:
+                  </label>
+                  <select
+                    id="rule-rawat"
+                    value={jenisRawat}
+                    onChange={(e) => setJenisRawat(e.target.value)}
+                    className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900"
+                  >
+                    <option value="">Semua (RI &amp; RJ)</option>
+                    <option value="RI">Rawat Inap (RI)</option>
+                    <option value="RJ">Rawat Jalan (RJ)</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <label
+              htmlFor="rule-nama"
+              className="block text-xs font-semibold text-slate-700"
+            >
+              Nama Aturan
+            </label>
+            <input
+              id="rule-nama"
+              type="text"
+              required
+              placeholder="Judul aturan validasi..."
+              value={namaAturan}
+              onChange={(e) => setNamaAturan(e.target.value)}
+              className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 sm:min-h-0"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="rule-desc"
+              className="block text-xs font-semibold text-slate-700"
+            >
+              Deskripsi Aturan
+            </label>
+            <textarea
+              id="rule-desc"
+              required
+              rows={2}
+              value={deskripsi}
+              onChange={(e) => setDeskripsi(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+            />
+          </div>
 
               {/* 2. KOLOM SPESIFIK PER KATEGORI */}
               {/* A. BA KESEPAKATAN */}
@@ -989,6 +1056,14 @@ export default function ValidationRulesPage() {
                       />
                       <span>Tandai jika Tarif INA-CBG / Tarif RS bernilai 0</span>
                     </label>
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={checkTglSepMismatch}
+                        onChange={(e) => setCheckTglSepMismatch(e.target.checked)}
+                      />
+                      <span>Validasi Tanggal SEP V-Claim vs Tgl Masuk E-Klaim</span>
+                    </label>
                   </div>
                 </div>
               )}
@@ -1277,15 +1352,19 @@ export default function ValidationRulesPage() {
               )}
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700">
+                <label
+                  htmlFor="rule-saran"
+                  className="block text-xs font-semibold text-slate-700"
+                >
                   Saran Perbaikan
                 </label>
                 <input
+                  id="rule-saran"
                   type="text"
                   placeholder="Langkah perbaikan yang disarankan..."
                   value={saranPerbaikan}
                   onChange={(e) => setSaranPerbaikan(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 sm:min-h-0"
                 />
               </div>
 
@@ -1293,22 +1372,20 @@ export default function ValidationRulesPage() {
                 <button
                   type="button"
                   onClick={() => setShowModal(false)}
-                  className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                  className="min-h-[44px] rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 sm:min-h-0"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
                   disabled={createMutation.isPending}
-                  className="rounded-lg bg-bpjs-600 px-4 py-2 text-sm font-semibold text-white hover:bg-bpjs-700 disabled:opacity-50"
+                  className="min-h-[44px] rounded-lg bg-bpjs-600 px-4 py-2 text-sm font-semibold text-white hover:bg-bpjs-700 disabled:opacity-50 sm:min-h-0"
                 >
                   {createMutation.isPending ? "Menyimpan..." : "Simpan Aturan"}
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </AccessibleOverlay>
     </div>
   );
 }

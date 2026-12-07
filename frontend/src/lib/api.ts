@@ -75,7 +75,7 @@ export const CATEGORY_META: Record<
   },
   purifikasi: {
     label: "Purifikasi",
-    shortDesc: "Pembersihan data tidak valid, nomor SEP ganda, atau field kosong",
+    shortDesc: "Pembersihan data tidak valid, nomor SEP ganda, perbedaan tanggal SEP, atau status pulang tidak sesuai",
     badgeClass: "bg-rose-50 text-rose-700 border-rose-200",
   },
   "indikasi-pending": {

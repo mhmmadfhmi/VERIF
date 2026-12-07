@@ -23,7 +23,12 @@ ICD10_RULES: List[Tuple[List[str], str, str]] = [
     (["sepsis", "septicemia"], "A41.9", "Sepsis, unspecified"),
     (["hipertensi", "hypertension", "ht"], "I10", "Essential (primary) hypertension"),
     (["nefropati diabetik", "dm dengan komplikasi ginjal"], "E11.2", "Type 2 diabetes mellitus with kidney complications"),
-    (["diabetes", "dm tipe 2", "hiperglikemia"], "E11.9", "Type 2 diabetes mellitus without complications"),
+    (["diabetes mellitus", "diabetes", "dm tipe 2", "dm ii", "dm type 2", "dm", "hiperglikemia"], "E11.9", "Type 2 diabetes mellitus without complications"),
+    (["lower abdominal pain", "nyeri perut bawah", "nyeri abdomen", "abdominal pain", "nyeri perut"], "R10.4", "Other and unspecified abdominal pain"),
+    (["nyeri epigastrium", "epigastric pain"], "R10.1", "Pain localized to upper abdomen"),
+    (["cml", "chronic myeloid leukemia"], "C92.1", "Chronic myeloid leukaemia, BCR/ABL-positive"),
+    (["febris", "demam"], "R50.9", "Fever, unspecified"),
+    (["tia", "transient ischaemic attack"], "G45.9", "Transient cerebral ischaemic attack, unspecified"),
     (["dislipidemia", "hiperkolesterolemia", "kolesterol tinggi"], "E78.5", "Hyperlipidaemia, unspecified"),
     (["hipertiroid", "tirotoksikosis"], "E05.9", "Thyrotoxicosis, unspecified"),
     (["dhf", "dengue", "dbd", "demam berdarah"], "A91", "Dengue haemorrhagic fever"),
@@ -61,7 +66,16 @@ ICD9_RULES: List[Tuple[List[str], str, str]] = [
     (["foto thorax", "rontgen thorax", "rontgen dada"], "87.44", "Routine chest x-ray"),
     (["ct scan kepala"], "87.03", "Computerized axial tomography of head"),
     (["ekg", "elektrokardiografi"], "89.52", "Electrocardiogram"),
-    (["laboratorium", "kimia klinik", "hematologi", "immuno-serologi", "sampling", "- lab", "cek darah"], "90.59", "Microscopic examination of blood / clinical laboratory"),
+    (["treadmill", "stress test"], "89.41", "Cardiovascular stress test using treadmill"),
+    (["funduskopi", "oftalmoskop", "ophthalmoscopy"], "16.21", "Ophthalmoscopy"),
+    (["benda asing kornea", "foreign body cornea", "corpus alienum kornea"], "98.21", "Removal of superficial foreign body from eye without incision"),
+    (["t3", "t4", "tsh", "radioimmunoassay", "laboratorium", "kimia klinik", "hematologi", "immuno-serologi", "sampling", "- lab", "cek darah"], "90.59", "Microscopic examination of blood / clinical laboratory"),
+    (["vena seksi", "venous cutdown"], "38.94", "Venous cutdown"),
+    (["revisi av shunt", "repair av shunt", "av shunt"], "39.42", "Revision of arteriovenous shunt for renal dialysis"),
+    (["enukleasi kista", "kista radikuler", "kista gigi"], "24.4", "Excision of dental lesion of jaw"),
+    (["rehecting", "hecting ulang", "jahit ulang luka"], "86.59", "Closure of skin and subcutaneous tissue of other sites"),
+    (["induksi obat", "induksi persalinan", "oksitosin", "misoprostol"], "73.4", "Medical induction of labor"),
+    (["tubektomi", "mow", "sterilisasi"], "66.39", "Other bilateral destruction or occlusion of fallopian tubes"),
     (["nebulizer", "inhalasi"], "93.94", "Respiratory medication administered by nebulizer"),
     (["konsul dokter", "konsultasi"], "89.07", "Consultation, described as comprehensive"),
 ]
@@ -183,20 +197,20 @@ def _tindakan_key(val: str) -> str:
     return re.sub(r"\s+", " ", base).lower()
 
 
-def suggest_icd10_for_text(
-    text: str,
+def _suggest_icd10_single_segment(
+    src: str,
+    ref_by_code: Dict[str, str],
     extra_refs: Optional[List[Dict[str, Any]]] = None,
 ) -> List[Dict[str, str]]:
-    """Extract explicit ICD-10 codes or suggest matching ICD-10 codes from clinical text & imported dictionary."""
-    if not text or not text.strip():
+    """Suggest ICD-10 codes for a single diagnosis segment."""
+    seg = (src or "").strip()
+    if not seg or seg == "-":
         return []
-    src = text.strip()
     found: List[Dict[str, str]] = []
     seen_codes = set()
-    ref_by_code = {r["kode"]: r["deskripsi"] for r in extra_refs} if extra_refs else {}
 
     # 1. Explicit ICD-10 code already written in text
-    for m in re.finditer(r"\b([A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,2})?)\b", src.upper()):
+    for m in re.finditer(r"\b([A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,2})?)\b", seg.upper()):
         code = m.group(1)
         if code not in seen_codes:
             seen_codes.add(code)
@@ -207,21 +221,43 @@ def suggest_icd10_for_text(
             })
 
     # 2. Dictionary clinical term matching (local Indonesian rules)
-    low = src.lower()
+    low = seg.lower()
     for keywords, code, desc in ICD10_RULES:
         if any(re.search(rf"\b{re.escape(kw)}\b", low) if len(kw) <= 4 else kw in low for kw in keywords):
             if code not in seen_codes:
                 seen_codes.add(code)
                 found.append({"kode": code, "deskripsi": ref_by_code.get(code, desc), "sumber": "kamus_ai"})
 
-    # 3. Fallback to imported PDF/CSV/JSON ICD-10 dictionary when no match yet
+    # 3. Fallback to imported PDF/CSV/JSON ICD-10 dictionary when no match yet for this segment
     if not found and extra_refs:
-        for ref_hit in suggest_from_icd_refs(src, extra_refs, limit=1):
+        for ref_hit in suggest_from_icd_refs(seg, extra_refs, limit=1):
             if ref_hit["kode"] not in seen_codes:
                 seen_codes.add(ref_hit["kode"])
                 found.append(ref_hit)
 
     return found
+
+
+def suggest_icd10_for_text(
+    text: str,
+    extra_refs: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, str]]:
+    """Extract explicit ICD-10 codes or suggest matching ICD-10 codes per diagnosis segment."""
+    if not text or not text.strip():
+        return []
+    ref_by_code = {r["kode"]: r["deskripsi"] for r in extra_refs} if extra_refs else {}
+    segments = [s.strip() for s in re.split(r"\s*;\s*|\n+", text.strip()) if s.strip()]
+    if not segments:
+        return []
+
+    combined: List[Dict[str, str]] = []
+    seen_codes = set()
+    for seg in segments:
+        for hit in _suggest_icd10_single_segment(seg, ref_by_code, extra_refs=extra_refs):
+            if hit["kode"] not in seen_codes:
+                seen_codes.add(hit["kode"])
+                combined.append(hit)
+    return combined
 
 
 def suggest_icd9_for_text(
@@ -419,7 +455,7 @@ def build_koding_entry(
         "id": mr_check.id,
         "periode": mr_check.periode,
         "no_sep": mr_check.no_sep,
-        "is_konsul": len(diagnosa_rows) > 1 or bool(konsul.get("ada")),
+        "is_konsul": len(poliklinik_list) > 1 or bool(konsul.get("ada")),
         "poliklinik": poliklinik_list or [diagnosa_rows[0]["poli"] if diagnosa_rows else "-"],
         "diagnosa_rows": diagnosa_rows,
         "tindakan_rows": tindakan_rows,

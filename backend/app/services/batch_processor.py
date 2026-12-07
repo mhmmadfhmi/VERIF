@@ -8,13 +8,18 @@ from app.models import (
     MedicalRecordCheck,
     UploadBatch,
     ValidationResult,
+    VclaimDeathRecord,
     VclaimVisit,
 )
 from app.security import decrypt_file
 from app.services.parsers import (
     extract_pdf_text_and_analyze,
+    is_gabungan_excel,
+    is_vclaim_meninggal_excel,
     parse_eklaim_txt,
+    parse_gabungan_excel,
     parse_vclaim_excel,
+    parse_vclaim_meninggal_excel,
 )
 from app.services.validator import rebuild_document_matches, run_all_validations
 
@@ -129,6 +134,107 @@ def process_upload_batch(
             batch.error_rows = len(errors)
             batch.error_report = errors
 
+        elif batch.source_system in {"rekam_medis", "gabungan"} or (
+            batch.file_type == "excel" and is_gabungan_excel(raw_bytes, batch.filename)
+        ):
+            batch.source_system = "rekam_medis"
+            records, errors = parse_gabungan_excel(raw_bytes, batch.filename)
+            batch.progress = 75
+            db.commit()
+
+            if records:
+                db.query(MedicalRecordCheck).filter(
+                    MedicalRecordCheck.upload_batch_id == batch.id
+                ).delete()
+                _delete_existing_by_seps(
+                    db,
+                    MedicalRecordCheck,
+                    batch.facility_id,
+                    [r["no_sep"] for r in records],
+                )
+                for r in records:
+                    db.add(
+                        MedicalRecordCheck(
+                            facility_id=batch.facility_id,
+                            upload_batch_id=batch.id,
+                            periode=batch.periode,
+                            **r,
+                        )
+                    )
+            batch.total_rows = len(records) + len(errors)
+            batch.success_rows = len(records)
+            batch.error_rows = len(errors)
+            batch.error_report = errors
+
+        elif batch.source_system == "vclaim_meninggal" or (
+            batch.file_type in {"excel", "csv"}
+            and batch.source_system != "vclaim"
+            and is_vclaim_meninggal_excel(raw_bytes, batch.filename)
+        ):
+            batch.source_system = "vclaim_meninggal"
+            death_rows, errors, active_mapping = parse_vclaim_meninggal_excel(
+                raw_bytes,
+                batch.filename,
+                password=excel_password,
+            )
+            seen_death: Dict[tuple, int] = {}
+            deduped_death: List[dict] = []
+            dup_in_file = 0
+            for dr in death_rows:
+                key = (
+                    (dr.get("no_sep") or "").strip().upper(),
+                    (dr.get("no_kartu") or "").strip(),
+                    (dr.get("nik") or "").strip(),
+                    (dr.get("no_rm") or "").strip().upper(),
+                    (dr.get("tgl_meninggal") or "").strip(),
+                )
+                if any(key) and key in seen_death:
+                    deduped_death[seen_death[key]] = dr
+                    dup_in_file += 1
+                else:
+                    if any(key):
+                        seen_death[key] = len(deduped_death)
+                    deduped_death.append(dr)
+
+            batch.progress = 70
+            batch.column_mapping = active_mapping
+            db.commit()
+
+            if deduped_death:
+                db.query(VclaimDeathRecord).filter(
+                    VclaimDeathRecord.upload_batch_id == batch.id
+                ).delete(synchronize_session=False)
+                seps = [d["no_sep"] for d in deduped_death if d.get("no_sep")]
+                if seps:
+                    _delete_existing_by_seps(
+                        db, VclaimDeathRecord, batch.facility_id, seps
+                    )
+                nokas = [
+                    d["no_kartu"]
+                    for d in deduped_death
+                    if not d.get("no_sep") and d.get("no_kartu") and "*" not in d["no_kartu"]
+                ]
+                for i in range(0, len(nokas), 500):
+                    db.query(VclaimDeathRecord).filter(
+                        VclaimDeathRecord.facility_id == batch.facility_id,
+                        VclaimDeathRecord.no_sep == "",
+                        VclaimDeathRecord.no_kartu.in_(nokas[i : i + 500]),
+                    ).delete(synchronize_session=False)
+
+                for dr in deduped_death:
+                    db.add(
+                        VclaimDeathRecord(
+                            facility_id=batch.facility_id,
+                            upload_batch_id=batch.id,
+                            periode=batch.periode,
+                            **dr,
+                        )
+                    )
+            batch.total_rows = len(deduped_death) + dup_in_file + len(errors)
+            batch.success_rows = len(deduped_death)
+            batch.error_rows = len(errors)
+            batch.error_report = errors
+
         elif batch.file_type in {"excel", "csv"} or batch.source_system == "vclaim":
             visits, errors, active_mapping, _columns = parse_vclaim_excel(
                 raw_bytes,
@@ -219,7 +325,21 @@ def process_upload_batch(
         db.commit()
 
         if auto_validate:
-            run_all_validations(db, batch.facility_id, periode=batch.periode)
+            if batch.source_system == "vclaim_meninggal":
+                death_months = {
+                    r.tgl_meninggal[:7]
+                    for r in db.query(VclaimDeathRecord.tgl_meninggal)
+                    .filter(
+                        VclaimDeathRecord.upload_batch_id == batch.id,
+                        VclaimDeathRecord.tgl_meninggal != "",
+                    )
+                    .all()
+                    if len(r.tgl_meninggal or "") >= 7
+                }
+                for per in sorted(death_months | {batch.periode}):
+                    run_all_validations(db, batch.facility_id, periode=per)
+            else:
+                run_all_validations(db, batch.facility_id, periode=batch.periode)
         else:
             rebuild_document_matches(db, batch.facility_id, periode=batch.periode)
 

@@ -12,7 +12,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from app.config import settings
 from app.database import get_db
 from app.models import AiCodingCache, IcdReference, MedicalRecordCheck, User
-from app.security import get_current_user, require_roles
+from app.security import get_current_user, require_roles, sanitize_excel_rows, sanitize_filename
 from app.services.ai_coder import run_ai_batch_coding
 from app.services.audit_service import log_audit
 from app.services.coding_helper import (
@@ -42,6 +42,51 @@ class AiBatchCodingIn(BaseModel):
     check_id: Optional[int] = None
     check_ids: Optional[List[int]] = None
     overwrite_existing: bool = False
+
+
+class AiConfigIn(BaseModel):
+    api_key: Optional[str] = None
+    base_url: Optional[str] = None
+    model: Optional[str] = None
+
+
+def _mask_api_key(key: str) -> str:
+    k = (key or "").strip()
+    if not k:
+        return ""
+    if len(k) <= 6:
+        return "••••"
+    return f"{k[:3]}••••{k[-4:]}"
+
+
+def _persist_env_updates(updates: Dict[str, str]) -> None:
+    from app.config import BASE_DIR
+
+    env_path = BASE_DIR / ".env"
+    lines: List[str] = []
+    if env_path.exists():
+        lines = env_path.read_text(encoding="utf-8").splitlines()
+
+    remaining = dict(updates)
+    out_lines: List[str] = []
+    for ln in lines:
+        stripped = ln.strip()
+        matched_k = None
+        if stripped and not stripped.startswith("#") and "=" in stripped:
+            k = stripped.split("=", 1)[0].strip()
+            if k in remaining:
+                matched_k = k
+        if matched_k:
+            clean_val = re.sub(r"[\r\n]+", "", remaining.pop(matched_k))
+            out_lines.append(f"{matched_k}={clean_val}")
+        else:
+            out_lines.append(ln)
+
+    for k, v in remaining.items():
+        clean_val = re.sub(r"[\r\n]+", "", v)
+        out_lines.append(f"{k}={clean_val}")
+
+    env_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
 
 
 class KodingExportIn(BaseModel):
@@ -105,6 +150,73 @@ def get_ai_coding_status(
     return {
         "configured": bool(settings.AI_API_KEY),
         "model": settings.AI_MODEL,
+        "base_url": settings.AI_BASE_URL,
+        "key_hint": _mask_api_key(settings.AI_API_KEY),
+        "cache_count": cache_count,
+    }
+
+
+@router.post("/ai-config")
+def update_ai_coding_config(
+    payload: AiConfigIn,
+    request: Request,
+    current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    updates: Dict[str, str] = {}
+    if payload.base_url is not None and payload.base_url.strip():
+        bu = payload.base_url.strip()
+        if not (
+            bu.startswith("https://")
+            or bu.startswith("http://localhost")
+            or bu.startswith("http://127.0.0.1")
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="Base URL AI harus menggunakan HTTPS (atau localhost untuk pengujian lokal).",
+            )
+        settings.AI_BASE_URL = bu
+        updates["AI_BASE_URL"] = bu
+
+    if payload.model is not None and payload.model.strip():
+        mdl = re.sub(r"[\r\n\s]+", "", payload.model.strip())[:100]
+        settings.AI_MODEL = mdl
+        updates["AI_MODEL"] = mdl
+
+    if payload.api_key is not None:
+        key_clean = re.sub(r"[\r\n]+", "", payload.api_key.strip())
+        if key_clean:
+            settings.AI_API_KEY = key_clean
+            updates["AI_API_KEY"] = key_clean
+
+    if not settings.AI_API_KEY:
+        raise HTTPException(status_code=400, detail="API Key AI wajib diisi agar fitur AI aktif.")
+
+    if updates:
+        _persist_env_updates(updates)
+
+    log_audit(
+        db,
+        facility_id=current_user.facility_id,
+        action="UPDATE_AI_CONFIG",
+        resource_type="ai_config",
+        resource_id=settings.AI_MODEL,
+        detail=f"Memperbarui konfigurasi AI Koding (model={settings.AI_MODEL})",
+        user_id=current_user.id,
+        username=current_user.username,
+        ip_address=request.client.host if request.client else "",
+    )
+    cache_count = (
+        db.query(func.count(AiCodingCache.id))
+        .filter(AiCodingCache.facility_id == current_user.facility_id)
+        .scalar()
+        or 0
+    )
+    return {
+        "configured": bool(settings.AI_API_KEY),
+        "model": settings.AI_MODEL,
+        "base_url": settings.AI_BASE_URL,
+        "key_hint": _mask_api_key(settings.AI_API_KEY),
         "cache_count": cache_count,
     }
 
@@ -422,7 +534,7 @@ def _export_koding_excel(
     sheet_name = "Data Koding"
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-        df = pd.DataFrame(rows or [{"Info": "Tidak ada data koding yang cocok untuk diekspor."}])
+        df = pd.DataFrame(sanitize_excel_rows(rows) or [{"Info": "Tidak ada data koding yang cocok untuk diekspor."}])
         df.to_excel(writer, sheet_name=sheet_name, index=False)
         ws = writer.sheets[sheet_name]
         header_fill = PatternFill(start_color="0F766E", end_color="0F766E", fill_type="solid")
@@ -459,7 +571,7 @@ def _export_koding_excel(
         ip_address=request.client.host if request.client else "",
     )
     safe_period = re.sub(r"[^A-Za-z0-9_-]+", "_", period_label)
-    fname = f"koding_icd_{safe_period}.xlsx"
+    fname = sanitize_filename(f"koding_icd_{safe_period}.xlsx")
     return Response(
         content=buf.getvalue(),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

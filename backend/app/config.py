@@ -3,6 +3,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+DEFAULT_INSECURE_JWT_SECRET = "dev-secret-key-audit-klaim-bpjs-2026-change-in-prod"
 
 
 class Settings(BaseSettings):
@@ -17,7 +18,7 @@ class Settings(BaseSettings):
     DATABASE_URL: str = f"sqlite:///{(BASE_DIR / 'data' / 'bpjs_audit.db').as_posix()}"
     UPLOAD_DIR: str = str(BASE_DIR / "data" / "encrypted_uploads")
     MAX_UPLOAD_SIZE_MB: int = 50
-    JWT_SECRET: str = "dev-secret-key-audit-klaim-bpjs-2026-change-in-prod"
+    JWT_SECRET: str = DEFAULT_INSECURE_JWT_SECRET
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 720
     FILE_ENCRYPTION_KEY: str = ""

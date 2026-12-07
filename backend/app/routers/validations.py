@@ -17,11 +17,13 @@ from app.models import (
     VclaimVisit,
 )
 from app.schemas import RunValidationRequest, ValidationRuleIn, ValidationRuleToggle, ValidationStatusUpdate
-from app.security import get_current_user, require_roles
+from app.security import get_current_user, require_roles, sanitize_excel_rows, sanitize_filename
 from app.services.audit_service import log_audit
 from app.services.validator import ensure_default_rules, run_all_validations
 
 router = APIRouter(prefix="/validations", tags=["Validasi Data"])
+ALLOWED_FINDING_STATUSES = {"baru", "ditinjau", "diperbaiki", "diabaikan"}
+ALLOWED_SEVERITIES = {"kritis", "tinggi", "sedang", "rendah"}
 
 CATEGORY_LABELS = {
     "kaidah-koding": "Kaidah Koding",
@@ -128,8 +130,13 @@ def get_validation_summary(
     total_tarif_inacbg = sum(float(r[1] or 0) for r in claim_tarif_rows)
     total_tarif_rs = sum(float(r[2] or 0) for r in claim_tarif_rows)
 
-    all_findings = q_val.all()
-    problematic_seps = {f.no_sep for f in all_findings if f.no_sep and f.status_tindak_lanjut != "diabaikan"}
+    all_findings = q_val.with_entities(
+        ValidationResult.kategori,
+        ValidationResult.tingkat_keparahan,
+        ValidationResult.no_sep,
+        ValidationResult.status_tindak_lanjut,
+    ).all()
+    problematic_seps = {r[2] for r in all_findings if r[2] and r[3] != "diabaikan"}
     tarif_rs_bermasalah = sum(
         float(r[2] or 0) for r in claim_tarif_rows if r[0] in problematic_seps
     )
@@ -138,40 +145,40 @@ def get_validation_summary(
 
     by_category = []
     for key, label in CATEGORY_LABELS.items():
-        cat_items = [f for f in all_findings if f.kategori == key]
-        cat_seps = {f.no_sep for f in cat_items if f.no_sep}
+        cat_items = [r for r in all_findings if r[0] == key]
+        cat_seps = {r[2] for r in cat_items if r[2]}
         by_category.append({
             "kategori": key,
             "label": label,
             "total_temuan": len(cat_items),
             "klaim_terdampak": len(cat_seps),
-            "kritis": sum(1 for f in cat_items if f.tingkat_keparahan == "kritis"),
-            "tinggi": sum(1 for f in cat_items if f.tingkat_keparahan == "tinggi"),
-            "sedang": sum(1 for f in cat_items if f.tingkat_keparahan == "sedang"),
-            "rendah": sum(1 for f in cat_items if f.tingkat_keparahan == "rendah"),
+            "kritis": sum(1 for r in cat_items if r[1] == "kritis"),
+            "tinggi": sum(1 for r in cat_items if r[1] == "tinggi"),
+            "sedang": sum(1 for r in cat_items if r[1] == "sedang"),
+            "rendah": sum(1 for r in cat_items if r[1] == "rendah"),
         })
 
     by_severity = {
-        "kritis": sum(1 for f in all_findings if f.tingkat_keparahan == "kritis"),
-        "tinggi": sum(1 for f in all_findings if f.tingkat_keparahan == "tinggi"),
-        "sedang": sum(1 for f in all_findings if f.tingkat_keparahan == "sedang"),
-        "rendah": sum(1 for f in all_findings if f.tingkat_keparahan == "rendah"),
+        "kritis": sum(1 for r in all_findings if r[1] == "kritis"),
+        "tinggi": sum(1 for r in all_findings if r[1] == "tinggi"),
+        "sedang": sum(1 for r in all_findings if r[1] == "sedang"),
+        "rendah": sum(1 for r in all_findings if r[1] == "rendah"),
     }
 
-    mr_all = q_mr.all()
+    mr_all = [r[0] for r in q_mr.with_entities(MedicalRecordCheck.status).all()]
     mr_summary = {
         "total": len(mr_all),
-        "lengkap": sum(1 for m in mr_all if m.status == "Lengkap"),
-        "tidak_lengkap": sum(1 for m in mr_all if m.status == "Tidak Lengkap"),
-        "tidak_terbaca": sum(1 for m in mr_all if m.status == "Tidak Terbaca"),
+        "lengkap": sum(1 for s in mr_all if s == "Lengkap"),
+        "tidak_lengkap": sum(1 for s in mr_all if s == "Tidak Lengkap"),
+        "tidak_terbaca": sum(1 for s in mr_all if s == "Tidak Terbaca"),
     }
 
-    dm_all = q_dm.all()
+    dm_all = [r[0] for r in q_dm.with_entities(DocumentMatch.status_kesesuaian).all()]
     dm_summary = {
         "total": len(dm_all),
-        "sesuai": sum(1 for d in dm_all if d.status_kesesuaian == "Sesuai"),
-        "tidak_sesuai": sum(1 for d in dm_all if d.status_kesesuaian == "Tidak Sesuai"),
-        "parsial": sum(1 for d in dm_all if d.status_kesesuaian == "Parsial"),
+        "sesuai": sum(1 for s in dm_all if s == "Sesuai"),
+        "tidak_sesuai": sum(1 for s in dm_all if s == "Tidak Sesuai"),
+        "parsial": sum(1 for s in dm_all if s == "Parsial"),
     }
 
     periods = [
@@ -242,6 +249,9 @@ def create_rule(
 ):
     if payload.kategori not in CATEGORY_LABELS:
         raise HTTPException(status_code=400, detail="Kategori aturan tidak valid.")
+    sev = (payload.tingkat_keparahan or "tinggi").strip().lower()
+    if sev not in ALLOWED_SEVERITIES:
+        raise HTTPException(status_code=400, detail="Tingkat keparahan tidak valid.")
     kode = payload.kode_aturan.strip().upper()
     if not kode or not payload.nama_aturan.strip() or not payload.deskripsi.strip():
         raise HTTPException(status_code=400, detail="Kode aturan, nama aturan, dan deskripsi wajib diisi.")
@@ -249,6 +259,7 @@ def create_rule(
         raise HTTPException(status_code=400, detail="Kode aturan sudah terdaftar.")
     data = payload.model_dump()
     data["kode_aturan"] = kode
+    data["tingkat_keparahan"] = sev
     r = ValidationRule(facility_id=current_user.facility_id, **data)
     db.add(r)
     db.commit()
@@ -283,7 +294,10 @@ def update_rule(
     if payload.is_active is not None:
         rule.is_active = payload.is_active
     if payload.tingkat_keparahan is not None:
-        rule.tingkat_keparahan = payload.tingkat_keparahan
+        sev = payload.tingkat_keparahan.strip().lower()
+        if sev not in ALLOWED_SEVERITIES:
+            raise HTTPException(status_code=400, detail="Tingkat keparahan tidak valid.")
+        rule.tingkat_keparahan = sev
     if payload.deskripsi is not None:
         rule.deskripsi = payload.deskripsi
     if payload.saran_perbaikan is not None:
@@ -341,7 +355,10 @@ def update_finding_status(
     if not item:
         raise HTTPException(status_code=404, detail="Temuan validasi tidak ditemukan.")
 
-    item.status_tindak_lanjut = payload.status_tindak_lanjut
+    new_status = (payload.status_tindak_lanjut or "").strip().lower()
+    if new_status not in ALLOWED_FINDING_STATUSES:
+        raise HTTPException(status_code=400, detail="Status tindak lanjut tidak valid.")
+    item.status_tindak_lanjut = new_status
     if payload.catatan_tindak_lanjut is not None:
         item.catatan_tindak_lanjut = payload.catatan_tindak_lanjut
     db.commit()
@@ -445,6 +462,7 @@ def export_validations_by_category(
 
     seps = {f.no_sep for f in items if f.no_sep}
     claim_by_sep = {}
+    visit_by_sep = {}
     if seps:
         claims = (
             db.query(EklaimClaim)
@@ -455,11 +473,22 @@ def export_validations_by_category(
             .all()
         )
         claim_by_sep = {c.no_sep: c for c in claims}
+        visits = (
+            db.query(VclaimVisit)
+            .filter(
+                VclaimVisit.facility_id == current_user.facility_id,
+                VclaimVisit.no_sep.in_(list(seps)),
+            )
+            .all()
+        )
+        visit_by_sep = {v.no_sep: v for v in visits}
 
     rows = []
     for idx, f in enumerate(items, start=1):
         claim = claim_by_sep.get(f.no_sep)
+        visit = visit_by_sep.get(f.no_sep)
         meta = f.metadata_json or {}
+        comp_vclaim = ((meta.get("comparison") or {}).get("vclaim") or {})
         rows.append(
             {
                 "No": idx,
@@ -471,6 +500,7 @@ def export_validations_by_category(
                 "Jenis Rawat": claim.jenis_rawat if claim else "",
                 "Tgl Masuk": claim.tgl_masuk if claim else "",
                 "Tgl Pulang": claim.tgl_pulang if claim else "",
+                "Tgl SEP (V-Claim)": comp_vclaim.get("tgl_sep") or (visit.tgl_sep if visit else ""),
                 "ICD-10 Utama": claim.icd10_utama if claim else "",
                 "Kode INA-CBG": claim.kode_inacbg if claim else "",
                 "Keparahan": f.tingkat_keparahan or "",
@@ -489,7 +519,7 @@ def export_validations_by_category(
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
         df = pd.DataFrame(
-            rows or [{"Info": f"Tidak ada temuan validasi pada kategori {label}"}]
+            sanitize_excel_rows(rows) or [{"Info": f"Tidak ada temuan validasi pada kategori {label}"}]
         )
         df.to_excel(writer, sheet_name=sheet_name, index=False)
         ws = writer.sheets[sheet_name]
@@ -512,7 +542,7 @@ def export_validations_by_category(
         ip_address=request.client.host if request.client else "",
     )
     safe_cat = kategori.replace("/", "_")
-    fname = f"validasi_{safe_cat}_{periode or 'semua'}.xlsx"
+    fname = sanitize_filename(f"validasi_{safe_cat}_{periode or 'semua'}.xlsx")
     return Response(
         content=buf.getvalue(),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

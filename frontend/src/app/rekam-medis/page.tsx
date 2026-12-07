@@ -1,11 +1,11 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Eye, Search, X } from "lucide-react";
+import { Eye, Search } from "lucide-react";
 import { API_BASE_URL, apiFetch, formatRupiah, getStoredToken } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
-import { Card, StatusBadge } from "@/components/ui/Primitives";
+import { AccessibleOverlay, Card, QueryErrorState, StatusBadge } from "@/components/ui/Primitives";
 
 interface SheetFound {
   key: string;
@@ -62,6 +62,8 @@ interface MedicalRecordCheck {
   komponen_kurang: string[];
   sheet_checks?: Record<string, boolean>;
   extracted_metadata?: {
+    source_type?: string;
+    source_filename?: string;
     dokter_pdf?: string;
     poli_pdf?: string;
     diagnosa_sep_pdf?: string;
@@ -118,8 +120,9 @@ export default function RekamMedisPage() {
   const [status, setStatus] = useState("all");
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<MedicalRecordCheck | null>(null);
+  const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
 
-  const { data, isLoading } = useQuery<{
+  const { data, isLoading, isError, error, refetch } = useQuery<{
     total: number;
     items: MedicalRecordCheck[];
   }>({
@@ -134,6 +137,41 @@ export default function RekamMedisPage() {
   });
 
   const token = getStoredToken();
+
+  useEffect(() => {
+    let active = true;
+    let objectUrl: string | null = null;
+    setPdfPreviewUrl(null);
+
+    if (
+      !selected?.upload_batch_id ||
+      !token ||
+      selected.extracted_metadata?.source_type === "excel_gabungan"
+    ) {
+      return;
+    }
+
+    fetch(`${API_BASE_URL}/uploads/${selected.upload_batch_id}/file`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((res) => {
+        if (!res.ok) throw new Error("Gagal memuat PDF");
+        return res.blob();
+      })
+      .then((blob) => {
+        if (!active) return;
+        objectUrl = URL.createObjectURL(blob);
+        setPdfPreviewUrl(objectUrl);
+      })
+      .catch(() => {
+        if (active) setPdfPreviewUrl(null);
+      });
+
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [selected, token]);
 
   return (
     <div className="space-y-5">
@@ -151,34 +189,50 @@ export default function RekamMedisPage() {
       </div>
 
       <Card className="flex flex-wrap items-center gap-3 p-4">
-        <div className="relative flex-1 min-w-[220px]">
-          <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+        <div className="relative min-w-[220px] flex-1">
+          <label htmlFor="rm-search-input" className="sr-only">
+            Cari rekam medis
+          </label>
+          <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-600 sm:top-2.5" aria-hidden="true" />
           <input
+            id="rm-search-input"
             type="text"
             placeholder="Cari No. SEP, pasien, atau No. RM..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm focus:border-bpjs-500 focus:outline-none"
+            className="min-h-[44px] w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm text-slate-900 focus-visible:border-bpjs-600 focus-visible:ring-2 focus-visible:ring-bpjs-600 sm:min-h-0"
           />
         </div>
-        <select
-          value={status}
-          onChange={(e) => setStatus(e.target.value)}
-          className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-        >
-          <option value="all">Semua Status</option>
-          <option value="Lengkap">Lengkap</option>
-          <option value="Tidak Lengkap">Tidak Lengkap</option>
-          <option value="Tidak Terbaca">Tidak Terbaca</option>
-        </select>
+        <div>
+          <label htmlFor="rm-status-filter" className="sr-only">
+            Filter status kelengkapan rekam medis
+          </label>
+          <select
+            id="rm-status-filter"
+            value={status}
+            onChange={(e) => setStatus(e.target.value)}
+            className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 sm:min-h-0"
+          >
+            <option value="all">Semua Status</option>
+            <option value="Lengkap">Lengkap</option>
+            <option value="Tidak Lengkap">Tidak Lengkap</option>
+            <option value="Tidak Terbaca">Tidak Terbaca</option>
+          </select>
+        </div>
       </Card>
 
       {isLoading ? (
-        <Card className="p-8 text-center text-sm text-slate-500">
+        <Card className="p-8 text-center text-sm text-slate-600">
           Memuat hasil pemeriksaan rekam medis...
         </Card>
+      ) : isError ? (
+        <QueryErrorState
+          title="Gagal memuat kelengkapan rekam medis"
+          error={error}
+          onRetry={() => refetch()}
+        />
       ) : (data?.items || []).length === 0 ? (
-        <Card className="p-8 text-center text-sm text-slate-500">
+        <Card className="p-8 text-center text-sm text-slate-600">
           Belum ada hasil pemeriksaan rekam medis PDF.
         </Card>
       ) : (
@@ -208,46 +262,46 @@ export default function RekamMedisPage() {
                   <button
                     type="button"
                     onClick={() => setSelected(m)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-bpjs-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-bpjs-700"
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-bpjs-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-bpjs-700 sm:min-h-0"
                   >
-                    <Eye className="h-3.5 w-3.5" />
+                    <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                     Pratinjau PDF &amp; Teks
                   </button>
                 </div>
 
                 {/* 5 Bagian Isi Rekam Medis (bukan centang saja) */}
-                <div className="grid gap-3 p-5 md:grid-cols-2 xl:grid-cols-5 text-xs">
+                <div className="grid gap-3 p-5 text-xs md:grid-cols-2 xl:grid-cols-5">
                   {/* 1. SEP */}
-                  <div className="rounded-lg border border-slate-200 bg-slate-50/50 p-3 space-y-1.5">
+                  <div className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/50 p-3">
                     <div className="font-bold uppercase text-bpjs-700">
                       1. SEP (Surat Elegibilitas Peserta)
                     </div>
                     <div>
-                      <span className="text-slate-400">No. SEP: </span>
+                      <span className="text-slate-600">No. SEP: </span>
                       <span className="font-mono font-semibold text-slate-900">
                         {m.no_sep}
                       </span>
                     </div>
                     <div>
-                      <span className="text-slate-400">Nama Pasien: </span>
+                      <span className="text-slate-600">Nama Pasien: </span>
                       <span className="font-semibold text-slate-800">
                         {m.nama_pasien || "-"}
                       </span>
                     </div>
                     <div>
-                      <span className="text-slate-400">No. RM: </span>
+                      <span className="text-slate-600">No. RM: </span>
                       <span className="font-mono text-slate-800">
                         {m.no_rm || "-"}
                       </span>
                     </div>
                     <div>
-                      <span className="text-slate-400">DPJP: </span>
+                      <span className="text-slate-600">DPJP: </span>
                       <span className="font-medium text-slate-800">
                         {meta.dokter_pdf || "-"}
                       </span>
                     </div>
                     <div>
-                      <span className="text-slate-400">Diagnosa SEP: </span>
+                      <span className="text-slate-600">Diagnosa SEP: </span>
                       <span className="font-mono font-semibold text-slate-900">
                         {meta.diagnosa_sep_pdf || "-"}
                       </span>
@@ -255,13 +309,13 @@ export default function RekamMedisPage() {
                   </div>
 
                   {/* 2. Pengkajian Harian Pasien Rawat Jalan (SEMUA lembar + Poli + A, S, O, P, I, Tindakan) */}
-                  <div className="rounded-lg border border-slate-200 bg-slate-50/50 p-3 space-y-2.5 xl:col-span-2">
+                  <div className="space-y-2.5 rounded-lg border border-slate-200 bg-slate-50/50 p-3 xl:col-span-2">
                     <div className="flex items-center justify-between">
-                      <div className="font-bold uppercase text-indigo-700">
+                      <div className="font-bold uppercase text-bpjs-700">
                         2. Pengkajian Harian Pasien Rawat Jalan
                       </div>
                       {(meta.pengkajian_medis_list || []).length > 1 && (
-                        <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-800">
+                        <span className="rounded-full bg-bpjs-100 px-2 py-0.5 text-[10px] font-bold text-bpjs-800">
                           {meta.pengkajian_medis_list?.length} Lembar / Poli
                         </span>
                       )}
@@ -274,65 +328,65 @@ export default function RekamMedisPage() {
                         key={sIdx}
                         className={`space-y-1 ${
                           arr.length > 1
-                            ? "rounded-md border border-indigo-100 bg-white p-2.5"
+                            ? "rounded-md border border-slate-200 bg-white p-2.5"
                             : ""
                         }`}
                       >
                         {(arr.length > 1 || sheet.poli) && (
-                          <div className="flex flex-wrap items-center justify-between gap-1 border-b border-slate-100 pb-1 text-[11px] font-bold text-indigo-800">
+                          <div className="flex flex-wrap items-center justify-between gap-1 border-b border-slate-100 pb-1 text-[11px] font-bold text-slate-800">
                             <span>
                               {arr.length > 1 ? `Lembar ${sIdx + 1} • ` : ""}
                               Poli: {sheet.poli || meta.poli_pdf || "-"}
                             </span>
                             {sheet.dokter_pengkajian && (
-                              <span className="font-normal text-slate-500">
+                              <span className="font-normal text-slate-600">
                                 {sheet.dokter_pengkajian}
                               </span>
                             )}
                           </div>
                         )}
                         <div>
-                          <strong className="text-slate-600">Diagnosis (A): </strong>
-                          <span className="text-slate-900 font-medium">
+                          <strong className="text-slate-700">Diagnosis (A): </strong>
+                          <span className="font-medium text-slate-900">
                             {sheet.diagnosis_a || meta.diagnosa_pengkajian_pdf || (
-                              <span className="text-rose-600">Kosong</span>
+                              <span className="text-rose-700">Kosong</span>
                             )}
                           </span>
                         </div>
                         <div>
-                          <strong className="text-slate-600">Subyektif (S): </strong>
+                          <strong className="text-slate-700">Subyektif (S): </strong>
                           <span className="text-slate-800">
                             {sheet.subyektif_s || (
-                              <span className="text-rose-600">Kosong</span>
+                              <span className="text-rose-700">Kosong</span>
                             )}
                           </span>
                         </div>
                         <div>
-                          <strong className="text-slate-600">Obyektif (O): </strong>
+                          <strong className="text-slate-700">Obyektif (O): </strong>
                           <span className="text-slate-800">
                             {sheet.obyektif_o || (
-                              <span className="text-rose-600">Kosong</span>
+                              <span className="text-rose-700">Kosong</span>
                             )}
                           </span>
                         </div>
                         <div>
-                          <strong className="text-slate-600">Rencana Terapi (P): </strong>
+                          <strong className="text-slate-700">Rencana Terapi (P): </strong>
                           <span className="text-slate-800">
                             {sheet.rencana_terapi_p || (
-                              <span className="text-amber-700 font-medium">Kosong</span>
+                              <span className="font-medium text-amber-800">Kosong</span>
                             )}
                           </span>
                         </div>
                         <div>
-                          <strong className="text-slate-600">Instruksi (I): </strong>
+                          <strong className="text-slate-700">Instruksi (I): </strong>
                           <span className="text-slate-800">
                             {sheet.instruksi_i || (
-                              <span className="text-slate-400">-</span>
+                              <span className="text-slate-600">-</span>
                             )}
                           </span>
                         </div>
                         <div>
-                          <strong className="text-slate-600">Tindakan: </strong>
+                          <strong className="text-slate-700">Tindakan: </strong>
                           <span className="text-slate-800">
                             {sheet.tindakan || meta.tindakan_pdf || "-"}
                           </span>
@@ -342,9 +396,9 @@ export default function RekamMedisPage() {
                   </div>
 
                   {/* 3. Lembar Konsultasi & 4. Hasil Penunjang */}
-                  <div className="rounded-lg border border-slate-200 bg-slate-50/50 p-3 space-y-2.5">
+                  <div className="space-y-2.5 rounded-lg border border-slate-200 bg-slate-50/50 p-3">
                     <div>
-                      <div className="font-bold uppercase text-sky-700">
+                      <div className="font-bold uppercase text-bpjs-700">
                         3. Lembar Konsultasi
                       </div>
                       {konsul.ada ? (
@@ -364,24 +418,24 @@ export default function RekamMedisPage() {
                           ).map((kl, kIdx, kArr) => (
                             <div
                               key={kIdx}
-                              className={kArr.length > 1 ? "rounded border border-sky-100 bg-white p-1.5" : ""}
+                              className={kArr.length > 1 ? "rounded border border-slate-200 bg-white p-1.5" : ""}
                             >
                               {kArr.length > 1 && (
-                                <div className="text-[10px] font-bold text-sky-800">
+                                <div className="text-[10px] font-bold text-slate-800">
                                   Lembar {kIdx + 1}: {kl.judul}
                                 </div>
                               )}
                               {kl.nomor_konsul && <div>No: {kl.nomor_konsul}</div>}
                               {(kl.poli_asal || kl.poli_tujuan) && (
                                 <div>
-                                  {kl.poli_asal || "-"} → {kl.poli_tujuan || "-"}
+                                  {kl.poli_asal || "-"} -&gt; {kl.poli_tujuan || "-"}
                                 </div>
                               )}
                               {kl.dokter_konsulen && (
                                 <div>Dokter: {kl.dokter_konsulen}</div>
                               )}
                               {kl.hasil_konsul && (
-                                <div className="text-slate-600 line-clamp-2">
+                                <div className="line-clamp-2 text-slate-600">
                                   Hasil: {kl.hasil_konsul}
                                 </div>
                               )}
@@ -393,14 +447,14 @@ export default function RekamMedisPage() {
                           Lampiran Lembar Konsultasi wajib belum ditemukan
                         </div>
                       ) : (
-                        <div className="mt-1 text-slate-500">
+                        <div className="mt-1 text-slate-600">
                           Tidak ada rujukan konsul internal
                         </div>
                       )}
                     </div>
 
                     <div className="border-t border-slate-200 pt-2">
-                      <div className="font-bold uppercase text-teal-700">
+                      <div className="font-bold uppercase text-bpjs-700">
                         4. Hasil Penunjang (Rad / Lab / USG)
                       </div>
                       {penunjang.ada ? (
@@ -415,23 +469,23 @@ export default function RekamMedisPage() {
                             <div>Klinis: {penunjang.ket_klinis}</div>
                           )}
                           {penunjang.hasil_list && penunjang.hasil_list.length > 0 ? (
-                            <div className="mt-1 rounded border border-teal-200 bg-white p-1.5 space-y-0.5">
+                            <div className="mt-1 space-y-0.5 rounded border border-slate-200 bg-white p-1.5">
                               {penunjang.hasil_list.slice(0, 6).map((hl, hIdx) => (
                                 <div key={hIdx} className="flex justify-between gap-2 text-[11px]">
-                                  <span className="text-slate-600 truncate">{hl.parameter}</span>
-                                  <span className="font-mono font-semibold text-slate-900 shrink-0">
+                                  <span className="truncate text-slate-700">{hl.parameter}</span>
+                                  <span className="shrink-0 font-mono font-semibold text-slate-900">
                                     {hl.hasil} {hl.satuan}
                                   </span>
                                 </div>
                               ))}
                               {penunjang.hasil_list.length > 6 && (
-                                <div className="text-[10px] text-teal-700">
+                                <div className="text-[10px] font-medium text-bpjs-700">
                                   +{penunjang.hasil_list.length - 6} hasil lainnya (klik Pratinjau)
                                 </div>
                               )}
                             </div>
                           ) : penunjang.ringkasan_hasil ? (
-                            <div className="mt-1 rounded border border-teal-200 bg-white p-1.5 text-[11px] text-slate-700 line-clamp-3">
+                            <div className="mt-1 line-clamp-3 rounded border border-slate-200 bg-white p-1.5 text-[11px] text-slate-700">
                               {penunjang.ringkasan_hasil}
                             </div>
                           ) : null}
@@ -444,7 +498,7 @@ export default function RekamMedisPage() {
                           Hasil Lab/Radiologi/USG wajib dilampirkan (tercatat di Rincian Biaya/Order)
                         </div>
                       ) : (
-                        <div className="mt-1 text-slate-500">
+                        <div className="mt-1 text-slate-600">
                           Tidak ada order / tagihan penunjang
                         </div>
                       )}
@@ -452,25 +506,25 @@ export default function RekamMedisPage() {
                   </div>
 
                   {/* 5. Rincian Biaya Pelayanan Pasien & Anti-Pending */}
-                  <div className="rounded-lg border border-slate-200 bg-slate-50/50 p-3 space-y-1.5">
-                    <div className="font-bold uppercase text-amber-700">
+                  <div className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/50 p-3">
+                    <div className="font-bold uppercase text-bpjs-700">
                       5. Rincian Biaya Pelayanan Pasien
                     </div>
                     <div>
-                      <span className="text-slate-400">No. Tagihan: </span>
+                      <span className="text-slate-600">No. Tagihan: </span>
                       <span className="font-mono text-slate-800">
                         {meta.no_tagihan_pdf || "-"}
                       </span>
                     </div>
                     <div>
-                      <span className="text-slate-400">Diagnosa Rincian: </span>
+                      <span className="text-slate-600">Diagnosa Rincian: </span>
                       <span className="font-mono font-semibold text-slate-900">
                         {meta.diagnosa_rincian_pdf || "-"}
                       </span>
                     </div>
                     <div>
-                      <span className="text-slate-400">Total RS: </span>
-                      <span className="font-bold text-slate-900">
+                      <span className="text-slate-600">Total RS: </span>
+                      <span className="font-bold tabular-nums text-slate-900">
                         {Number(meta.total_biaya_pdf || 0) > 0
                           ? formatRupiah(Number(meta.total_biaya_pdf))
                           : "-"}
@@ -542,29 +596,20 @@ export default function RekamMedisPage() {
         </div>
       )}
 
-      {selected && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/40">
-          <div className="flex h-full w-full max-w-2xl flex-col bg-white p-6 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-4">
-              <div>
-                <h2 className="text-lg font-bold text-slate-900">
-                  Pratinjau Rekam Medis — {selected.no_sep}
-                </h2>
-                <p className="text-xs text-slate-500">
-                  {selected.nama_pasien} • Status: {selected.status}{" "}
-                  {selected.ocr_used ? "(OCR)" : ""}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelected(null)}
-                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <div className="mt-4 flex-1 space-y-4 overflow-y-auto">
+      <AccessibleOverlay
+        open={Boolean(selected)}
+        onClose={() => setSelected(null)}
+        variant="drawer"
+        maxWidthClass="max-w-2xl"
+        title={selected ? `Pratinjau Rekam Medis: ${selected.no_sep}` : ""}
+        subtitle={
+          selected
+            ? `${selected.nama_pasien} • Status: ${selected.status}${selected.ocr_used ? " (OCR)" : ""}`
+            : undefined
+        }
+      >
+        {selected && (
+          <div className="space-y-4">
               {/* Catatan Anti-Pending Klaim */}
               {(selected.komponen_kurang.length > 0 ||
                 (selected.extracted_metadata?.anti_pending_notes || []).length > 0) && (
@@ -573,14 +618,14 @@ export default function RekamMedisPage() {
                     Peringatan Anti-Pending Klaim BPJS
                   </div>
                   {selected.komponen_kurang.length > 0 && (
-                    <ul className="mt-1.5 list-disc pl-4 text-rose-700 space-y-0.5">
+                    <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-rose-800">
                       {selected.komponen_kurang.map((k, idx) => (
                         <li key={idx}>{k}</li>
                       ))}
                     </ul>
                   )}
                   {(selected.extracted_metadata?.anti_pending_notes || []).length > 0 && (
-                    <ul className="mt-1.5 list-disc pl-4 text-amber-800 space-y-0.5">
+                    <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-amber-900">
                       {selected.extracted_metadata?.anti_pending_notes?.map((n, idx) => (
                         <li key={idx}>{n}</li>
                       ))}
@@ -612,18 +657,18 @@ export default function RekamMedisPage() {
                           sf.present
                             ? "border-emerald-200 bg-emerald-50/70 text-emerald-900"
                             : optionalAbsent
-                            ? "border-slate-200 bg-slate-50 text-slate-600"
+                            ? "border-slate-200 bg-slate-50 text-slate-700"
                             : "border-rose-200 bg-rose-50/70 text-rose-900"
                         }`}
                       >
                         <span className="mt-0.5 font-bold">
-                          {sf.present ? "✓" : optionalAbsent ? "—" : "✗"}
+                          {sf.present ? "✓" : optionalAbsent ? "-" : "✗"}
                         </span>
                         <div>
                           <div className="font-semibold">
                             {sf.label}{" "}
                             {optionalAbsent && (
-                              <span className="font-normal text-[10px]">
+                              <span className="text-[10px] font-normal">
                                 (Tidak Diperlukan)
                               </span>
                             )}
@@ -651,25 +696,25 @@ export default function RekamMedisPage() {
                   </div>
                   <dl className="mt-2 grid grid-cols-2 gap-2">
                     <div>
-                      <dt className="text-slate-400">No. SEP</dt>
+                      <dt className="text-slate-600">No. SEP</dt>
                       <dd className="font-mono font-semibold text-slate-900">
                         {selected.no_sep}
                       </dd>
                     </div>
                     <div>
-                      <dt className="text-slate-400">Nama Pasien / RM</dt>
+                      <dt className="text-slate-600">Nama Pasien / RM</dt>
                       <dd className="font-semibold text-slate-900">
                         {selected.nama_pasien || "-"} (RM: {selected.no_rm || "-"})
                       </dd>
                     </div>
                     <div>
-                      <dt className="text-slate-400">DPJP</dt>
+                      <dt className="text-slate-600">DPJP</dt>
                       <dd className="text-slate-800">
                         {selected.extracted_metadata?.dokter_pdf || "-"}
                       </dd>
                     </div>
                     <div>
-                      <dt className="text-slate-400">Diagnosa Awal SEP</dt>
+                      <dt className="text-slate-600">Diagnosa Awal SEP</dt>
                       <dd className="font-mono font-semibold text-slate-900">
                         {selected.extracted_metadata?.diagnosa_sep_pdf || "-"}
                       </dd>
@@ -678,7 +723,7 @@ export default function RekamMedisPage() {
                 </div>
 
                 <div className="rounded-lg border border-slate-200 p-4">
-                  <div className="font-bold uppercase text-indigo-700">
+                  <div className="font-bold uppercase text-bpjs-700">
                     2. Pengkajian Harian Pasien Rawat Jalan (Pengkajian Medis)
                   </div>
                   <div className="mt-2 space-y-3">
@@ -689,16 +734,16 @@ export default function RekamMedisPage() {
                     ).map((sheet, sIdx, arr) => (
                       <div
                         key={sIdx}
-                        className={arr.length > 1 ? "rounded-lg border border-indigo-100 bg-indigo-50/30 p-3" : ""}
+                        className={arr.length > 1 ? "rounded-lg border border-slate-200 bg-slate-50/40 p-3" : ""}
                       >
                         {(arr.length > 1 || sheet.poli) && (
-                          <div className="mb-1.5 flex items-center justify-between text-xs font-bold text-indigo-800">
+                          <div className="mb-1.5 flex items-center justify-between text-xs font-bold text-slate-800">
                             <span>
                               {arr.length > 1 ? `Lembar ${sIdx + 1} • ` : ""}
                               Poli: {sheet.poli || selected.extracted_metadata?.poli_pdf || "-"}
                             </span>
                             {sheet.halaman ? (
-                              <span className="font-normal text-slate-500">
+                              <span className="font-normal text-slate-600">
                                 Hal. {sheet.halaman}
                               </span>
                             ) : null}
@@ -725,7 +770,7 @@ export default function RekamMedisPage() {
                             <dt className="font-semibold text-slate-600">Rencana Terapi (P)</dt>
                             <dd className="text-slate-800">
                               {sheet.rencana_terapi_p || (
-                                <span className="text-amber-700">Kosong</span>
+                                <span className="text-amber-800">Kosong</span>
                               )}
                             </dd>
                           </div>
@@ -750,22 +795,22 @@ export default function RekamMedisPage() {
                 {/* Full Hasil Penunjang table in Pratinjau (Item #6) */}
                 {(selected.extracted_metadata?.penunjang_info?.hasil_list?.length ||
                   selected.extracted_metadata?.penunjang_info?.ringkasan_hasil) && (
-                  <div className="rounded-lg border border-teal-200 bg-teal-50/40 p-4">
-                    <div className="font-bold uppercase text-teal-800 mb-2">
+                  <div className="rounded-lg border border-bpjs-200 bg-bpjs-50/40 p-4">
+                    <div className="mb-2 font-bold uppercase text-bpjs-800">
                       Hasil Pemeriksaan Penunjang
                     </div>
                     {selected.extracted_metadata?.penunjang_info?.hasil_list &&
                     selected.extracted_metadata.penunjang_info.hasil_list.length > 0 ? (
                       <table className="w-full text-left text-xs">
                         <thead>
-                          <tr className="border-b border-teal-200 text-teal-900">
+                          <tr className="border-b border-bpjs-200 text-bpjs-900">
                             <th className="py-1 pr-2">Pemeriksaan</th>
                             <th className="py-1 pr-2">Hasil</th>
                             <th className="py-1 pr-2">Satuan</th>
                             <th className="py-1">Nilai Normal</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-teal-100">
+                        <tbody className="divide-y divide-bpjs-100">
                           {selected.extracted_metadata.penunjang_info.hasil_list.map(
                             (h, idx) => (
                               <tr key={idx}>
@@ -775,8 +820,8 @@ export default function RekamMedisPage() {
                                 <td className="py-1 pr-2 font-mono font-bold text-slate-900">
                                   {h.hasil}
                                 </td>
-                                <td className="py-1 pr-2 text-slate-600">{h.satuan}</td>
-                                <td className="py-1 text-slate-500">{h.nilai_normal}</td>
+                                <td className="py-1 pr-2 text-slate-700">{h.satuan}</td>
+                                <td className="py-1 text-slate-600">{h.nilai_normal}</td>
                               </tr>
                             )
                           )}
@@ -861,7 +906,7 @@ export default function RekamMedisPage() {
                       </div>
                       <div>
                         Total RS:{" "}
-                        <strong className="text-slate-900">
+                        <strong className="tabular-nums text-slate-900">
                           {Number(selected.extracted_metadata?.total_biaya_pdf || 0) > 0
                             ? formatRupiah(Number(selected.extracted_metadata?.total_biaya_pdf))
                             : "-"}
@@ -869,7 +914,7 @@ export default function RekamMedisPage() {
                       </div>
                       {selected.extracted_metadata?.rincian_items &&
                       selected.extracted_metadata.rincian_items.length > 0 ? (
-                        <div className="pt-1 border-t border-slate-100 space-y-1">
+                        <div className="space-y-1 border-t border-slate-100 pt-1">
                           <span className="font-semibold text-amber-800">
                             Rincian Item:
                           </span>
@@ -879,16 +924,16 @@ export default function RekamMedisPage() {
                               className="rounded border border-slate-100 bg-slate-50/60 px-2 py-1"
                             >
                               {it.unit && (
-                                <div className="text-[10px] font-semibold uppercase text-amber-700">
+                                <div className="text-[10px] font-semibold uppercase text-amber-800">
                                   {it.unit}
                                 </div>
                               )}
                               <div className="flex flex-wrap items-start justify-between gap-2">
-                                <span className="text-slate-800 leading-snug">
+                                <span className="leading-snug text-slate-800">
                                   {it.nama_item}
                                 </span>
                                 {it.total && (
-                                  <span className="shrink-0 font-mono font-semibold text-slate-700">
+                                  <span className="shrink-0 font-mono font-semibold tabular-nums text-slate-700">
                                     Rp {it.total}
                                   </span>
                                 )}
@@ -897,7 +942,7 @@ export default function RekamMedisPage() {
                           ))}
                         </div>
                       ) : selected.extracted_metadata?.rincian_items_summary ? (
-                        <div className="pt-1 text-[11px] text-slate-700 border-t border-slate-100">
+                        <div className="border-t border-slate-100 pt-1 text-[11px] text-slate-700">
                           <span className="font-semibold text-amber-800">Rincian: </span>
                           {selected.extracted_metadata.rincian_items_summary}
                         </div>
@@ -907,21 +952,23 @@ export default function RekamMedisPage() {
                 </div>
               </div>
 
-              {selected.upload_batch_id && token && (
+              {pdfPreviewUrl && (
                 <div className="h-96 overflow-hidden rounded-lg border border-slate-200">
                   <iframe
                     title="Pratinjau PDF Rekam Medis"
-                    src={`${API_BASE_URL}/uploads/${selected.upload_batch_id}/file?token=${encodeURIComponent(
-                      token
-                    )}`}
+                    src={pdfPreviewUrl}
                     className="h-full w-full"
                   />
                 </div>
               )}
-            </div>
+              {selected.extracted_metadata?.source_type === "excel_gabungan" && (
+                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+                  Sumber data: <strong className="text-slate-900">{selected.extracted_metadata?.source_filename || "GABUNGAN.xlsx"}</strong> (diimpor dari rekap Excel lokal tanpa menyimpan salinan PDF).
+                </div>
+              )}
           </div>
-        </div>
-      )}
+        )}
+      </AccessibleOverlay>
     </div>
   );
 }

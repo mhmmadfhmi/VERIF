@@ -1,3 +1,4 @@
+import re
 import uuid
 from pathlib import Path
 from typing import List, Optional
@@ -8,10 +9,11 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import SessionLocal, get_db
-from app.models import DocumentMatch, EklaimClaim, MedicalRecordCheck, UploadBatch, User, VclaimVisit
-from app.security import decrypt_file, encrypt_and_save_file, get_current_user, require_roles
+from app.models import DocumentMatch, EklaimClaim, MedicalRecordCheck, UploadBatch, User, VclaimDeathRecord, VclaimVisit
+from app.security import decrypt_file, encrypt_and_save_file, get_current_user, require_roles, sanitize_filename
 from app.services.audit_service import log_audit
 from app.services.batch_processor import process_upload_batch
+from app.services.parsers import is_gabungan_excel, is_vclaim_meninggal_excel
 from app.services.seed_service import build_sample_eklaim_txt, build_sample_vclaim_xlsx
 
 router = APIRouter(prefix="/uploads", tags=["Upload File"])
@@ -96,19 +98,31 @@ async def upload_files(
         if eff_source == "auto":
             if file_type == "txt":
                 eff_source = "eklaim"
-            elif file_type in {"excel", "csv"}:
-                eff_source = "vclaim"
+            elif file_type == "excel":
+                if is_gabungan_excel(raw_bytes, filename):
+                    eff_source = "rekam_medis"
+                elif is_vclaim_meninggal_excel(raw_bytes, filename):
+                    eff_source = "vclaim_meninggal"
+                else:
+                    eff_source = "vclaim"
+            elif file_type == "csv":
+                eff_source = "vclaim_meninggal" if is_vclaim_meninggal_excel(raw_bytes, filename) else "vclaim"
             else:
                 eff_source = "dokumen"
 
-        enc_name = f"{periode}_{uuid.uuid4().hex}{ext}.enc"
-        dest_path = Path(settings.UPLOAD_DIR) / str(current_user.facility_id) / enc_name
+        safe_name = sanitize_filename(filename, fallback=f"upload{ext}")
+        safe_periode = re.sub(r"[^0-9A-Za-z_-]", "_", periode or "")[:20] or "periode"
+        enc_name = f"{safe_periode}_{uuid.uuid4().hex}{ext}.enc"
+        facility_dir = (Path(settings.UPLOAD_DIR) / str(current_user.facility_id)).resolve()
+        dest_path = (facility_dir / enc_name).resolve()
+        if not dest_path.is_relative_to(facility_dir):
+            raise HTTPException(status_code=400, detail="Path tujuan upload tidak valid.")
         encrypt_and_save_file(raw_bytes, dest_path)
 
         batch = UploadBatch(
             facility_id=current_user.facility_id,
             user_id=current_user.id,
-            filename=filename,
+            filename=safe_name,
             file_type=file_type,
             source_system=eff_source,
             periode=periode,
@@ -181,6 +195,9 @@ def clear_upload_history(
     db.query(VclaimVisit).filter(VclaimVisit.upload_batch_id.in_(batch_ids)).update(
         {VclaimVisit.upload_batch_id: None}, synchronize_session=False
     )
+    db.query(VclaimDeathRecord).filter(VclaimDeathRecord.upload_batch_id.in_(batch_ids)).update(
+        {VclaimDeathRecord.upload_batch_id: None}, synchronize_session=False
+    )
     db.query(MedicalRecordCheck).filter(MedicalRecordCheck.upload_batch_id.in_(batch_ids)).update(
         {MedicalRecordCheck.upload_batch_id: None}, synchronize_session=False
     )
@@ -227,10 +244,11 @@ def download_sample_file(
         )
     elif kind == "vclaim":
         data = build_sample_vclaim_xlsx(periode)
+        safe_p = sanitize_filename(periode, "2026-12")
         return Response(
             content=data,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            headers={"Content-Disposition": f'attachment; filename="contoh_vclaim_{periode}.xlsx"'},
+            headers={"Content-Disposition": f'attachment; filename="contoh_vclaim_{safe_p}.xlsx"'},
         )
     raise HTTPException(status_code=400, detail="Jenis file contoh tidak dikenal. Pilih 'eklaim' atau 'vclaim'.")
 
@@ -262,15 +280,25 @@ def download_decrypted_file(
         raise HTTPException(status_code=404, detail="File tidak ditemukan.")
     if current_user.role != "admin" and batch.file_type != "pdf":
         raise HTTPException(status_code=403, detail="Akses file non-PDF hanya tersedia untuk Admin.")
-    raw = decrypt_file(Path(batch.encrypted_path))
+    upload_root = Path(settings.UPLOAD_DIR).resolve()
+    src_path = Path(batch.encrypted_path).resolve()
+    if not src_path.is_relative_to(upload_root) or not src_path.exists():
+        raise HTTPException(status_code=404, detail="Berkas terenkripsi tidak ditemukan di server.")
+    raw = decrypt_file(src_path)
     media_map = {
         "pdf": "application/pdf",
         "txt": "text/plain; charset=utf-8",
         "csv": "text/csv; charset=utf-8",
         "excel": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     }
+    safe_fname = sanitize_filename(batch.filename, f"file.{batch.file_type}")
+    disposition = "inline" if batch.file_type == "pdf" else "attachment"
     return Response(
         content=raw,
         media_type=media_map.get(batch.file_type, "application/octet-stream"),
-        headers={"Content-Disposition": f'inline; filename="{batch.filename}"'},
+        headers={
+            "Content-Disposition": f'{disposition}; filename="{safe_fname}"',
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox",
+        },
     )

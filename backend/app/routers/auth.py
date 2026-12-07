@@ -1,3 +1,5 @@
+import time
+from collections import defaultdict, deque
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
@@ -9,16 +11,38 @@ from app.services.audit_service import log_audit
 
 router = APIRouter(prefix="/auth", tags=["Autentikasi"])
 ALLOWED_ROLES = {"admin", "viewer"}
+_FAILED_LOGINS: dict[str, deque] = defaultdict(deque)
+_MAX_LOGIN_ATTEMPTS = 10
+_LOGIN_WINDOW_SECONDS = 300
+
+
+def _check_login_rate_limit(key: str) -> None:
+    now = time.monotonic()
+    q = _FAILED_LOGINS[key]
+    while q and now - q[0] > _LOGIN_WINDOW_SECONDS:
+        q.popleft()
+    if len(q) >= _MAX_LOGIN_ATTEMPTS:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Terlalu banyak percobaan login gagal. Coba lagi dalam beberapa menit.",
+        )
 
 
 @router.post("/login", response_model=TokenResponse)
 def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)):
+    client_ip = request.client.host if request.client else "unknown"
+    rate_key = f"{client_ip}:{payload.username.strip().lower()}"
+    _check_login_rate_limit(rate_key)
+
     user = db.query(User).filter(User.username == payload.username, User.is_active == True).first()
     if not user or not verify_password(payload.password, user.hashed_password):
+        _FAILED_LOGINS[rate_key].append(time.monotonic())
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Username atau kata sandi salah.",
         )
+
+    _FAILED_LOGINS.pop(rate_key, None)
 
     facility = db.query(Facility).filter(Facility.id == user.facility_id).first()
     token = create_access_token({"sub": str(user.id), "role": user.role, "facility_id": user.facility_id})
@@ -102,8 +126,8 @@ def create_user(
 
     username = payload.username.strip()
     email = payload.email.strip()
-    if not username or not email or len(payload.password) < 4:
-        raise HTTPException(status_code=400, detail="Username, email, dan kata sandi (minimal 4 karakter) wajib diisi.")
+    if not username or not email or len(payload.password) < 8:
+        raise HTTPException(status_code=400, detail="Username, email, dan kata sandi (minimal 8 karakter) wajib diisi.")
 
     if db.query(User).filter(User.username == username).first():
         raise HTTPException(status_code=400, detail=f"Username '{username}' sudah terdaftar.")
@@ -179,8 +203,8 @@ def update_user(
     if payload.jabatan is not None:
         target.jabatan = payload.jabatan.strip()
     if payload.password:
-        if len(payload.password) < 4:
-            raise HTTPException(status_code=400, detail="Kata sandi minimal 4 karakter.")
+        if len(payload.password) < 8:
+            raise HTTPException(status_code=400, detail="Kata sandi minimal 8 karakter.")
         target.hashed_password = hash_password(payload.password)
 
     db.commit()

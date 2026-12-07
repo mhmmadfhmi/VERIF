@@ -1,12 +1,12 @@
 "use client";
 
 import React, { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BookOpen, Check, Download, Pencil, Search, Sparkles, Tag, Trash2, UploadCloud, X } from "lucide-react";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertCircle, BookOpen, Check, Cpu, Download, KeyRound, Pencil, Search, Tag, Trash2, UploadCloud, X } from "lucide-react";
 import { API_BASE_URL, apiFetch, getStoredToken } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { DateRangePicker } from "@/components/ui/DateRangePicker";
-import { Card } from "@/components/ui/Primitives";
+import { Card, QueryErrorState } from "@/components/ui/Primitives";
 
 interface DiagnosaRow {
   poli: string;
@@ -79,6 +79,13 @@ export default function KodingPage() {
   const [dictQuery, setDictQuery] = useState("");
   const [dictFilterSys, setDictFilterSys] = useState("ALL");
 
+  // AI config & active run state
+  const [showAiConfig, setShowAiConfig] = useState(false);
+  const [aiApiKey, setAiApiKey] = useState("");
+  const [aiBaseUrl, setAiBaseUrl] = useState("https://router.ariaseta.com/v1");
+  const [aiModel, setAiModel] = useState("deepseek-v4.1-flash-1017");
+  const [runningTarget, setRunningTarget] = useState<number | "collective" | null>(null);
+
   const { data: dictStats } = useQuery<DictStats>({
     queryKey: ["icd-dict-stats"],
     queryFn: () => apiFetch<DictStats>("/koding/icd-dictionary/stats"),
@@ -87,10 +94,49 @@ export default function KodingPage() {
   const { data: aiStatus } = useQuery<{
     configured: boolean;
     model: string;
+    base_url?: string;
+    key_hint?: string;
     cache_count: number;
   }>({
     queryKey: ["koding-ai-status"],
-    queryFn: () => apiFetch("/koding/ai-status"),
+    queryFn: async () => {
+      const res = await apiFetch<{
+        configured: boolean;
+        model: string;
+        base_url?: string;
+        key_hint?: string;
+        cache_count: number;
+      }>("/koding/ai-status");
+      if (res.base_url) setAiBaseUrl(res.base_url);
+      if (res.model) setAiModel(res.model);
+      return res;
+    },
+  });
+
+  const saveAiConfigMutation = useMutation({
+    mutationFn: () =>
+      apiFetch<{ configured: boolean; model: string; base_url: string; key_hint: string }>(
+        "/koding/ai-config",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            api_key: aiApiKey.trim() || undefined,
+            base_url: aiBaseUrl.trim() || undefined,
+            model: aiModel.trim() || undefined,
+          }),
+        }
+      ),
+    onSuccess: (res) => {
+      setSaveErr("");
+      setAiApiKey("");
+      setShowAiConfig(false);
+      setSaveSuccess(`Konfigurasi AI aktif (${res.model}). Tombol Auto-Koding AI sekarang siap dipakai.`);
+      queryClient.invalidateQueries({ queryKey: ["koding-ai-status"] });
+    },
+    onError: (err: unknown) => {
+      setSaveSuccess("");
+      setSaveErr(err instanceof Error ? err.message : "Gagal menyimpan konfigurasi AI.");
+    },
   });
 
   const aiBatchMutation = useMutation({
@@ -104,6 +150,8 @@ export default function KodingPage() {
         patients_updated: number;
         icd10_filled: number;
         icd9_filled: number;
+        diagnosa_split?: number;
+        tindakan_split?: number;
         unique_terms_sent: number;
         cache_hits: number;
         tokens_used: number;
@@ -118,15 +166,23 @@ export default function KodingPage() {
           overwrite_existing: Boolean(opts?.overwrite_existing),
         }),
       }),
-    onSuccess: (res) => {
+    onMutate: (opts) => {
+      setRunningTarget(opts?.check_id ?? "collective");
+    },
+    onSuccess: (res, opts) => {
       setSaveErr("");
+      const scopeLabel = opts?.check_id ? "SEP" : "Kolektif";
+      const splitInfo =
+        (res.diagnosa_split || 0) > 0 || (res.tindakan_split || 0) > 0
+          ? `, pemisahan diagnosa +${res.diagnosa_split || 0}, tindakan +${res.tindakan_split || 0}`
+          : "";
       setSaveSuccess(
         res.patients_updated === 0 &&
           res.unique_terms_sent === 0 &&
           res.cache_hits === 0
-          ? `Semua kode ICD-10 & ICD-9 pada ${res.patients_scanned} pasien sudah terisi — AI dilewati (0 token).`
-          : `Auto-Koding AI selesai: ${res.patients_updated}/${res.patients_scanned} pasien diperbarui ` +
-              `(ICD-10 +${res.icd10_filled}, ICD-9 +${res.icd9_filled}, ` +
+          ? `Semua diagnosa & kode ICD-10/ICD-9 pada ${res.patients_scanned} pasien sudah terstandar dan terisi (0 token).`
+          : `Auto-Koding AI (${scopeLabel}) selesai: ${res.patients_updated}/${res.patients_scanned} pasien diperbarui ` +
+              `(ICD-10 +${res.icd10_filled}, ICD-9 +${res.icd9_filled}${splitInfo}, ` +
               `cache ${res.cache_hits}, token ${res.tokens_used}).`
       );
       queryClient.invalidateQueries({ queryKey: ["koding-list"] });
@@ -138,6 +194,9 @@ export default function KodingPage() {
       setSaveErr(
         err instanceof Error ? err.message : "Gagal menjalankan Auto-Koding AI."
       );
+    },
+    onSettled: () => {
+      setRunningTarget(null);
     },
   });
 
@@ -199,11 +258,18 @@ export default function KodingPage() {
       queryClient.invalidateQueries({ queryKey: ["icd-dict-stats"] });
       queryClient.invalidateQueries({ queryKey: ["koding-list"] });
     },
+    onError: (err: unknown) => {
+      setDictMsg("");
+      setDictErr(
+        err instanceof Error ? err.message : "Gagal menghapus kamus ICD."
+      );
+    },
   });
 
-  const { data, isLoading } = useQuery<{ total: number; items: KodingItem[] }>({
+  const { data, isLoading, isError, error, refetch } = useQuery<{ total: number; items: KodingItem[] }>({
     queryKey: ["koding-list", tanggalAwal, tanggalAkhir, appliedSearch],
     enabled: hasActiveFilter,
+    placeholderData: keepPreviousData,
     queryFn: () => {
       const qs = new URLSearchParams();
       if (tanggalAwal) qs.set("tanggal_awal", tanggalAwal);
@@ -364,10 +430,10 @@ export default function KodingPage() {
     <div className="space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-2.5">
-          <Tag className="h-6 w-6 text-bpjs-600" />
+          <Tag className="h-6 w-6 text-bpjs-700" aria-hidden="true" />
           <div>
-            <h1 className="text-2xl font-bold text-slate-900">Koding</h1>
-            <p className="text-sm text-slate-500">
+            <h1 className="text-xl font-bold text-slate-900 sm:text-2xl">Koding</h1>
+            <p className="text-sm text-slate-600">
               Pengambilan data langsung dari Kelengkapan Rekam Medis: No. SEP,
               Poliklinik, Diagnosa (+ Kode ICD-10), dan Tindakan (+ Kode ICD-9).
             </p>
@@ -393,14 +459,25 @@ export default function KodingPage() {
                   ? "AI_API_KEY belum dikonfigurasi di backend"
                   : !hasActiveFilter
                   ? "Filter atau cari data koding terlebih dahulu"
-                  : `Jalankan Auto-Koding pada ${filteredItems.length} data yang tampil memakai ${aiStatus.model}`
+                  : `Jalankan Auto-Koding kolektif pada seluruh ${filteredItems.length} SEP yang tampil memakai ${aiStatus.model}`
               }
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-50"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-bpjs-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-bpjs-700 disabled:opacity-50 sm:min-h-0"
             >
-              <Sparkles className="h-3.5 w-3.5" />
-              {aiBatchMutation.isPending
-                ? "Memproses Koding AI..."
-                : `Auto-Koding AI (${aiStatus?.model || "DeepSeek"})`}
+              <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
+              {runningTarget === "collective"
+                ? `Memproses Kolektif (${filteredItems.length} SEP)...`
+                : `Auto-Koding AI Kolektif (${aiStatus?.model || "DeepSeek"})`}
+            </button>
+          )}
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => setShowAiConfig((v) => !v)}
+              aria-expanded={showAiConfig}
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 sm:min-h-0"
+            >
+              <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+              {aiStatus?.configured ? "Pengaturan AI" : "Aktifkan AI"}
             </button>
           )}
           <button
@@ -408,9 +485,9 @@ export default function KodingPage() {
             disabled={isLoading || exporting || filteredItems.length === 0}
             onClick={handleExportExcel}
             title="Unduh Excel sesuai data koding yang tampil saat ini"
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-sm hover:bg-slate-50 disabled:opacity-50 sm:min-h-0"
           >
-            <Download className="h-3.5 w-3.5" />
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
             {exporting
               ? "Mengekspor..."
               : `Export Excel (${filteredItems.length})`}
@@ -418,13 +495,107 @@ export default function KodingPage() {
           <button
             type="button"
             onClick={() => setShowDictPanel((v) => !v)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-bpjs-600 bg-white px-3 py-1.5 text-xs font-semibold text-bpjs-700 hover:bg-bpjs-50"
+            aria-expanded={showDictPanel}
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-bpjs-600 bg-white px-3 py-1.5 text-xs font-semibold text-bpjs-700 hover:bg-bpjs-50 sm:min-h-0"
           >
-            <BookOpen className="h-3.5 w-3.5" />
+            <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
             {showDictPanel ? "Tutup Kamus ICD" : "Impor / Cari Kamus ICD"}
           </button>
         </div>
       </div>
+
+      {canEdit && aiStatus && !aiStatus.configured && !showAiConfig && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0 text-amber-800" aria-hidden="true" />
+            <span>
+              <strong>AI belum berjalan:</strong>{" "}
+              <code>AI_API_KEY</code> belum dikonfigurasi pada server, sehingga pengkodean saat ini memakai kamus lokal.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowAiConfig(true)}
+            className="rounded-md border border-amber-400 bg-white px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+          >
+            Masukkan API Key AI
+          </button>
+        </div>
+      )}
+
+      {showAiConfig && canEdit && (
+        <Card className="space-y-3 border-bpjs-200 bg-bpjs-50/30 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">
+                Konfigurasi Layanan AI Koding
+              </h2>
+              <p className="text-xs text-slate-600">
+                Digunakan untuk memisahkan diagnosa/tindakan tergabung, menstandardisasi istilah medis, dan mengisi kode ICD-10 / ICD-9-CM otomatis.
+                {aiStatus?.configured && aiStatus.key_hint ? ` (API Key aktif: ${aiStatus.key_hint})` : ""}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowAiConfig(false)}
+              aria-label="Tutup konfigurasi AI"
+              className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div>
+              <label htmlFor="ai-api-key-input" className="block text-xs font-semibold text-slate-700">
+                API Key AI {aiStatus?.configured ? "(kosongkan jika tetap)" : "(Wajib)"}
+              </label>
+              <input
+                id="ai-api-key-input"
+                type="password"
+                value={aiApiKey}
+                onChange={(e) => setAiApiKey(e.target.value)}
+                placeholder="sk-..."
+                className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 sm:min-h-0"
+              />
+            </div>
+            <div>
+              <label htmlFor="ai-base-url-input" className="block text-xs font-semibold text-slate-700">
+                Base URL Endpoint
+              </label>
+              <input
+                id="ai-base-url-input"
+                type="url"
+                value={aiBaseUrl}
+                onChange={(e) => setAiBaseUrl(e.target.value)}
+                className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 sm:min-h-0"
+              />
+            </div>
+            <div>
+              <label htmlFor="ai-model-input" className="block text-xs font-semibold text-slate-700">
+                Nama Model
+              </label>
+              <input
+                id="ai-model-input"
+                type="text"
+                value={aiModel}
+                onChange={(e) => setAiModel(e.target.value)}
+                className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 sm:min-h-0"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              disabled={saveAiConfigMutation.isPending}
+              onClick={() => saveAiConfigMutation.mutate()}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-bpjs-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-bpjs-700 disabled:opacity-50 sm:min-h-0"
+            >
+              <Check className="h-3.5 w-3.5" aria-hidden="true" />
+              {saveAiConfigMutation.isPending ? "Menyimpan..." : "Simpan & Aktifkan AI"}
+            </button>
+          </div>
+        </Card>
+      )}
 
       {showDictPanel && (
         <Card className="p-5 space-y-4 border-bpjs-200 bg-bpjs-50/30">
@@ -467,24 +638,32 @@ export default function KodingPage() {
           {canEdit && (
             <div className="grid gap-3 rounded-lg border border-slate-200 bg-white p-3.5 sm:grid-cols-4 sm:items-end">
               <div className="sm:col-span-2">
-                <label className="block text-[11px] font-semibold uppercase text-slate-600">
+                <label
+                  htmlFor="koding-dict-file"
+                  className="block text-[11px] font-semibold uppercase text-slate-700"
+                >
                   File Kamus (.pdf, .xlsx, .csv, .json, .txt)
                 </label>
                 <input
+                  id="koding-dict-file"
                   type="file"
                   accept=".pdf,.xlsx,.xls,.csv,.json,.txt"
                   onChange={(e) => setDictFile(e.target.files?.[0] || null)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-900"
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-semibold uppercase text-slate-600">
+                <label
+                  htmlFor="koding-dict-system"
+                  className="block text-[11px] font-semibold uppercase text-slate-700"
+                >
                   Jenis Kamus
                 </label>
                 <select
+                  id="koding-dict-system"
                   value={dictSistem}
                   onChange={(e) => setDictSistem(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
                 >
                   <option value="AUTO">Deteksi Otomatis</option>
                   <option value="ICD10">ICD-10 (+ ICD-10 IM)</option>
@@ -492,7 +671,7 @@ export default function KodingPage() {
                 </select>
               </div>
               <div className="flex flex-col gap-2">
-                <label className="inline-flex items-center gap-1.5 text-xs text-slate-600">
+                <label className="inline-flex items-center gap-1.5 text-xs text-slate-700">
                   <input
                     type="checkbox"
                     checked={replaceExisting}
@@ -504,9 +683,9 @@ export default function KodingPage() {
                   type="button"
                   disabled={!dictFile || importDictMutation.isPending}
                   onClick={() => importDictMutation.mutate()}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-bpjs-600 px-3 py-2 text-xs font-semibold text-white hover:bg-bpjs-700 disabled:opacity-50"
+                  className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-bpjs-600 px-3 py-2 text-xs font-semibold text-white hover:bg-bpjs-700 disabled:opacity-50 sm:min-h-0"
                 >
-                  <UploadCloud className="h-3.5 w-3.5" />
+                  <UploadCloud className="h-3.5 w-3.5" aria-hidden="true" />
                   {importDictMutation.isPending ? "Mengimpor..." : "Impor Kamus"}
                 </button>
               </div>
@@ -516,32 +695,42 @@ export default function KodingPage() {
           {/* Live dictionary lookup */}
           <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-3.5">
             <div className="flex flex-wrap items-center gap-2">
-              <div className="relative flex-1 min-w-[200px]">
-                <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+              <div className="relative min-w-[200px] flex-1">
+                <label htmlFor="koding-dict-query" className="sr-only">
+                  Cari kode atau istilah di kamus ICD
+                </label>
+                <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-600 sm:top-2" aria-hidden="true" />
                 <input
+                  id="koding-dict-query"
                   type="text"
                   value={dictQuery}
                   onChange={(e) => setDictQuery(e.target.value)}
                   placeholder="Cari kode atau istilah di kamus ICD (min. 2 karakter)..."
-                  className="w-full rounded-lg border border-slate-300 py-1.5 pl-8 pr-3 text-xs focus:border-bpjs-500 focus:outline-none"
+                  className="min-h-[40px] w-full rounded-lg border border-slate-300 py-1.5 pl-8 pr-3 text-xs text-slate-900 focus-visible:border-bpjs-600 focus-visible:ring-2 focus-visible:ring-bpjs-600 sm:min-h-0"
                 />
               </div>
-              <select
-                value={dictFilterSys}
-                onChange={(e) => setDictFilterSys(e.target.value)}
-                className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
-              >
-                <option value="ALL">Semua (ICD-10 &amp; ICD-9)</option>
-                <option value="ICD10">ICD-10</option>
-                <option value="ICD9">ICD-9</option>
-              </select>
+              <div>
+                <label htmlFor="koding-dict-filter" className="sr-only">
+                  Filter sistem kamus ICD
+                </label>
+                <select
+                  id="koding-dict-filter"
+                  value={dictFilterSys}
+                  onChange={(e) => setDictFilterSys(e.target.value)}
+                  className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 sm:min-h-0"
+                >
+                  <option value="ALL">Semua (ICD-10 &amp; ICD-9)</option>
+                  <option value="ICD10">ICD-10</option>
+                  <option value="ICD9">ICD-9</option>
+                </select>
+              </div>
             </div>
             {dictQuery.trim().length >= 2 && (
-              <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 rounded border border-slate-200 text-xs">
+              <div className="max-h-48 divide-y divide-slate-100 overflow-y-auto rounded border border-slate-200 text-xs">
                 {dictSearching ? (
-                  <div className="p-3 text-center text-slate-400">Mencari di kamus...</div>
+                  <div className="p-3 text-center text-slate-600">Mencari di kamus...</div>
                 ) : (dictSearchRes?.items || []).length === 0 ? (
-                  <div className="p-3 text-center text-slate-400">
+                  <div className="p-3 text-center text-slate-600">
                     Tidak ada hasil cocok di kamus terimpor.
                   </div>
                 ) : (
@@ -604,26 +793,33 @@ export default function KodingPage() {
           }}
           className="flex flex-wrap items-center gap-3"
         >
-          <div className="relative flex-1 min-w-[220px] max-w-md">
-            <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+          <div className="relative min-w-[220px] max-w-md flex-1">
+            <label htmlFor="koding-search-input" className="sr-only">
+              Cari data koding
+            </label>
+            <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-600 sm:top-2.5" aria-hidden="true" />
             <input
+              id="koding-search-input"
               type="text"
               placeholder="Cari No. SEP, Poli, Diagnosa, ICD-10/9..."
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm focus:border-bpjs-500 focus:outline-none"
+              className="min-h-[44px] w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm text-slate-900 focus-visible:border-bpjs-600 focus-visible:ring-2 focus-visible:ring-bpjs-600 sm:min-h-0"
             />
           </div>
           <button
             type="submit"
-            className="inline-flex items-center gap-1.5 rounded-lg bg-bpjs-600 px-4 py-2 text-sm font-semibold text-white hover:bg-bpjs-700"
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-bpjs-600 px-4 py-2 text-sm font-semibold text-white hover:bg-bpjs-700 sm:min-h-0"
           >
-            <Search className="h-4 w-4" />
+            <Search className="h-4 w-4" aria-hidden="true" />
             Cari
           </button>
           <div className="flex items-center gap-2">
-            <label className="text-xs font-medium text-slate-500">Periode:</label>
+            <label htmlFor="koding-date-range" className="text-xs font-medium text-slate-700">
+              Periode:
+            </label>
             <DateRangePicker
+              triggerId="koding-date-range"
               startDate={tanggalAwal}
               endDate={tanggalAkhir}
               onChange={(s, e) => {
@@ -641,7 +837,7 @@ export default function KodingPage() {
                 setTanggalAwal("");
                 setTanggalAkhir("");
               }}
-              className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+              className="min-h-[44px] rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 sm:min-h-0"
             >
               Reset Filter
             </button>
@@ -650,20 +846,26 @@ export default function KodingPage() {
       </Card>
 
       {!hasActiveFilter ? (
-        <Card className="p-10 text-center">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-bpjs-50 text-bpjs-600">
-            <Search className="h-6 w-6" />
+        <Card className="p-8 text-center sm:p-10">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-bpjs-50 text-bpjs-700">
+            <Search className="h-6 w-6" aria-hidden="true" />
           </div>
           <h2 className="mt-3 text-base font-bold text-slate-900">
             Cari atau Filter Data Koding
           </h2>
-          <p className="mx-auto mt-1 max-w-lg text-sm text-slate-500">
+          <p className="mx-auto mt-1 max-w-lg text-sm text-slate-600">
             Data koding tidak langsung dimuat di awal agar aplikasi tetap ringan dan
             hemat token AI. Masukkan No. SEP, Poli, Diagnosa, atau kode ICD lalu
             klik <strong>Cari</strong>, atau pilih rentang tanggal{" "}
             <strong>Periode</strong>.
           </p>
         </Card>
+      ) : isError ? (
+        <QueryErrorState
+          title="Gagal memuat data koding rekam medis"
+          error={error}
+          onRetry={() => refetch()}
+        />
       ) : (
         <Card className="overflow-hidden">
         <div className="overflow-x-auto">
@@ -743,17 +945,18 @@ export default function KodingPage() {
                             >
                               <div className="min-w-0 flex-1">
                                 {diagList.length > 1 && (
-                                  <div className="text-[10px] font-bold uppercase text-indigo-700">
+                                  <div className="text-[10px] font-bold uppercase text-bpjs-700">
                                     {d.poli}
                                   </div>
                                 )}
-                                <div className="text-slate-900 font-medium">
+                                <div className="font-medium text-slate-900">
                                   {d.diagnosa}
                                 </div>
                               </div>
                               {isEditing ? (
                                 <input
                                   type="text"
+                                  aria-label={`Kode ICD-10 untuk ${d.diagnosa}`}
                                   value={d.icd10}
                                   placeholder="ICD-10"
                                   onFocus={() =>
@@ -767,15 +970,15 @@ export default function KodingPage() {
                                     };
                                     setDraftDiagnosa(next);
                                   }}
-                                  className="w-24 rounded border border-bpjs-400 px-2 py-1 font-mono text-xs font-bold uppercase text-bpjs-800"
+                                  className="w-24 rounded border border-bpjs-500 px-2 py-1 font-mono text-xs font-bold uppercase text-bpjs-800"
                                 />
                               ) : (
                                 <span
                                   title={d.deskripsi_icd10 || ""}
                                   className={`shrink-0 rounded px-2 py-0.5 font-mono text-xs font-bold ${
                                     d.icd10
-                                      ? "bg-bpjs-100 text-bpjs-800 border border-bpjs-200"
-                                      : "bg-slate-100 text-slate-400"
+                                      ? "border border-bpjs-200 bg-bpjs-100 text-bpjs-800"
+                                      : "bg-slate-100 text-slate-600"
                                   }`}
                                 >
                                   ICD-10: {d.icd10 || "-"}
@@ -788,7 +991,7 @@ export default function KodingPage() {
 
                       <td className="px-4 py-3 text-xs">
                         {tindList.length === 0 ? (
-                          <span className="text-slate-400">-</span>
+                          <span className="text-slate-600">-</span>
                         ) : (
                           <div className="space-y-2">
                             {tindList.map((t, tIdx) => (
@@ -798,7 +1001,7 @@ export default function KodingPage() {
                               >
                                 <div className="min-w-0 flex-1">
                                   {item.poliklinik.length > 1 && t.poli && (
-                                    <div className="text-[10px] font-semibold text-slate-500">
+                                    <div className="text-[10px] font-semibold text-slate-600">
                                       {t.poli}
                                     </div>
                                   )}
@@ -809,6 +1012,7 @@ export default function KodingPage() {
                                 {isEditing ? (
                                   <input
                                     type="text"
+                                    aria-label={`Kode ICD-9 untuk ${t.tindakan}`}
                                     value={t.icd9}
                                     placeholder="ICD-9"
                                     onFocus={() =>
@@ -822,15 +1026,15 @@ export default function KodingPage() {
                                       };
                                       setDraftTindakan(next);
                                     }}
-                                    className="w-24 rounded border border-emerald-400 px-2 py-1 font-mono text-xs font-bold text-emerald-800"
+                                    className="w-24 rounded border border-emerald-500 px-2 py-1 font-mono text-xs font-bold text-emerald-800"
                                   />
                                 ) : (
                                   <span
                                     title={t.deskripsi_icd9 || ""}
                                     className={`shrink-0 rounded px-2 py-0.5 font-mono text-xs font-bold ${
                                       t.icd9
-                                        ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
-                                        : "bg-slate-100 text-slate-400"
+                                        ? "border border-emerald-200 bg-emerald-50 text-emerald-800"
+                                        : "bg-slate-100 text-slate-600"
                                     }`}
                                   >
                                     ICD-9: {t.icd9 || "-"}
@@ -843,7 +1047,7 @@ export default function KodingPage() {
                       </td>
 
                       {canEdit && (
-                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <td className="whitespace-nowrap px-4 py-3 text-right">
                           {isEditing ? (
                             <div className="inline-flex gap-1.5">
                               <button
@@ -856,64 +1060,70 @@ export default function KodingPage() {
                                     tindakan_rows: draftTindakan,
                                   })
                                 }
-                                className="inline-flex items-center gap-1 rounded-lg bg-bpjs-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-bpjs-700"
+                                className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-bpjs-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-bpjs-700"
                               >
-                                <Check className="h-3.5 w-3.5" />
+                                <Check className="h-3.5 w-3.5" aria-hidden="true" />
                                 Simpan
                               </button>
                               <button
                                 type="button"
+                                aria-label="Batalkan edit kode"
                                 onClick={() => setEditingId(null)}
-                                className="inline-flex items-center rounded-lg border border-slate-300 px-2 py-1 text-xs text-slate-600 hover:bg-slate-100"
+                                className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border border-slate-300 px-2 py-1 text-xs text-slate-700 hover:bg-slate-100"
                               >
-                                <X className="h-3.5 w-3.5" />
+                                <X className="h-3.5 w-3.5" aria-hidden="true" />
                               </button>
                             </div>
                           ) : (
                             (() => {
-                              const needsAi =
+                              const hasMergedOrEmpty =
                                 item.diagnosa_rows.some(
                                   (d) =>
                                     d.diagnosa &&
                                     d.diagnosa.trim() !== "-" &&
-                                    !d.icd10.trim()
+                                    (!d.icd10.trim() ||
+                                      d.diagnosa.includes(";") ||
+                                      d.diagnosa.includes(" + ") ||
+                                      (d.diagnosa.includes(",") &&
+                                        !/^[A-TV-Z][0-9]{2}/.test(d.diagnosa.trim().toUpperCase())))
                                 ) ||
                                 item.tindakan_rows.some(
                                   (t) =>
                                     t.tindakan &&
                                     t.tindakan.trim() !== "-" &&
-                                    !t.icd9.trim()
+                                    (!t.icd9.trim() || t.tindakan.includes(";"))
                                 );
+                              const isRowRunning = runningTarget === item.id;
                               return (
                                 <div className="inline-flex gap-1.5">
                                   <button
                                     type="button"
                                     disabled={
                                       !aiStatus?.configured ||
-                                      aiBatchMutation.isPending ||
-                                      !needsAi
+                                      aiBatchMutation.isPending
                                     }
                                     onClick={() =>
                                       aiBatchMutation.mutate({
                                         check_id: item.id,
+                                        overwrite_existing: !hasMergedOrEmpty,
                                       })
                                     }
                                     title={
-                                      needsAi
-                                        ? "Isi kode ICD-10 & ICD-9 yang masih kosong dengan AI"
-                                        : "Semua kode ICD-10 & ICD-9 sudah terisi (hemat token)"
+                                      hasMergedOrEmpty
+                                        ? `Perbaiki SEP ${item.no_sep} saja: pisahkan diagnosa tergabung, standardisasi istilah & isi kode ICD-10/9`
+                                        : `Perbaiki SEP ${item.no_sep} saja: rapikan diagnosa standar serta kode ICD-10/9 dengan AI`
                                     }
-                                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
+                                    className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-bpjs-300 bg-bpjs-50 px-2 py-1 text-xs font-semibold text-bpjs-800 hover:bg-bpjs-100 disabled:opacity-50"
                                   >
-                                    <Sparkles className="h-3.5 w-3.5" />
-                                    AI
+                                    <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
+                                    {isRowRunning ? "Memproses..." : "AI"}
                                   </button>
                                   <button
                                     type="button"
                                     onClick={() => startEdit(item)}
-                                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                                    className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
                                   >
-                                    <Pencil className="h-3.5 w-3.5" />
+                                    <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                                     Edit Kode
                                   </button>
                                 </div>

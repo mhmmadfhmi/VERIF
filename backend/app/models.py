@@ -188,10 +188,33 @@ class VclaimVisit(Base):
     faskes_perujuk = Column(String(150), default="")
     dpjp = Column(String(150), default="")
     status_klaim = Column(String(50), default="Siap Kirim")
+    status_pulang = Column(String(100), default="")
+    tgl_meninggal = Column(String(20), default="")
     biaya_diajukan = Column(Float, default=0.0)
     biaya_disetujui = Column(Float, default=0.0)
     pcare_kode_faskes = Column(String(32), default="")
     pcare_diagnosa = Column(String(20), default="")
+    raw_data = Column(JSON, default=dict)
+    created_at = Column(DateTime(timezone=True), default=utcnow)
+
+
+class VclaimDeathRecord(Base):
+    __tablename__ = "vclaim_death_record"
+
+    id = Column(Integer, primary_key=True, index=True)
+    facility_id = Column(Integer, ForeignKey("facility.id"), nullable=False, index=True)
+    upload_batch_id = Column(Integer, ForeignKey("upload_batch.id"), nullable=True, index=True)
+    periode = Column(String(20), nullable=False, index=True)
+    no_sep = Column(String(64), default="", index=True)
+    no_kartu = Column(String(32), default="", index=True)
+    nik = Column(String(32), default="", index=True)
+    no_rm = Column(String(32), default="", index=True)
+    nama_pasien = Column(String(150), default="")
+    tgl_meninggal = Column(String(20), default="")
+    tgl_pulang = Column(String(20), default="")
+    status_pulang = Column(String(100), default="Meninggal")
+    status_kepesertaan = Column(String(100), default="")
+    penyebab_atau_ket = Column(String(255), default="")
     raw_data = Column(JSON, default=dict)
     created_at = Column(DateTime(timezone=True), default=utcnow)
 

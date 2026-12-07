@@ -3,7 +3,7 @@ from typing import Optional
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import and_, or_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from app.database import get_db
 from app.models import UploadBatch, User, VclaimVisit
@@ -195,7 +195,7 @@ def list_vclaim_visits(
     }
     sort_col = allowed_sort.get(sort_by, VclaimVisit.id)
     q = q.order_by(sort_col.asc() if sort_dir == "asc" else sort_col.desc())
-    items = q.offset(offset).limit(limit).all()
+    items = q.options(defer(VclaimVisit.raw_data)).offset(offset).limit(limit).all()
 
     return {
         "total": total,
@@ -216,6 +216,8 @@ def list_vclaim_visits(
                 "faskes_perujuk": v.faskes_perujuk,
                 "dpjp": v.dpjp,
                 "status_klaim": v.status_klaim,
+                "status_pulang": v.status_pulang,
+                "tgl_meninggal": v.tgl_meninggal,
                 "biaya_diajukan": v.biaya_diajukan,
                 "biaya_disetujui": v.biaya_disetujui,
                 "pcare_kode_faskes": v.pcare_kode_faskes,

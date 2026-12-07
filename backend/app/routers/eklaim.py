@@ -1,7 +1,7 @@
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import and_, or_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from app.database import get_db
 from app.models import EklaimClaim, UploadBatch, User
@@ -113,7 +113,7 @@ def list_eklaim_claims(
     }
     sort_col = allowed_sort.get(sort_by, EklaimClaim.id)
     q = q.order_by(sort_col.asc() if sort_dir == "asc" else sort_col.desc())
-    items = q.offset(offset).limit(limit).all()
+    items = q.options(defer(EklaimClaim.raw_data)).offset(offset).limit(limit).all()
 
     return {
         "total": total,

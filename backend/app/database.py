@@ -13,13 +13,27 @@ def _prepare_sqlite_dir(url: str) -> None:
 
 _prepare_sqlite_dir(settings.DATABASE_URL)
 
-connect_args = {"check_same_thread": False} if settings.DATABASE_URL.startswith("sqlite") else {}
+connect_args = (
+    {"check_same_thread": False, "timeout": 30}
+    if settings.DATABASE_URL.startswith("sqlite")
+    else {}
+)
 
 engine = create_engine(
     settings.DATABASE_URL,
     connect_args=connect_args,
     pool_pre_ping=True,
 )
+if settings.DATABASE_URL.startswith("sqlite"):
+    from sqlalchemy import event
+
+    @event.listens_for(engine, "connect")
+    def _set_sqlite_pragma(dbapi_connection, _connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA synchronous=NORMAL")
+        cursor.execute("PRAGMA busy_timeout=30000")
+        cursor.close()
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
@@ -54,6 +68,21 @@ def ensure_schema_columns(target_engine=engine) -> None:
                 if col.name not in existing_cols:
                     sql_type = _sql_col_type(col)
                     conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col.name} {sql_type}"))
+
+        perf_indexes = [
+            "CREATE INDEX IF NOT EXISTS ix_eklaim_fac_per ON eklaim_claim (facility_id, periode)",
+            "CREATE INDEX IF NOT EXISTS ix_eklaim_fac_sep ON eklaim_claim (facility_id, no_sep)",
+            "CREATE INDEX IF NOT EXISTS ix_vclaim_fac_per ON vclaim_visit (facility_id, periode)",
+            "CREATE INDEX IF NOT EXISTS ix_vclaim_fac_sep ON vclaim_visit (facility_id, no_sep)",
+            "CREATE INDEX IF NOT EXISTS ix_valres_fac_kat_per ON validation_result (facility_id, kategori, periode)",
+            "CREATE INDEX IF NOT EXISTS ix_valres_fac_sep ON validation_result (facility_id, no_sep)",
+            "CREATE INDEX IF NOT EXISTS ix_docmatch_fac_per ON document_match (facility_id, periode)",
+            "CREATE INDEX IF NOT EXISTS ix_docmatch_fac_sep ON document_match (facility_id, no_sep)",
+            "CREATE INDEX IF NOT EXISTS ix_mrcheck_fac_per ON medical_record_check (facility_id, periode)",
+            "CREATE INDEX IF NOT EXISTS ix_mrcheck_fac_sep ON medical_record_check (facility_id, no_sep)",
+        ]
+        for idx_sql in perf_indexes:
+            conn.execute(text(idx_sql))
 
 
 def get_db():

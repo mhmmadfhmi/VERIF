@@ -1,6 +1,6 @@
 import re
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -9,6 +9,7 @@ from app.models import (
     MedicalRecordCheck,
     ValidationResult,
     ValidationRule,
+    VclaimDeathRecord,
     VclaimVisit,
 )
 from app.services.coding_helper import build_koding_entry, suggest_icd9_for_text
@@ -46,6 +47,86 @@ DEFAULT_RULES = [
         "deskripsi": "Pasien Diabetes Mellitus (E10-E14) dengan komplikasi ginjal/mata/saraf (N18, H36, G63) menggunakan kode .9 (tanpa komplikasi) sehingga menyalahi kaidah kode kombinasi ICD-10.",
         "tingkat_keparahan": "tinggi",
         "saran_perbaikan": "Ubah kode DM menjadi subkategori komplikasi yang sesuai (misalnya E11.2 untuk nefropati diabetik).",
+    },
+    {
+        "kategori": "kaidah-koding",
+        "kode_aturan": "KK-005",
+        "nama_aturan": "Kode Gabungan (Combination Code) & Eksklusi ICD-10 Tidak Boleh Dipisah",
+        "deskripsi": "Diagnosis yang sudah terwakili oleh kode gabungan atau saling mengecualikan (Apendisitis perforasi K35.2 + K63.1, Batu saluran kemih N20-N23 + ISK N39.0, Hidronefrosis + Batu/Stricture/Pyonephrosis, Periodic paralysis G72.3 + Myopathy G72.9, Cholelithiasis K80 + K83.0/K83.1) tidak boleh dikode terpisah.",
+        "tingkat_keparahan": "tinggi",
+        "saran_perbaikan": "Gunakan kode gabungan tunggal sesuai ICD-10 Tahun 2010 dan BA Kesepakatan 2023 (mis. K35.2, N13.2, N13.1, N13.6, G72.3, K80.3/K80.4) serta hapus kode sekunder yang sudah tercakup.",
+    },
+    {
+        "kategori": "kaidah-koding",
+        "kode_aturan": "KK-006",
+        "nama_aturan": "Pengkodean DM (E10-E14) dengan Penyakit Jantung Iskemik (I20-I25) atau .8 Tanpa Pendukung",
+        "deskripsi": "Berdasarkan BA Kesepakatan 2023 & Edisi 2 No. 1, jika Penyakit Jantung Iskemik merupakan komplikasi DM maka dikode E11.6 tanpa I20-I25 terpisah; jika tidak berhubungan dikode I20-I25 dan E11.9. Kode .8 (komplikasi tidak spesifik) tanpa pendukung komplikasi dikoreksi ke .9.",
+        "tingkat_keparahan": "tinggi",
+        "saran_perbaikan": "Pastikan hubungan klinis IHD terhadap DM pada resume medis: gunakan E11.6 saja bila komplikasi DM, atau I20-I25 + E11.9 bila tidak berhubungan; ubah .8 tanpa bukti komplikasi menjadi .9.",
+    },
+    {
+        "kategori": "kaidah-koding",
+        "kode_aturan": "KK-007",
+        "nama_aturan": "Kode P03.4 (Bayi Terdampak Sectio Caesarea) Menjadi Diagnosis Utama",
+        "deskripsi": "Sesuai BA Kesepakatan Edisi 2 Tahun 2023 No. 2, kode P03.4 tidak boleh menjadi diagnosis utama apabila terdapat kondisi sakit lain pada bayi.",
+        "tingkat_keparahan": "tinggi",
+        "saran_perbaikan": "Pindahkan kondisi sakit utama bayi menjadi diagnosis utama dan letakkan P03.4 sebagai diagnosis sekunder.",
+    },
+    {
+        "kategori": "kaidah-koding",
+        "kode_aturan": "KK-008",
+        "nama_aturan": "Nonunion / Malunion Fraktur (M84.0) Dikode Bersamaan Fraktur Akut (Bab XIX)",
+        "deskripsi": "Sesuai BA Kesepakatan 2023 No. 28, kode nonunion/malunion fracture (M84.0-) mengecualikan kode fraktur Bab XIX (S/T) pada episode perawatan malunion/nonunion.",
+        "tingkat_keparahan": "tinggi",
+        "saran_perbaikan": "Jika episode perawatan ditujukan untuk nonunion/malunion fraktur, cukup gunakan kode M84.0- tanpa mengode ulang kode fraktur S/T.",
+    },
+    {
+        "kategori": "kaidah-koding",
+        "kode_aturan": "KK-009",
+        "nama_aturan": "Kaidah Koding Obstetri & Persalinan BA Kesepakatan (O75.7, O90.4, O75.1, O14.1)",
+        "deskripsi": "Cek kesesuaian kode obstetri: persalinan normal pasca SC menggunakan O75.7 (bukan O34.2), gagal ginjal akut pasca persalinan O90.4 (bukan N17), syok persalinan/nifas O75.1 (bukan R57), dan impending eklamsia O14.1 (bukan O15.1).",
+        "tingkat_keparahan": "tinggi",
+        "saran_perbaikan": "Sesuaikan kode diagnosis obstetri ke kode spesifik Bab XV (O75.7, O90.4, O75.1, atau O14.1) sesuai kondisi klinis persalinan/nifas.",
+    },
+    {
+        "kategori": "kaidah-koding",
+        "kode_aturan": "KK-010",
+        "nama_aturan": "Koding Neonatal: Respiratory Distress (P22.0) vs BBLR (P07.1) & Asfiksia Berat (P21.0)",
+        "deskripsi": "Sesuai BA Kesepakatan 2023 No. 26 & 34: bila BBLR (P07.1) dan P22.0 hadir sejak masuk, pilih diagnosis utama berdasarkan sumber daya terbesar (ventilator/CPAP); kode P21.0 wajib didukung Apgar 0-3 (bila 4-7 gunakan P21.1).",
+        "tingkat_keparahan": "sedang",
+        "saran_perbaikan": "Evaluasi apakah P22.0 sudah muncul sejak masuk untuk dijadikan DU (bila memakai ventilator/CPAP) dan verifikasi skor Apgar pada resume neonatus.",
+    },
+    {
+        "kategori": "kaidah-koding",
+        "kode_aturan": "KK-011",
+        "nama_aturan": "Kunjungan Kontrol Rawat Jalan (RJTL) Tanpa Kode Kontrol Z (atau Bayi < 7 Hari P96.8)",
+        "deskripsi": "Sesuai BA Kesepakatan 2023 No. 24 & PMK 26/2021, pasien kontrol ulang di RJTL dengan diagnosis sama menggunakan kode Z (mis. Z09.8) sebagai diagnosis utama dan penyakitnya sebagai sekunder; bayi < 7 hari kontrol menggunakan P96.8.",
+        "tingkat_keparahan": "sedang",
+        "saran_perbaikan": "Tetapkan kode Z kontrol (mis. Z09.8) atau P96.8 (bayi usia < 7 hari) sebagai diagnosis utama pada kunjungan kontrol rawat jalan.",
+    },
+    {
+        "kategori": "kaidah-koding",
+        "kode_aturan": "KK-012",
+        "nama_aturan": "Kode Amputasi Jari Tidak Spesifik (84.91)",
+        "deskripsi": "Sesuai BA Kesepakatan Edisi 2 Tahun 2023 No. 4, tindakan amputasi jari tangan/kaki wajib memakai kode spesifik lokasi dan tidak boleh menggunakan 84.91 (Amputation, NOS).",
+        "tingkat_keparahan": "tinggi",
+        "saran_perbaikan": "Ubah kode 84.91 ke kode spesifik lokasi: 84.01 (jari tangan selain ibu jari), 84.02 (ibu jari tangan), atau 84.11 (jari kaki).",
+    },
+    {
+        "kategori": "kaidah-koding",
+        "kode_aturan": "KK-013",
+        "nama_aturan": "Ketidaksesuaian Prosedur ICD-9-CM Menurut BA Kesepakatan 2023 & Edisi 2",
+        "deskripsi": "Mendeteksi kode ICD-9-CM yang sering keliru menurut BA Kesepakatan (mis. 95.11 vs 16.21, 38.60 vs 86.3/86.4/38.94, 75.92 vs 75.69, 54.63/86.6x vs 86.59, 79.4 vs 79.0, 79.1x pada clubfoot, 76.39 vs 22.6, 92.01 vs 90.59, 81.12 vs 87.12, 56.2 vs 56.0, 73.1 vs 73.4, 39.52 vs 39.42, 76.6 vs 24.4, 66.51 vs 66.39).",
+        "tingkat_keparahan": "tinggi",
+        "saran_perbaikan": "Cocokkan kode prosedur ICD-9-CM dengan laporan operasi/tindakan sesuai acuan BA Kesepakatan Kemenkes-BPJS Tahun 2023.",
+    },
+    {
+        "kategori": "kaidah-koding",
+        "kode_aturan": "KK-014",
+        "nama_aturan": "Pengkodean Klinis Klaim COVID-19 Masa Endemi (BA Edisi 2 No. 12)",
+        "deskripsi": "Sesuai BA Kesepakatan Edisi 2 Tahun 2023 No. 12, pengajuan klaim COVID-19 masa endemi JKN menggunakan B34.2 (konfirmasi), Z03.8 (suspek/probable), P39.8 (neonatus konfirmasi), atau P96.8 (neonatus suspek/probable).",
+        "tingkat_keparahan": "tinggi",
+        "saran_perbaikan": "Sesuaikan kode U07.1/U07.2 ke kode masa endemi sesuai ketentuan: B34.2, Z03.8, P39.8 (bayi baru lahir positif), atau P96.8 (bayi baru lahir suspek).",
     },
     {
         "kategori": "ba-kesepakatan",
@@ -102,6 +183,22 @@ DEFAULT_RULES = [
         "deskripsi": "Tanggal pulang < tanggal masuk atau field wajib (ICD-10 utama, kode INA-CBG, DPJP, tarif) tidak lengkap.",
         "tingkat_keparahan": "kritis",
         "saran_perbaikan": "Perbaiki tanggal pelayanan, lengkapi DPJP, kode diagnosis, serta lakukan grouping ulang di E-Klaim.",
+    },
+    {
+        "kategori": "purifikasi",
+        "kode_aturan": "PUR-004",
+        "nama_aturan": "Tanggal SEP Berbeda (E-Klaim vs V-Claim)",
+        "deskripsi": "Tanggal masuk (MRS) / tanggal pelayanan pada data pengajuan E-Klaim berbeda dengan Tanggal SEP penerbitan master pada data V-Claim BPJS Kesehatan.",
+        "tingkat_keparahan": "tinggi",
+        "saran_perbaikan": "Cocokkan tanggal masuk (MRS) dan tanggal keluar (KRS) / tanggal pelayanan di E-Klaim dengan Tanggal SEP penerbitan di V-Claim BPJS Kesehatan, serta tinjau status rujukan atau kontrol pasien sebelum pengajuan ulang.",
+    },
+    {
+        "kategori": "purifikasi",
+        "kode_aturan": "PUR-005",
+        "nama_aturan": "Status Pulang Tidak Sesuai (E-Klaim / RME vs V-Claim)",
+        "deskripsi": "Di sistem rumah sakit/RME atau grouper tercatat meninggal, tetapi di SEP/V-Claim atau status kepesertaan/data klaim belum selaras (atau sebaliknya, discharge status di grouper belum diubah ke status meninggal).",
+        "tingkat_keparahan": "kritis",
+        "saran_perbaikan": "Sinkronkan status pulang meninggal (kode 4 / Meninggal) antara E-Klaim Grouper, RME rumah sakit, dan data V-Claim / kepesertaan BPJS Kesehatan sebelum pengajuan ulang.",
     },
     {
         "kategori": "indikasi-pending",
@@ -247,6 +344,16 @@ DEFAULT_REG_REFS = {
     "KK-002": "PMK 26/2021 Bab II & ICD-10 Vol. 2",
     "KK-003": "PMK 26/2021 Bab II",
     "KK-004": "PMK 26/2021 Bab II (Combination Code)",
+    "KK-005": "BA Kesepakatan 2023 (No. 3, 6-8, 29-33) & Edisi 2 (No. 3)",
+    "KK-006": "BA Kesepakatan 2023 (No. 1) & Edisi 2 (No. 1)",
+    "KK-007": "BA Kesepakatan Edisi 2 Tahun 2023 (No. 2)",
+    "KK-008": "BA Kesepakatan Tahun 2023 (No. 28)",
+    "KK-009": "BA Kesepakatan Tahun 2023 (No. 2, 4, 5, 25, 27)",
+    "KK-010": "BA Kesepakatan Tahun 2023 (No. 26, 34)",
+    "KK-011": "BA Kesepakatan Tahun 2023 (No. 24) & PMK 26/2021",
+    "KK-012": "BA Kesepakatan Edisi 2 Tahun 2023 (No. 4)",
+    "KK-013": "BA Kesepakatan 2023 (No. 9-23) & Edisi 2 (No. 5-11, 13)",
+    "KK-014": "BA Kesepakatan Edisi 2 Tahun 2023 (No. 12)",
     "BA-001": "BA Kesepakatan BPJS",
     "BA-002": "BA Kesepakatan BPJS",
     "BA-003": "BA Kesepakatan BPJS",
@@ -254,6 +361,8 @@ DEFAULT_REG_REFS = {
     "PUR-001": "PMK 28/2014 & Juknis V-Claim",
     "PUR-002": "PMK 28/2014 & Juknis V-Claim",
     "PUR-003": "PMK 3/2023 & Juknis E-Klaim",
+    "PUR-004": "PMK 28/2014 & Juknis V-Claim / E-Klaim",
+    "PUR-005": "PMK 26/2021 & PMK 3/2023 (Status Pulang / Purifikasi)",
     "PND-001": "PMK 26/2021 & BA Kesepakatan",
     "PND-002": "Juknis V-Claim & E-Klaim",
     "PND-003": "PMK 24/2022 (Rekam Medis)",
@@ -275,6 +384,7 @@ def ensure_default_rules(db: Session, facility_id: int) -> None:
         r.kode_aturan: r
         for r in db.query(ValidationRule).filter(ValidationRule.facility_id == facility_id).all()
     }
+    changed = False
     for rule in DEFAULT_RULES:
         reg_ref = rule.get("referensi_regulasi") or DEFAULT_REG_REFS.get(rule["kode_aturan"], "")
         if rule["kode_aturan"] not in existing:
@@ -291,15 +401,18 @@ def ensure_default_rules(db: Session, facility_id: int) -> None:
                     is_active=True,
                 )
             )
+            changed = True
         elif not existing[rule["kode_aturan"]].referensi_regulasi and reg_ref:
             existing[rule["kode_aturan"]].referensi_regulasi = reg_ref
-    db.commit()
+            changed = True
+    if changed:
+        db.commit()
 
 
 def _parse_dt(s: str) -> Optional[datetime]:
     if not s:
         return None
-    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y"):
+    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d"):
         try:
             return datetime.strptime(s[:10], fmt)
         except ValueError:
@@ -307,8 +420,372 @@ def _parse_dt(s: str) -> Optional[datetime]:
     return None
 
 
+def _dates_differ(d_a: str, d_b: str) -> bool:
+    a = (d_a or "").strip()
+    b = (d_b or "").strip()
+    if not a or not b:
+        return False
+    dt_a = _parse_dt(a)
+    dt_b = _parse_dt(b)
+    if dt_a and dt_b:
+        return dt_a.date() != dt_b.date()
+    return a.lower() != b.lower()
+
+
+def _date_diff_days(d_a: str, d_b: str) -> Optional[int]:
+    dt_a = _parse_dt((d_a or "").strip())
+    dt_b = _parse_dt((d_b or "").strip())
+    if dt_a and dt_b:
+        return abs((dt_a.date() - dt_b.date()).days)
+    return None
+
+
+def _extract_vclaim_rujukan_kontrol(visit: VclaimVisit) -> str:
+    raw = visit.raw_data if isinstance(visit.raw_data, dict) else {}
+    parts: List[str] = []
+    rujukan_keys = (
+        "status_rujukan",
+        "jenis_kunjungan",
+        "asal_rujukan",
+        "no_rujukan",
+        "status_kontrol",
+        "no_surat_kontrol",
+        "no_kontrol",
+    )
+    for k, val in raw.items():
+        val_s = str(val or "").strip()
+        if not val_s or val_s.lower() in {"-", "none", "nan", "null"}:
+            continue
+        norm_k = re.sub(r"[^a-z0-9]+", "_", str(k).strip().lower()).strip("_")
+        if any(rk in norm_k for rk in rujukan_keys):
+            parts.append(f"{k}: {val_s}")
+    if (visit.faskes_perujuk or "").strip():
+        perujuk_txt = f"Perujuk: {visit.faskes_perujuk.strip()}"
+        if perujuk_txt.lower() not in " | ".join(parts).lower():
+            parts.append(perujuk_txt)
+    if (visit.status_klaim or "").strip():
+        parts.append(f"Status V-Claim: {visit.status_klaim.strip()}")
+    return " | ".join(parts) if parts else "Status rujukan / kontrol belum tercantum di file V-Claim"
+
+
+def _is_meninggal_text(text: str) -> bool:
+    s = re.sub(r"\s+", " ", (text or "").strip().lower())
+    if not s:
+        return False
+    if s in {"4", "4.", "meninggal", "wafat", "mati", "doa", "death", "died", "expired"}:
+        return True
+    return bool(
+        re.search(
+            r"\b(?:meninggal(?:\s+dunia)?|wafat|death(?:\s+on\s+arrival)?|died|expired|doa)\b",
+            s,
+        )
+    )
+
+
+def _is_explicit_non_meninggal(text: str) -> bool:
+    s = re.sub(r"\s+", " ", (text or "").strip().lower())
+    if not s or _is_meninggal_text(s):
+        return False
+    if s in {"1", "2", "3", "5"}:
+        return True
+    return bool(
+        re.search(
+            r"\b(?:persetujuan\s+dokter|sembuh|dirujuk|rujuk|permintaan\s+sendiri|aps|pulang\s+paksa|hidup|aktif|rawat\s+jalan|kontrol)\b",
+            s,
+        )
+    )
+
+
+def _extract_vclaim_visit_status(visit: VclaimVisit) -> Tuple[Optional[bool], str, str]:
+    """Return (is_meninggal | None, status_label, tgl_meninggal) from VclaimVisit fields & raw_data."""
+    raw = visit.raw_data if isinstance(visit.raw_data, dict) else {}
+    tgl_men = (visit.tgl_meninggal or "").strip()
+    status_candidates: List[str] = []
+    if (visit.status_pulang or "").strip():
+        status_candidates.append(visit.status_pulang.strip())
+
+    status_keys = (
+        "status_pulang",
+        "cara_pulang",
+        "kondisi_pulang",
+        "status_keluar",
+        "discharge_status",
+        "ket_pulang",
+        "keterangan_pulang",
+        "status_meninggal",
+        "status_peserta",
+        "status_kepesertaan",
+    )
+    tgl_men_keys = ("tgl_meninggal", "tanggal_meninggal", "tgl_wafat", "tanggal_wafat", "tgl_kematian")
+    for k, val in raw.items():
+        val_s = str(val or "").strip()
+        if not val_s or val_s.lower() in {"-", "none", "nan", "null"}:
+            continue
+        norm_k = re.sub(r"[^a-z0-9]+", "_", str(k).strip().lower()).strip("_")
+        if any(tk in norm_k for tk in tgl_men_keys) and not tgl_men:
+            tgl_men = val_s[:20]
+        if any(sk in norm_k for sk in status_keys):
+            if val_s not in status_candidates:
+                status_candidates.append(val_s)
+
+    if (visit.status_klaim or "").strip() and _is_meninggal_text(visit.status_klaim):
+        status_candidates.append(visit.status_klaim.strip())
+
+    if tgl_men or any(_is_meninggal_text(s) for s in status_candidates):
+        lbl = next((s for s in status_candidates if _is_meninggal_text(s)), "Meninggal")
+        return True, lbl, tgl_men
+    if any(_is_explicit_non_meninggal(s) for s in status_candidates):
+        lbl = next((s for s in status_candidates if _is_explicit_non_meninggal(s)), status_candidates[0])
+        return False, lbl, ""
+    return None, (status_candidates[0] if status_candidates else ""), ""
+
+
+def _extract_rme_meninggal(mr: Optional[MedicalRecordCheck]) -> Tuple[Optional[bool], str]:
+    """Check MedicalRecordCheck metadata/preview for explicit Meninggal discharge status."""
+    if not mr:
+        return None, ""
+    meta = mr.extracted_metadata if isinstance(mr.extracted_metadata, dict) else {}
+    pm = meta.get("pengkajian_medis") if isinstance(meta.get("pengkajian_medis"), dict) else {}
+    candidates = [
+        meta.get("cara_pulang"),
+        meta.get("status_pulang"),
+        meta.get("kondisi_pulang"),
+        pm.get("cara_pulang"),
+        pm.get("status_pulang"),
+        mr.catatan,
+    ]
+    for cand in candidates:
+        c_s = str(cand or "").strip()
+        if _is_meninggal_text(c_s):
+            return True, c_s
+    preview = (mr.extracted_text_preview or "")
+    m_line = re.search(
+        r"(?:cara|status|kondisi)\s*(?:pulang|keluar)\s*[:\-]\s*([^\n|]{1,60})",
+        preview,
+        re.IGNORECASE,
+    )
+    if m_line:
+        val = m_line.group(1).strip()
+        if _is_meninggal_text(val):
+            return True, val
+        if _is_explicit_non_meninggal(val):
+            return False, val
+    if re.search(r"\b(?:pasien\s+meninggal(?:\s+dunia)?|dinyatakan\s+meninggal|death\s+on\s+arrival)\b", preview, re.IGNORECASE):
+        return True, "Tercatat Meninggal di RME"
+    return None, ""
+
+
+def _death_record_matches_claim(rec: VclaimDeathRecord, claim: EklaimClaim, latest_sep_for_key: Optional[str]) -> bool:
+    if rec.no_sep and (rec.no_sep or "").strip().upper() == (claim.no_sep or "").strip().upper():
+        return True
+    d_str = (rec.tgl_meninggal or rec.tgl_pulang or "").strip()
+    if d_str:
+        dt_d = _parse_dt(d_str)
+        dt_in = _parse_dt((claim.tgl_masuk or "").strip())
+        dt_out = _parse_dt((claim.tgl_pulang or claim.tgl_masuk or "").strip())
+        if dt_d and dt_in and dt_out:
+            gap_in = (dt_d.date() - dt_in.date()).days
+            gap_out = (dt_d.date() - dt_out.date()).days
+            return gap_in >= -1 and gap_out <= 3
+        return True
+    return latest_sep_for_key is None or claim.no_sep == latest_sep_for_key
+
+
 def _icd_prefix(code: str) -> str:
     return (code or "").strip().upper()[:3]
+
+
+BA_COMBO_EXCLUSION_PAIRS: List[Tuple[Tuple[str, ...], Tuple[str, ...], str]] = [
+    (
+        ("K35.2", "K35.3", "K35.8"),
+        ("K63.1",),
+        "Apendisitis perforasi/akut (K35.-) sudah mewakili perforasi; K63.1 tidak dikode terpisah (BA Edisi 2 No. 3).",
+    ),
+    (
+        ("N13.6",),
+        ("N20", "N21", "N22", "N23"),
+        "Pyonephrosis dengan batu ginjal/ureter (N20.-) cukup dikode tunggal N13.6 (BA 2023 No. 32).",
+    ),
+    (
+        ("N13.0", "N13.1", "N13.2", "N13.3", "N13.8", "N13.9"),
+        ("N20", "N21", "N22", "N23"),
+        "Hidronefrosis dengan batu saluran kemih / kolik renal cukup dikode gabungan N13.2 (atau N13.3 bila penyebab belum diketahui) tanpa memisah N20-N23 (BA 2023 No. 6, 29).",
+    ),
+    (
+        ("N13.3", "N13.8", "N13.9"),
+        ("N13.5",),
+        "Hidronefrosis dengan penyempitan ureter menggunakan kode tunggal N13.1 (BA 2023 No. 7).",
+    ),
+    (
+        ("N20", "N21", "N22", "N23"),
+        ("N39.0",),
+        "Infeksi saluran kemih (N39.0) sudah termasuk dalam sub-bab batu saluran kemih (N20-N23) dan tidak dikode terpisah (BA 2023 No. 3, 33).",
+    ),
+    (
+        ("G72.3",),
+        ("G72.9",),
+        "Kelemahan otot / myopathy (G72.9) sudah termasuk dalam G72.3 Periodic paralysis (BA 2023 No. 8).",
+    ),
+    (
+        ("K80",),
+        ("K83.1",),
+        "K80.- (Cholelithiasis) mengecualikan K83.1 (Obstruction of bile duct); tidak dikode bersamaan (BA 2023 No. 30).",
+    ),
+    (
+        ("K80",),
+        ("K83.0",),
+        "K80.- (Cholelithiasis) disertai K83.0 (Cholangitis) menggunakan kode gabungan K80.3 / K80.4 (BA 2023 No. 31).",
+    ),
+]
+
+FRACTURE_CH19_PREFIXES = (
+    "S02", "S12", "S22", "S32", "S42", "S52", "S62", "S72", "S82", "S92",
+    "T02", "T10", "T12",
+)
+
+
+def _claim_context_text(
+    claim: EklaimClaim,
+    visit: Optional[VclaimVisit],
+    mr: Optional[MedicalRecordCheck],
+) -> str:
+    """Gabungkan teks klinis klaim, V-Claim, dan Rekam Medis untuk pencocokan konteks koding."""
+    parts = [claim.deskripsi_inacbg or "", claim.dpjp or ""]
+    if visit:
+        parts.extend([visit.poli_tujuan or "", visit.status_klaim or "", visit.diagnosa_awal or ""])
+    if mr:
+        meta = mr.extracted_metadata if isinstance(mr.extracted_metadata, dict) else {}
+        pm = meta.get("pengkajian_medis") if isinstance(meta.get("pengkajian_medis"), dict) else {}
+        parts.extend([
+            mr.extracted_text_preview or "",
+            mr.catatan or "",
+            str(meta.get("tindakan_pdf") or ""),
+            str(meta.get("diagnosa_pengkajian_pdf") or ""),
+            str(pm.get("tindakan") or ""),
+            str(pm.get("diagnosis_a") or ""),
+        ])
+    return " ".join(p for p in parts if p).lower()
+
+
+def _eval_ba_combo_exclusions(all_diags: List[str]) -> List[Tuple[str, str]]:
+    """Deteksi pasangan ICD-10 yang melanggar kode gabungan atau eksklusi BA Kesepakatan 2023."""
+    hits: List[Tuple[str, str]] = []
+    for left_p, right_p, msg in BA_COMBO_EXCLUSION_PAIRS:
+        l_codes = list(dict.fromkeys(d for d in all_diags if d and d.startswith(left_p)))
+        r_codes = list(dict.fromkeys(d for d in all_diags if d and d.startswith(right_p)))
+        if l_codes and r_codes:
+            hits.append((f"{', '.join(l_codes)} + {', '.join(r_codes)}", msg))
+    return hits
+
+
+def _eval_ba_icd9_rules(
+    claim: EklaimClaim,
+    all_diags: List[str],
+    procs: List[str],
+    ctx_low: str,
+) -> List[Tuple[str, str]]:
+    """Deteksi ketidaktepatan kode ICD-9-CM menurut BA Kesepakatan Tahun 2023 & Edisi 2."""
+    if not procs:
+        return []
+
+    def has_diag(*prefixes: str) -> bool:
+        return any(d.startswith(prefixes) for d in all_diags if d)
+
+    def has_proc(*prefixes: str) -> bool:
+        return any(p.startswith(prefixes) for p in procs if p)
+
+    issues: List[Tuple[str, str]] = []
+    checks = [
+        (
+            has_proc("95.11") and any(k in ctx_low for k in ("funduskopi", "oftalmoskop", "ophthalmoscop")) and not any(k in ctx_low for k in ("fundus photo", "foto fundus", "photography")),
+            "95.11",
+            "Funduskopi (ophthalmoscope) menggunakan 16.21, bukan 95.11 Fundus photography (BA Edisi 2 No. 5).",
+        ),
+        (
+            has_proc("38.60") and (has_diag("D18") or "hemangioma" in ctx_low),
+            "38.60",
+            "Eksisi hemangioma kulit/subkutan menggunakan 86.3 / 86.4, bukan 38.60 eksisi pembuluh darah (BA Edisi 2 No. 6).",
+        ),
+        (
+            has_proc("38.60") and any(k in ctx_low for k in ("vena seksi", "venous cutdown")),
+            "38.60",
+            "Tindakan vena seksi dikode 38.94 (Venous cutdown), bukan 38.60 (BA 2023 No. 20).",
+        ),
+        (
+            has_proc("75.92") and (has_proc("75.69") or has_diag("O70", "O80", "O81", "O82", "O83", "O84")),
+            "75.92",
+            "Evakuasi bekuan darah manual pada repair laserasi persalinan sudah termasuk 75.69; pastikan tidak ditagih 75.92 kecuali operasi hematom vulva/vagina terpisah (BA Edisi 2 No. 7).",
+        ),
+        (
+            has_proc("54.63") or (has_proc("86.6") and (has_proc("74.") or has_diag("O82") or any(k in ctx_low for k in ("rehecting", "hecting ulang")))),
+            "54.63 / 86.6x",
+            "Rehecting luka operasi superfisial (termasuk luka SC tanpa graft/tanpa membuka abdomen) menggunakan 86.59, bukan 54.63 atau skin graft 86.6x (BA Edisi 2 No. 8 & BA 2023 No. 11).",
+        ),
+        (
+            has_proc("79.4") and (claim.umur_tahun or 0) >= 18 and "epifisis" not in ctx_low and "epiphyseal" not in ctx_low,
+            "79.4",
+            "Reduksi tertutup fraktur pada pasien dewasa (bukan lempeng epifisis terpisah) menggunakan 79.0-, bukan 79.4- (BA Edisi 2 No. 9).",
+        ),
+        (
+            has_proc("79.1") and (has_diag("Q66") or "clubfoot" in ctx_low or "club foot" in ctx_low or "ctev" in ctx_low),
+            "79.1x",
+            "Penanganan clubfoot dengan pemasangan cast menggunakan 93.53 (atau release 83.84), bukan 79.1x close reduction internal fixation (BA Edisi 2 No. 10).",
+        ),
+        (
+            has_proc("76.39") and (has_diag("C31", "D14.0") or "sinonasal" in ctx_low),
+            "76.39",
+            "Eksisi tumor sinonasal tanpa pengangkatan tulang wajah menggunakan 22.6, bukan 76.39 ostektomi tulang wajah (BA Edisi 2 No. 11).",
+        ),
+        (
+            has_proc("92.01") and any(k in ctx_low for k in ("t3", "t4", "tsh")) and not any(k in ctx_low for k in ("gamma", "scintillation", "sidik tiroid")),
+            "92.01",
+            "Pemeriksaan darah T3, T4, TSH metode in-vitro/RIA tanpa pemindai Gamma Camera menggunakan 90.59, bukan 92.01 (BA Edisi 2 No. 13).",
+        ),
+        (
+            has_proc("81.12") and (has_diag("K00", "K01", "K02", "K03", "K04", "K05", "K06", "K07", "K08", "K09", "K10", "K11", "K12", "K13", "K14") or any(k in ctx_low for k in ("dental", "gigi", "panoramik", "panorex"))),
+            "81.12",
+            "X-ray dental menggunakan 87.11/87.12, bukan 81.12 (Triple arthrodesis) (BA 2023 No. 12).",
+        ),
+        (
+            has_proc("86.4") and has_proc("86.6"),
+            "86.4 + 86.6x",
+            "Kode 86.4 sudah termasuk flap closure; kode graft terpisah hanya ditambahkan jika donor diambil dari organ/regio lain (BA 2023 No. 10).",
+        ),
+        (
+            has_proc("56.2") and any(k in ctx_low for k in ("litotripsi", "lithotripsy", "urs", "rirs", "eswl")),
+            "56.2",
+            "Litotripsi/URS/RIRS tanpa insisi menggunakan 56.0 (Transurethral removal of obstruction), bukan 56.2 Ureterotomy (BA 2023 No. 16).",
+        ),
+        (
+            (has_proc("58.") and has_diag("N13.1", "N13.2", "N20.1") and not has_diag("N35", "N20.2")) or (has_proc("56.") and has_diag("N35") and not has_diag("N13", "N20.0", "N20.1")),
+            ", ".join(p for p in procs if p.startswith(("56.", "58."))),
+            "Periksa letak anatomi tindakan: ureter menggunakan 56.x sedangkan uretra menggunakan 58.x (BA 2023 No. 15).",
+        ),
+        (
+            has_proc("73.1") and any(k in ctx_low for k in ("oksitosin", "oxytocin", "misoprostol", "obat", "medical induction")),
+            "73.1",
+            "Induksi persalinan dengan obat-obatan menggunakan 73.4 (Medical induction of labor), bukan 73.1 (BA 2023 No. 19).",
+        ),
+        (
+            has_proc("39.52") and (has_diag("N18", "Z99.2") or has_proc("39.95") or any(k in ctx_low for k in ("av shunt", "cimino", "hemodialisis", "dialysis"))),
+            "39.52",
+            "Revisi AV shunt pada pasien hemodialisis menggunakan 39.42, bukan 39.52 repair of aneurysm (BA 2023 No. 21).",
+        ),
+        (
+            has_proc("76.6") and (has_diag("K04", "K09") or any(k in ctx_low for k in ("kista radikuler", "kista gigi", "odontogenic", "dental cyst"))),
+            "76.6",
+            "Enukleasi kista radikuler gigi menggunakan 24.4 (Excision of dental lesion of jaw), bukan 76.6 osteoplasty of maxilla (BA 2023 No. 22).",
+        ),
+        (
+            has_proc("66.51") and (has_proc("74.") or has_diag("O82", "Z30.2") or any(k in ctx_low for k in ("mow", "tubektomi", "sterilisasi"))),
+            "66.51",
+            "Tubektomi / MOW pada SC atau sterilisasi menggunakan kode kelompok 66.3- (mis. 66.39), bukan 66.51 (BA 2023 No. 23).",
+        ),
+    ]
+    for cond, code_lbl, msg in checks:
+        if cond:
+            issues.append((code_lbl, msg))
+    return issues
 
 
 def _is_empty_tindakan(text: str) -> bool:
@@ -635,7 +1112,7 @@ def rebuild_document_matches(db: Session, facility_id: int, periode: Optional[st
         # 4. Tanggal pelayanan tidak sinkron (V-Claim vs E-Klaim vs PDF)
         tgl_sep = sep_data["tgl_pelayanan"]
         tgl_klaim = bukti_data["tgl_masuk"]
-        if v and v.tgl_sep and tgl_klaim and v.tgl_sep != tgl_klaim:
+        if v and v.tgl_sep and tgl_klaim and _dates_differ(v.tgl_sep, tgl_klaim):
             discrepancies.append({
                 "field": "Tanggal Pelayanan (V-Claim vs E-Klaim)",
                 "sumber_a": "SEP / V-Claim",
@@ -645,7 +1122,7 @@ def rebuild_document_matches(db: Session, facility_id: int, periode: Optional[st
                 "tingkat": "tinggi",
                 "penjelasan": f"Tanggal pelayanan di V-Claim ({v.tgl_sep}) tidak sinkron dengan tanggal masuk E-Klaim ({tgl_klaim}).",
             })
-        if pdf_date and tgl_klaim and pdf_date != tgl_klaim:
+        if pdf_date and tgl_klaim and _dates_differ(pdf_date, tgl_klaim):
             discrepancies.append({
                 "field": "Tanggal Pelayanan (PDF vs E-Klaim)",
                 "sumber_a": "Berkas PDF",
@@ -761,10 +1238,46 @@ def run_all_validations(
 
     claims = q_claims.all()
     visits = q_visits.all()
+    death_records = (
+        db.query(VclaimDeathRecord)
+        .filter(VclaimDeathRecord.facility_id == facility_id)
+        .all()
+    )
     mr_checks = {m.no_sep: m for m in q_mr.all()}
     doc_matches = {d.no_sep: d for d in q_dm.all()}
     visit_by_sep = {v.no_sep: v for v in visits}
+    visit_by_sep_norm = {(v.no_sep or "").strip().upper(): v for v in visits if (v.no_sep or "").strip()}
     claim_by_sep = {c.no_sep: c for c in claims}
+    claim_by_sep_norm = {(c.no_sep or "").strip().upper(): c for c in claims if (c.no_sep or "").strip()}
+
+    death_by_sep: Dict[str, VclaimDeathRecord] = {}
+    death_by_noka: Dict[str, List[VclaimDeathRecord]] = {}
+    death_by_rm: Dict[str, List[VclaimDeathRecord]] = {}
+    death_periods: set = set()
+    for dr in death_records:
+        if (dr.periode or "").strip():
+            death_periods.add(dr.periode.strip())
+        if len((dr.tgl_meninggal or "").strip()) >= 7:
+            death_periods.add(dr.tgl_meninggal.strip()[:7])
+        d_sep = (dr.no_sep or "").strip().upper()
+        if d_sep:
+            death_by_sep[d_sep] = dr
+        d_noka = re.sub(r"\s+", "", dr.no_kartu or "")
+        if d_noka and "*" not in d_noka and len(d_noka) >= 8:
+            death_by_noka.setdefault(d_noka, []).append(dr)
+        d_rm = (dr.no_rm or "").strip().upper()
+        if d_rm and d_rm not in {"-", "0"}:
+            death_by_rm.setdefault(d_rm, []).append(dr)
+
+    latest_sep_by_noka: Dict[str, str] = {}
+    latest_sep_by_rm: Dict[str, str] = {}
+    for c_item in sorted(claims, key=lambda x: ((x.tgl_pulang or x.tgl_masuk or ""), x.id)):
+        ck_noka = re.sub(r"\s+", "", c_item.no_kartu or "")
+        if ck_noka and "*" not in ck_noka and len(ck_noka) >= 8:
+            latest_sep_by_noka[ck_noka] = c_item.no_sep
+        ck_rm = (c_item.no_rm or "").strip().upper()
+        if ck_rm and ck_rm not in {"-", "0"}:
+            latest_sep_by_rm[ck_rm] = c_item.no_sep
 
     # Clear old validation results for target scope
     del_q = db.query(ValidationResult).filter(ValidationResult.facility_id == facility_id)
@@ -793,7 +1306,7 @@ def run_all_validations(
 
     for c in claims:
         eff_p = c.periode
-        v = visit_by_sep.get(c.no_sep)
+        v = visit_by_sep.get(c.no_sep) or visit_by_sep_norm.get((c.no_sep or "").strip().upper())
         mr = mr_checks.get(c.no_sep)
         dm = doc_matches.get(c.no_sep)
         diag_u = (c.icd10_utama or "").upper()
@@ -849,6 +1362,177 @@ def run_all_validations(
                         active_rules["KK-004"].saran_perbaikan,
                         claim=c, visit=v,
                     )
+
+            all_diags_kk = [d for d in ([diag_u] + sek) if d]
+            ctx_low = _claim_context_text(c, v, mr)
+
+            if rule_on("KK-005") and all_diags_kk:
+                combo_hits = _eval_ba_combo_exclusions(all_diags_kk)
+                if combo_hits:
+                    pairs_str = "; ".join(p for p, _ in combo_hits)
+                    reasons_str = " ".join(m for _, m in combo_hits)
+                    _add_finding(
+                        findings, facility_id, eff_p, "kaidah-koding", rule_sev("KK-005", "tinggi"),
+                        "KK-005",
+                        f"Kode gabungan / eksklusi ICD-10 tidak boleh dipisah ({pairs_str})",
+                        f"Klaim {c.no_sep} ({c.nama_pasien}): {reasons_str}",
+                        active_rules["KK-005"].saran_perbaikan,
+                        claim=c, visit=v,
+                        metadata={"referensi_regulasi": DEFAULT_REG_REFS["KK-005"], "pairs": [p for p, _ in combo_hits]},
+                    )
+
+            if rule_on("KK-006") and all_diags_kk:
+                dm_codes = [d for d in all_diags_kk if d.startswith(("E10", "E11", "E12", "E13", "E14"))]
+                ihd_codes = [d for d in all_diags_kk if d.startswith(("I20", "I21", "I22", "I23", "I24", "I25"))]
+                dm_unspec_comp = [d for d in dm_codes if d.endswith(".8")]
+                if dm_codes and ihd_codes:
+                    _add_finding(
+                        findings, facility_id, eff_p, "kaidah-koding", rule_sev("KK-006", "tinggi"),
+                        "KK-006",
+                        f"Kombinasi DM ({', '.join(dm_codes)}) dan Penyakit Jantung Iskemik ({', '.join(ihd_codes)})",
+                        f"Klaim {c.no_sep}: Jika Penyakit Jantung Iskemik adalah komplikasi DM maka gunakan E11.6 dan I20-I25 tidak dikode terpisah; jika tidak berhubungan maka gunakan I20-I25 dan E11.9 (BA 2023 No. 1).",
+                        active_rules["KK-006"].saran_perbaikan,
+                        claim=c, visit=v, metadata={"referensi_regulasi": DEFAULT_REG_REFS["KK-006"]},
+                    )
+                elif dm_unspec_comp:
+                    has_comp_support = any(
+                        d.startswith(("N18", "N08", "H36", "G63", "G59", "I79", "L97", "M14"))
+                        for d in sek
+                    ) or any(
+                        k in ctx_low
+                        for k in ("komplikasi", "nefropati", "neuropati", "retinopati", "ulkus", "gangren", "ketoasidosis")
+                    )
+                    if not has_comp_support:
+                        _add_finding(
+                            findings, facility_id, eff_p, "kaidah-koding", rule_sev("KK-006", "tinggi"),
+                            "KK-006",
+                            f"DM komplikasi tidak spesifik ({', '.join(dm_unspec_comp)}) tanpa pendukung komplikasi",
+                            f"Klaim {c.no_sep}: Kode {', '.join(dm_unspec_comp)} tidak disertai diagnosis/penunjang komplikasi DM; sesuai BA Edisi 2 No. 1 dikoreksi ke .9 (E11.9).",
+                            active_rules["KK-006"].saran_perbaikan,
+                            claim=c, visit=v, metadata={"referensi_regulasi": DEFAULT_REG_REFS["KK-006"]},
+                        )
+
+            if rule_on("KK-007") and diag_u.startswith("P03.4") and sek:
+                _add_finding(
+                    findings, facility_id, eff_p, "kaidah-koding", rule_sev("KK-007", "tinggi"),
+                    "KK-007",
+                    "Kode P03.4 tidak boleh menjadi diagnosis utama",
+                    f"Klaim {c.no_sep} ({c.nama_pasien}) menempatkan P03.4 sebagai diagnosis utama padahal terdapat kondisi lain pada bayi ({', '.join(sek)}).",
+                    active_rules["KK-007"].saran_perbaikan,
+                    claim=c, visit=v, metadata={"referensi_regulasi": DEFAULT_REG_REFS["KK-007"]},
+                )
+
+            if rule_on("KK-008") and any(d.startswith("M84.0") for d in all_diags_kk):
+                fx_hits = [d for d in all_diags_kk if d.startswith(FRACTURE_CH19_PREFIXES)]
+                if fx_hits:
+                    _add_finding(
+                        findings, facility_id, eff_p, "kaidah-koding", rule_sev("KK-008", "tinggi"),
+                        "KK-008",
+                        f"M84.0 (Nonunion/Malunion) dikode bersama fraktur Bab XIX ({', '.join(fx_hits)})",
+                        f"Klaim {c.no_sep}: Kode M84.0- dan fraktur akut ({', '.join(fx_hits)}) saling mengecualikan pada ICD-10 (BA 2023 No. 28).",
+                        active_rules["KK-008"].saran_perbaikan,
+                        claim=c, visit=v, metadata={"referensi_regulasi": DEFAULT_REG_REFS["KK-008"]},
+                    )
+
+            if rule_on("KK-009") and all_diags_kk:
+                has_obs = any(d.startswith(("O", "Z37")) for d in all_diags_kk)
+                has_sc = any(p.startswith("74.") for p in procs) or any(d.startswith("O82") for d in all_diags_kk)
+                obs_issues: List[str] = []
+                if any(d.startswith("O34.2") for d in all_diags_kk) and not has_sc and (
+                    any(p.startswith("73.5") for p in procs)
+                    or any(d.startswith(("O80", "Z37")) for d in all_diags_kk)
+                    or any(k in ctx_low for k in ("persalinan normal", "partus spontan", "pervaginam", "vaginal"))
+                ):
+                    obs_issues.append("Persalinan normal pasca SC harus dikode O75.7, bukan O34.2 (BA 2023 No. 2)")
+                if has_obs and any(d.startswith("N17") for d in all_diags_kk):
+                    obs_issues.append("Gagal ginjal akut paska persalinan harus dikode O90.4, bukan N17.- (BA 2023 No. 4)")
+                if has_obs and any(d.startswith("R57") for d in all_diags_kk):
+                    obs_issues.append("Syok pada/paska persalinan harus dikode O75.1, bukan R57.- (BA 2023 No. 5, 25)")
+                if any(d.startswith("O15.1") for d in all_diags_kk) and "impending" in ctx_low:
+                    obs_issues.append("Impending eklamsia menggunakan O14.1 (Severe pre-eclampsia), bukan O15.1 (BA 2023 No. 27)")
+                if obs_issues:
+                    _add_finding(
+                        findings, facility_id, eff_p, "kaidah-koding", rule_sev("KK-009", "tinggi"),
+                        "KK-009",
+                        "Ketidaksesuaian kode diagnosis obstetri / persalinan (BA 2023)",
+                        f"Klaim {c.no_sep}: {'; '.join(obs_issues)}.",
+                        active_rules["KK-009"].saran_perbaikan,
+                        claim=c, visit=v, metadata={"referensi_regulasi": DEFAULT_REG_REFS["KK-009"]},
+                    )
+
+            if rule_on("KK-010") and all_diags_kk:
+                neo_issues: List[str] = []
+                if diag_u.startswith("P07.1") and any(d.startswith("P22.0") for d in sek) and (
+                    (c.ventilator_jam or 0) > 0 or any(p.startswith(("96.7", "93.90")) for p in procs)
+                ):
+                    neo_issues.append("P07.1 dikode sebagai DU dengan P22.0 di sekunder disertai ventilator/CPAP; jika P22.0 ada sejak masuk, P22.0 menjadi DU (sumber daya terbesar, BA 2023 No. 26)")
+                if any(d.startswith("P21.0") for d in all_diags_kk) and re.search(r"apgar[^\d]{0,15}[4-7]\b", ctx_low):
+                    neo_issues.append("Kode P21.0 (Asfiksia berat, Apgar 0-3) tidak sesuai dengan skor Apgar 4-7 pada catatan klinis (seharusnya P21.1, BA 2023 No. 34)")
+                if neo_issues:
+                    _add_finding(
+                        findings, facility_id, eff_p, "kaidah-koding", rule_sev("KK-010", "sedang"),
+                        "KK-010",
+                        "Verifikasi kaidah koding neonatal (P22.0 / P21.0)",
+                        f"Klaim {c.no_sep}: {'; '.join(neo_issues)}.",
+                        active_rules["KK-010"].saran_perbaikan,
+                        claim=c, visit=v, metadata={"referensi_regulasi": DEFAULT_REG_REFS["KK-010"]},
+                    )
+
+            if rule_on("KK-011") and c.jenis_rawat == "RJ" and "kontrol" in ctx_low:
+                is_newborn_under7 = 0 < (c.umur_hari or 0) < 7
+                if is_newborn_under7 and not diag_u.startswith("P96.8"):
+                    _add_finding(
+                        findings, facility_id, eff_p, "kaidah-koding", rule_sev("KK-011", "sedang"),
+                        "KK-011",
+                        f"Kontrol bayi usia < 7 hari memakai DU {diag_u} (seharusnya P96.8)",
+                        f"Klaim RJ {c.no_sep}: Kunjungan kontrol neonatus < 7 hari menggunakan P96.8 sebagai diagnosis utama (BA 2023 No. 24).",
+                        active_rules["KK-011"].saran_perbaikan,
+                        claim=c, visit=v, metadata={"referensi_regulasi": DEFAULT_REG_REFS["KK-011"]},
+                    )
+                elif not is_newborn_under7 and diag_u and not diag_u.startswith("Z"):
+                    _add_finding(
+                        findings, facility_id, eff_p, "kaidah-koding", rule_sev("KK-011", "sedang"),
+                        "KK-011",
+                        f"Kunjungan kontrol RJTL tidak memakai kode Z ({diag_u})",
+                        f"Klaim RJ {c.no_sep} ({c.nama_pasien}) terindikasi kunjungan kontrol ulang namun diagnosis utama masih {diag_u}, bukan kode Z (mis. Z09.8) (BA 2023 No. 24).",
+                        active_rules["KK-011"].saran_perbaikan,
+                        claim=c, visit=v, metadata={"referensi_regulasi": DEFAULT_REG_REFS["KK-011"]},
+                    )
+
+            if rule_on("KK-012") and any(p.startswith("84.91") for p in procs):
+                _add_finding(
+                    findings, facility_id, eff_p, "kaidah-koding", rule_sev("KK-012", "tinggi"),
+                    "KK-012",
+                    "Prosedur amputasi jari dikode 84.91 (tidak spesifik lokasi)",
+                    f"Klaim {c.no_sep} menggunakan kode 84.91 (Amputation, NOS). Gunakan kode spesifik: 84.01 (jari tangan), 84.02 (ibu jari tangan), atau 84.11 (jari kaki) (BA Edisi 2 No. 4).",
+                    active_rules["KK-012"].saran_perbaikan,
+                    claim=c, visit=v, metadata={"referensi_regulasi": DEFAULT_REG_REFS["KK-012"]},
+                )
+
+            if rule_on("KK-013") and procs:
+                proc_issues = _eval_ba_icd9_rules(c, all_diags_kk, procs, ctx_low)
+                if proc_issues:
+                    codes_hit = ", ".join(code for code, _ in proc_issues)
+                    msgs_hit = " ".join(msg for _, msg in proc_issues)
+                    _add_finding(
+                        findings, facility_id, eff_p, "kaidah-koding", rule_sev("KK-013", "tinggi"),
+                        "KK-013",
+                        f"Prosedur ICD-9-CM ({codes_hit}) tidak sesuai BA Kesepakatan 2023",
+                        f"Klaim {c.no_sep}: {msgs_hit}",
+                        active_rules["KK-013"].saran_perbaikan,
+                        claim=c, visit=v, metadata={"referensi_regulasi": DEFAULT_REG_REFS["KK-013"], "procs": [code for code, _ in proc_issues]},
+                    )
+
+            if rule_on("KK-014") and any(d.startswith(("U07.1", "U07.2")) for d in all_diags_kk):
+                covid_codes = [d for d in all_diags_kk if d.startswith(("U07.1", "U07.2"))]
+                _add_finding(
+                    findings, facility_id, eff_p, "kaidah-koding", rule_sev("KK-014", "tinggi"),
+                    "KK-014",
+                    f"Kode COVID-19 {', '.join(covid_codes)} perlu disesuaikan aturan masa endemi",
+                    f"Klaim {c.no_sep} masih memakai {', '.join(covid_codes)}. Pada masa endemi JKN, gunakan B34.2 (konfirmasi), Z03.8 (suspek/probable), P39.8 (bayi baru lahir positif), atau P96.8 (bayi baru lahir suspek) (BA Edisi 2 No. 12).",
+                    active_rules["KK-014"].saran_perbaikan,
+                    claim=c, visit=v, metadata={"referensi_regulasi": DEFAULT_REG_REFS["KK-014"]},
+                )
 
         # 2. BA KESEPAKATAN
         if "ba-kesepakatan" in allowed_cats:
@@ -940,6 +1624,189 @@ def run_all_validations(
                         f"Klaim {c.no_sep} memiliki masalah purifikasi: {', '.join(missing_fields)}.",
                         active_rules["PUR-003"].saran_perbaikan,
                         claim=c, visit=v,
+                    )
+
+            if rule_on("PUR-004") and v and _dates_differ(c.tgl_masuk, v.tgl_sep):
+                diff_days = _date_diff_days(c.tgl_masuk, v.tgl_sep)
+                rujukan_kontrol = _extract_vclaim_rujukan_kontrol(v)
+                noka_c = (c.no_kartu or "").strip()
+                noka_v = (v.no_kartu or "").strip()
+                diff_label = f" (selisih {diff_days} hari)" if diff_days is not None else ""
+                _add_finding(
+                    findings,
+                    facility_id,
+                    eff_p,
+                    "purifikasi",
+                    rule_sev("PUR-004", "tinggi"),
+                    "PUR-004",
+                    f"Tanggal SEP Berbeda (E-Klaim {c.tgl_masuk} vs V-Claim {v.tgl_sep})",
+                    (
+                        f"Pada SEP {c.no_sep}{diff_label}: Data E-Klaim (No. Kartu {noka_c or '-'}) mencatat "
+                        f"Tanggal Masuk (MRS) {c.tgl_masuk or '-'} dan Tanggal Keluar (KRS) {c.tgl_pulang or '-'} ({c.jenis_rawat or '-'}), "
+                        f"sedangkan Data V-Claim BPJS Kesehatan (No. Kartu {noka_v or '-'}) mencatat Tanggal SEP {v.tgl_sep or '-'} "
+                        f"({rujukan_kontrol})."
+                    ),
+                    active_rules["PUR-004"].saran_perbaikan,
+                    claim=c,
+                    visit=v,
+                    metadata={
+                        "referensi_regulasi": DEFAULT_REG_REFS["PUR-004"],
+                        "comparison": {
+                            "eklaim": {
+                                "no_sep": c.no_sep or "-",
+                                "no_kartu": noka_c or "-",
+                                "tgl_masuk": c.tgl_masuk or "-",
+                                "tgl_pulang": c.tgl_pulang or "-",
+                                "jenis_rawat": c.jenis_rawat or "-",
+                            },
+                            "vclaim": {
+                                "no_sep": v.no_sep or "-",
+                                "no_kartu": noka_v or "-",
+                                "tgl_sep": v.tgl_sep or "-",
+                                "tgl_pulang": v.tgl_pulang or "-",
+                                "poli_tujuan": v.poli_tujuan or "-",
+                                "status_rujukan_kontrol": rujukan_kontrol,
+                            },
+                            "selisih_hari": diff_days,
+                            "no_kartu_sama": bool(noka_c and noka_v and noka_c == noka_v),
+                        },
+                    },
+                )
+
+            if rule_on("PUR-005"):
+                c_sep_norm = (c.no_sep or "").strip().upper()
+                c_noka_clean = re.sub(r"\s+", "", c.no_kartu or "")
+                c_rm_norm = (c.no_rm or "").strip().upper()
+
+                matched_death: Optional[VclaimDeathRecord] = death_by_sep.get(c_sep_norm)
+                if not matched_death and c_noka_clean in death_by_noka:
+                    latest_noka_sep = latest_sep_by_noka.get(c_noka_clean)
+                    matched_death = next(
+                        (
+                            dr for dr in death_by_noka[c_noka_clean]
+                            if _death_record_matches_claim(dr, c, latest_noka_sep)
+                        ),
+                        None,
+                    )
+                if not matched_death and c_rm_norm in death_by_rm:
+                    latest_rm_sep = latest_sep_by_rm.get(c_rm_norm)
+                    matched_death = next(
+                        (
+                            dr for dr in death_by_rm[c_rm_norm]
+                            if _death_record_matches_claim(dr, c, latest_rm_sep)
+                        ),
+                        None,
+                    )
+
+                ek_raw_cara = ""
+                if isinstance(c.raw_data, dict):
+                    ek_raw_cara = str(
+                        c.raw_data.get("DISCHARGE_STATUS")
+                        or c.raw_data.get("cara_pulang")
+                        or c.raw_data.get("status_pulang")
+                        or ""
+                    ).strip()
+                ek_dead = _is_meninggal_text(c.cara_pulang or "") or _is_meninggal_text(ek_raw_cara)
+                ek_cara_lbl = (c.cara_pulang or ek_raw_cara or "-").strip()
+
+                vc_visit_dead, vc_visit_lbl, vc_visit_tgl_men = (
+                    _extract_vclaim_visit_status(v) if v else (None, "", "")
+                )
+                vc_death_dead = False
+                if matched_death:
+                    md_stat = (matched_death.status_pulang or "Meninggal").strip()
+                    vc_death_dead = _is_meninggal_text(md_stat) or bool((matched_death.tgl_meninggal or "").strip())
+
+                vc_dead = (matched_death is not None and vc_death_dead) or (vc_visit_dead is True)
+                claim_month = (c.tgl_masuk or "")[:7]
+                has_death_dataset_for_claim = bool(death_records) and (
+                    not periode
+                    or eff_p in death_periods
+                    or (claim_month and claim_month in death_periods)
+                )
+                vc_known_non_dead = (not vc_dead) and (
+                    (vc_visit_dead is False) or has_death_dataset_for_claim
+                )
+
+                rme_dead, rme_lbl = _extract_rme_meninggal(mr)
+
+                mismatch_reasons: List[str] = []
+                if vc_dead and not ek_dead:
+                    mismatch_reasons.append(
+                        "V-Claim / Data Meninggal mencatat pasien meninggal, namun discharge status di E-Klaim/Grouper belum diubah ke Meninggal"
+                    )
+                if (ek_dead or rme_dead is True) and vc_known_non_dead:
+                    sumber_rs = "E-Klaim & RME" if (ek_dead and rme_dead is True) else ("E-Klaim/Grouper" if ek_dead else "RME RS")
+                    vc_ket = vc_visit_lbl or "tidak tercantum pada Data Meninggal V-Claim"
+                    mismatch_reasons.append(
+                        f"{sumber_rs} mencatat pasien meninggal, namun data V-Claim / kepesertaan belum selaras ({vc_ket})"
+                    )
+                if rme_dead is True and not ek_dead and not vc_dead:
+                    mismatch_reasons.append(
+                        "RME rumah sakit mencatat pasien meninggal, namun discharge status di E-Klaim/Grouper belum diubah ke Meninggal"
+                    )
+
+                if mismatch_reasons:
+                    vc_sumber = (
+                        "Data Meninggal V-Claim + Kunjungan V-Claim"
+                        if (matched_death and v)
+                        else ("Data Meninggal V-Claim" if matched_death else "V-Claim Kunjungan")
+                    )
+                    vc_status_show = (
+                        (matched_death.status_pulang or "Meninggal")
+                        if matched_death
+                        else (vc_visit_lbl or ("Belum tercatat di Data Meninggal V-Claim" if has_death_dataset_for_claim else "-"))
+                    )
+                    vc_tgl_men_show = (
+                        (matched_death.tgl_meninggal or matched_death.tgl_pulang or "-")
+                        if matched_death
+                        else (vc_visit_tgl_men or "-")
+                    )
+                    vc_kepesertaan_show = (
+                        (matched_death.status_kepesertaan or matched_death.penyebab_atau_ket or "-")
+                        if matched_death
+                        else ((v.status_klaim if v else "") or "-")
+                    )
+                    _add_finding(
+                        findings,
+                        facility_id,
+                        eff_p,
+                        "purifikasi",
+                        rule_sev("PUR-005", "kritis"),
+                        "PUR-005",
+                        f"Status Pulang Tidak Sesuai ({c.no_sep})",
+                        (
+                            f"SEP {c.no_sep} ({c.nama_pasien}): {'; '.join(mismatch_reasons)}. "
+                            f"E-Klaim Cara Pulang: {ek_cara_lbl}"
+                            f"{' | RME: ' + rme_lbl if rme_lbl else ''} | "
+                            f"V-Claim: {vc_status_show}"
+                            f"{' (Tgl Meninggal: ' + vc_tgl_men_show + ')' if vc_tgl_men_show != '-' else ''}."
+                        ),
+                        active_rules["PUR-005"].saran_perbaikan,
+                        claim=c,
+                        visit=v,
+                        metadata={
+                            "referensi_regulasi": DEFAULT_REG_REFS["PUR-005"],
+                            "comparison": {
+                                "mismatch_label": "Status Pulang Tidak Selaras",
+                                "eklaim": {
+                                    "no_sep": c.no_sep or "-",
+                                    "no_kartu": c.no_kartu or "-",
+                                    "cara_pulang": ek_cara_lbl,
+                                    "tgl_masuk": c.tgl_masuk or "-",
+                                    "tgl_pulang": c.tgl_pulang or "-",
+                                    "status_rme": rme_lbl or ("Meninggal" if rme_dead else "Tidak terdeteksi keterangan meninggal di RME"),
+                                },
+                                "vclaim": {
+                                    "no_sep": (matched_death.no_sep if matched_death and matched_death.no_sep else (v.no_sep if v else "-")),
+                                    "no_kartu": (matched_death.no_kartu if matched_death and matched_death.no_kartu else (v.no_kartu if v else "-")),
+                                    "status_pulang": vc_status_show,
+                                    "tgl_meninggal": vc_tgl_men_show,
+                                    "status_kepesertaan": vc_kepesertaan_show,
+                                    "sumber_data": vc_sumber,
+                                },
+                            },
+                        },
                     )
 
         # 4. INDIKASI PENDING
@@ -1221,7 +2088,7 @@ def run_all_validations(
     # Check V-Claim visits without E-Klaim
     if "indikasi-pending" in allowed_cats and rule_on("PND-002"):
         for v in visits:
-            if v.no_sep not in claim_by_sep:
+            if v.no_sep not in claim_by_sep and (v.no_sep or "").strip().upper() not in claim_by_sep_norm:
                 _add_finding(
                     findings, facility_id, v.periode, "indikasi-pending", rule_sev("PND-002", "sedang"),
                     "PND-002",
@@ -1431,6 +2298,7 @@ def run_all_validations(
         check_nokartu_nik = bool(cond.get("check_nokartu_nik"))
         check_missing_dpjp = bool(cond.get("check_missing_dpjp"))
         check_zero_tarif = bool(cond.get("check_zero_tarif"))
+        check_tgl_sep_mismatch = bool(cond.get("check_tgl_sep_mismatch"))
 
         # Indikasi Pending specific
         require_vclaim = bool(cond.get("require_vclaim"))
@@ -1461,7 +2329,7 @@ def run_all_validations(
             min_los is not None, max_los is not None, min_icu_days is not None,
             jenis_ruang_intensif, min_vent_hours is not None, cara_pulang_filter, keyword,
             exact_sep_len is not None, validate_sep_prefix, check_hak_kelas_mismatch,
-            check_billing_completeness, check_nokartu_nik, check_missing_dpjp, check_zero_tarif,
+            check_billing_completeness, check_nokartu_nik, check_missing_dpjp, check_zero_tarif, check_tgl_sep_mismatch,
             require_vclaim, require_pdf_complete, check_diag_mismatch, check_date_mismatch,
             check_dpjp_signature, check_kll_kak, bool(required_rm_docs),
             readmission_days is not None, min_tarif_ratio > 0, min_tarif_rs > 0,
@@ -1626,6 +2494,8 @@ def run_all_validations(
                     pur_issues.append("Nama DPJP kosong")
                 if check_zero_tarif and ((c.tarif_inacbg or 0) <= 0 or (c.tarif_rs or 0) <= 0):
                     pur_issues.append("Tarif INA-CBG / Tarif RS bernilai 0")
+                if check_tgl_sep_mismatch and v and _dates_differ(c.tgl_masuk, v.tgl_sep):
+                    pur_issues.append(f"Tanggal Masuk E-Klaim ({c.tgl_masuk}) berbeda dengan Tanggal SEP V-Claim ({v.tgl_sep})")
                 if not pur_issues:
                     continue
 

@@ -10,7 +10,7 @@ import {
   useReactTable,
 } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowUpDown } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
 
 interface VirtualizedDataTableProps<T> {
   data: T[];
@@ -67,23 +67,50 @@ export function VirtualizedDataTable<T>({
           <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-600">
             {table.getHeaderGroups().map((hg) => (
               <tr key={hg.id}>
-                {hg.headers.map((header) => (
-                  <th
-                    key={header.id}
-                    onClick={header.column.getToggleSortingHandler()}
-                    className="cursor-pointer select-none whitespace-nowrap px-4 py-3 hover:bg-slate-100"
-                  >
-                    <div className="flex items-center gap-1.5">
-                      {flexRender(
-                        header.column.columnDef.header,
-                        header.getContext()
+                {hg.headers.map((header) => {
+                  const canSort = header.column.getCanSort();
+                  const sorted = header.column.getIsSorted();
+                  const ariaSort =
+                    sorted === "asc"
+                      ? "ascending"
+                      : sorted === "desc"
+                      ? "descending"
+                      : canSort
+                      ? "none"
+                      : undefined;
+                  return (
+                    <th
+                      key={header.id}
+                      aria-sort={ariaSort}
+                      className="whitespace-nowrap px-4 py-3"
+                    >
+                      {canSort ? (
+                        <button
+                          type="button"
+                          onClick={header.column.getToggleSortingHandler()}
+                          className="inline-flex w-full items-center gap-1.5 rounded text-left font-semibold uppercase tracking-wide text-slate-700 hover:text-slate-900"
+                        >
+                          {flexRender(
+                            header.column.columnDef.header,
+                            header.getContext()
+                          )}
+                          {sorted === "asc" ? (
+                            <ArrowUp className="h-3.5 w-3.5 text-bpjs-700" aria-hidden="true" />
+                          ) : sorted === "desc" ? (
+                            <ArrowDown className="h-3.5 w-3.5 text-bpjs-700" aria-hidden="true" />
+                          ) : (
+                            <ArrowUpDown className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                          )}
+                        </button>
+                      ) : (
+                        flexRender(
+                          header.column.columnDef.header,
+                          header.getContext()
+                        )
                       )}
-                      {header.column.getCanSort() && (
-                        <ArrowUpDown className="h-3.5 w-3.5 text-slate-400" />
-                      )}
-                    </div>
-                  </th>
-                ))}
+                    </th>
+                  );
+                })}
               </tr>
             ))}
           </thead>
@@ -92,7 +119,7 @@ export function VirtualizedDataTable<T>({
               <tr>
                 <td
                   colSpan={columns.length}
-                  className="px-4 py-12 text-center text-slate-500"
+                  className="px-4 py-12 text-center text-slate-600"
                 >
                   {emptyMessage}
                 </td>
@@ -109,10 +136,18 @@ export function VirtualizedDataTable<T>({
                   return (
                     <tr
                       key={row.id}
+                      tabIndex={onRowClick ? 0 : undefined}
                       onClick={() => onRowClick?.(row.original)}
+                      onKeyDown={(e) => {
+                        if (!onRowClick) return;
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          onRowClick(row.original);
+                        }
+                      }}
                       className={
                         onRowClick
-                          ? "cursor-pointer hover:bg-bpjs-50/60 transition-colors"
+                          ? "cursor-pointer transition-colors hover:bg-bpjs-50/60 focus-visible:bg-bpjs-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-bpjs-600"
                           : "hover:bg-slate-50"
                       }
                     >

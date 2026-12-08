@@ -22,7 +22,92 @@ ICD10_RULES: List[Tuple[List[str], str, str]] = [
     (["pneumonia", "bronkopneumonia"], "J18.9", "Pneumonia, unspecified"),
     (["sepsis", "septicemia"], "A41.9", "Sepsis, unspecified"),
     (["hipertensi", "hypertension", "ht"], "I10", "Essential (primary) hypertension"),
-    (["nefropati diabetik", "dm dengan komplikasi ginjal"], "E11.2", "Type 2 diabetes mellitus with kidney complications"),
+    (
+        [
+            "dm neuropati",
+            "neuropati diabetik",
+            "polineuropati diabetik",
+            "diabetic neuropathy",
+            "diabetic polyneuropathy",
+            "dm dengan neuropati",
+            "diabetes neuropati",
+        ],
+        "E11.4† G63.2*",
+        "Type 2 diabetes mellitus with neurological complications (diabetic polyneuropathy)",
+    ),
+    (
+        [
+            "dm retinopati",
+            "retinopati diabetik",
+            "diabetic retinopathy",
+            "dm dengan retinopati",
+            "diabetes retinopati",
+        ],
+        "E11.3† H36.0*",
+        "Type 2 diabetes mellitus with ophthalmic complications (diabetic retinopathy)",
+    ),
+    (
+        [
+            "dm katarak",
+            "katarak diabetik",
+            "diabetic cataract",
+            "dm dengan katarak",
+        ],
+        "E11.3† H28.0*",
+        "Type 2 diabetes mellitus with ophthalmic complications (diabetic cataract)",
+    ),
+    (
+        [
+            "dm nefropati",
+            "nefropati diabetik",
+            "diabetic nephropathy",
+            "dm dengan komplikasi ginjal",
+            "dm dengan nefropati",
+        ],
+        "E11.2† N08.3*",
+        "Type 2 diabetes mellitus with renal complications (glomerular disorders in diabetes)",
+    ),
+    (
+        [
+            "dm angiopati",
+            "angiopati diabetik",
+            "diabetic angiopathy",
+            "angiopati perifer diabetik",
+        ],
+        "E11.5† I79.2*",
+        "Type 2 diabetes mellitus with peripheral circulatory complications (diabetic angiopathy)",
+    ),
+    (
+        [
+            "tb meningitis",
+            "meningitis tb",
+            "meningitis tuberkulosis",
+            "tuberculous meningitis",
+        ],
+        "A17.0† G01*",
+        "Tuberculous meningitis",
+    ),
+    (
+        [
+            "spondylitis tb",
+            "spondilitis tb",
+            "tb tulang belakang",
+            "pott disease",
+        ],
+        "A18.0† M49.0*",
+        "Tuberculosis of spine",
+    ),
+    (
+        [
+            "anemia pada ckd",
+            "anemia renal",
+            "anemia penyakit kronis",
+            "anemia on ckd",
+            "anemia ec ckd",
+        ],
+        "N18.9† D63.8*",
+        "Anaemia in chronic kidney disease",
+    ),
     (["diabetes mellitus", "diabetes", "dm tipe 2", "dm ii", "dm type 2", "dm", "hiperglikemia"], "E11.9", "Type 2 diabetes mellitus without complications"),
     (["lower abdominal pain", "nyeri perut bawah", "nyeri abdomen", "abdominal pain", "nyeri perut"], "R10.4", "Other and unspecified abdominal pain"),
     (["nyeri epigastrium", "epigastric pain"], "R10.1", "Pain localized to upper abdomen"),
@@ -209,14 +294,33 @@ def _suggest_icd10_single_segment(
     found: List[Dict[str, str]] = []
     seen_codes = set()
 
-    # 1. Explicit ICD-10 code already written in text
-    for m in re.finditer(r"\b([A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,2})?)\b", seg.upper()):
-        code = m.group(1)
+    # 1. Explicit ICD-10 code already written in text (including dagger † / + and asterisk *)
+    explicit_tokens: List[str] = []
+    for m in re.finditer(r"\b([A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,2})?(?:[†+*])?)(?![A-Z0-9])", seg.upper()):
+        tok = m.group(1)
+        if tok.endswith("+"):
+            tok = tok[:-1] + "†"
+        explicit_tokens.append(tok)
+
+    # Combine adjacent dagger + asterisk explicit pair (e.g. E11.4† G63.2*) into one dual code string
+    merged_explicit: List[str] = []
+    i = 0
+    while i < len(explicit_tokens):
+        cur = explicit_tokens[i]
+        if cur.endswith("†") and i + 1 < len(explicit_tokens) and explicit_tokens[i + 1].endswith("*"):
+            merged_explicit.append(f"{cur} {explicit_tokens[i + 1]}")
+            i += 2
+        else:
+            merged_explicit.append(cur)
+            i += 1
+
+    for code in merged_explicit:
         if code not in seen_codes:
             seen_codes.add(code)
+            base_lookup = code.split()[0].rstrip("†+*")
             found.append({
                 "kode": code,
-                "deskripsi": ref_by_code.get(code, "Terdeteksi langsung di rekam medis"),
+                "deskripsi": ref_by_code.get(code) or ref_by_code.get(base_lookup) or "Terdeteksi langsung di rekam medis",
                 "sumber": "ekstrak",
             })
 
@@ -224,6 +328,15 @@ def _suggest_icd10_single_segment(
     low = seg.lower()
     for keywords, code, desc in ICD10_RULES:
         if any(re.search(rf"\b{re.escape(kw)}\b", low) if len(kw) <= 4 else kw in low for kw in keywords):
+            # Avoid appending generic standalone fallbacks when a more specific dagger/asterisk combination already matched
+            if code == "E11.9" and any(c.startswith(("E10", "E11", "E12", "E13", "E14")) for c in seen_codes):
+                continue
+            if code == "A15.0" and any(c.startswith(("A17", "A18")) for c in seen_codes):
+                continue
+            if code == "H26.9" and any("H28" in c for c in seen_codes):
+                continue
+            if code in {"N18.9", "D64.9"} and any("†" in c or "*" in c for c in seen_codes):
+                continue
             if code not in seen_codes:
                 seen_codes.add(code)
                 found.append({"kode": code, "deskripsi": ref_by_code.get(code, desc), "sumber": "kamus_ai"})
@@ -272,8 +385,8 @@ def suggest_icd9_for_text(
     seen_codes = set()
     ref_by_code = {r["kode"]: r["deskripsi"] for r in extra_refs} if extra_refs else {}
 
-    # 1. Explicit ICD-9 code already written in text (exclude money/dates via context)
-    for m in re.finditer(r"\b([0-9]{2}\.[0-9]{1,2})\b", src):
+    # 1. Explicit ICD-9-CM (+ IM) code already written in text
+    for m in re.finditer(r"\b([0-9]{2}\.[0-9]{1,3}(?:\.[0-9A-Z]{1,2})?)\b", src.upper()):
         code = m.group(1)
         if code not in seen_codes:
             seen_codes.add(code)
@@ -330,7 +443,7 @@ def build_koding_entry(
             return
         # Match ICD-9 against the procedure name itself (strip non-code parenthetical unit/doctor notes),
         # never the Poliklinik name, so clinic names like "Poli Rehab Medik" don't force 93.39.
-        clean_proc_name = re.sub(r"\s*\((?![0-9]{2}\.[0-9]{1,2}\))[^()]*\)", " ", nama).strip() or nama
+        clean_proc_name = re.sub(r"\s*\((?![0-9]{2}\.[0-9]{1,3}(?:\.[0-9A-Z]{1,2})?\))[^()]*\)", " ", nama).strip() or nama
         key = _tindakan_key(nama)
         if key in tind_index:
             # Prefer the more detailed variant (e.g. one carrying the doctor name)

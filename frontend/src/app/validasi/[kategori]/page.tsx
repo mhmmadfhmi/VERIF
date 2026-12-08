@@ -7,7 +7,10 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { AlertCircle, CheckCircle2, Download, Lightbulb, Search } from "lucide-react";
 import { API_BASE_URL, CATEGORY_META, apiFetch, getStoredToken } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
+import { DateRangePicker } from "@/components/ui/DateRangePicker";
 import { Card, QueryErrorState, SeverityBadge, StatusBadge } from "@/components/ui/Primitives";
+
+const MAX_VALIDASI_PER_PAGE = 20;
 
 interface ComparisonData {
   mismatch_label?: string;
@@ -61,17 +64,22 @@ export default function ValidasiKategoriPage() {
   const params = useParams<{ kategori: string }>();
   const kategori = params?.kategori || "kaidah-koding";
   const meta = CATEGORY_META[kategori];
-  const { user, periode } = useAuth();
+  const { user } = useAuth();
   const queryClient = useQueryClient();
 
+  const [tanggalAwal, setTanggalAwal] = useState("");
+  const [tanggalAkhir, setTanggalAkhir] = useState("");
   const [severity, setSeverity] = useState("all");
   const [statusFilter, setStatusFilter] = useState("all");
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [visibleCount, setVisibleCount] = useState(50);
+  const [page, setPage] = useState(0);
   const [exporting, setExporting] = useState(false);
   const [actionErr, setActionErr] = useState("");
   const canEdit = user?.role === "admin";
+  const hasFilter = Boolean(
+    tanggalAwal || tanggalAkhir || severity !== "all" || statusFilter !== "all" || search
+  );
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedSearch(search), 250);
@@ -79,15 +87,16 @@ export default function ValidasiKategoriPage() {
   }, [search]);
 
   useEffect(() => {
-    setVisibleCount(50);
-  }, [kategori, periode, severity, statusFilter, debouncedSearch]);
+    setPage(0);
+  }, [kategori, tanggalAwal, tanggalAkhir, severity, statusFilter, debouncedSearch]);
 
   async function handleExportExcel() {
     setActionErr("");
     setExporting(true);
     try {
       const qs = new URLSearchParams();
-      if (periode) qs.set("periode", periode);
+      if (tanggalAwal) qs.set("tanggal_awal", tanggalAwal);
+      if (tanggalAkhir) qs.set("tanggal_akhir", tanggalAkhir);
       if (severity !== "all") qs.set("severity", severity);
       if (statusFilter !== "all") qs.set("status_tindak_lanjut", statusFilter);
       if (search.trim()) qs.set("search", search.trim());
@@ -105,7 +114,11 @@ export default function ValidasiKategoriPage() {
       const objectUrl = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = objectUrl;
-      a.download = `validasi_${kategori}_${periode || "semua"}.xlsx`;
+      const dateTag =
+        tanggalAwal && tanggalAkhir && tanggalAwal !== tanggalAkhir
+          ? `${tanggalAwal}_sd_${tanggalAkhir}`
+          : tanggalAwal || tanggalAkhir || "semua";
+      a.download = `validasi_${kategori}_${dateTag}.xlsx`;
       a.click();
       URL.revokeObjectURL(objectUrl);
     } catch (err: unknown) {
@@ -123,17 +136,32 @@ export default function ValidasiKategoriPage() {
     total: number;
     items: ValidationFinding[];
   }>({
-    queryKey: ["validations", kategori, periode, severity, statusFilter, debouncedSearch],
+    queryKey: [
+      "validations",
+      kategori,
+      tanggalAwal,
+      tanggalAkhir,
+      severity,
+      statusFilter,
+      debouncedSearch,
+      page,
+    ],
     placeholderData: keepPreviousData,
     queryFn: () => {
       const qs = new URLSearchParams();
-      if (periode) qs.set("periode", periode);
+      if (tanggalAwal) qs.set("tanggal_awal", tanggalAwal);
+      if (tanggalAkhir) qs.set("tanggal_akhir", tanggalAkhir);
       if (severity !== "all") qs.set("severity", severity);
       if (statusFilter !== "all") qs.set("status_tindak_lanjut", statusFilter);
       if (debouncedSearch.trim()) qs.set("search", debouncedSearch.trim());
+      qs.set("limit", String(MAX_VALIDASI_PER_PAGE));
+      qs.set("offset", String(page * MAX_VALIDASI_PER_PAGE));
       return apiFetch(`/validations/${kategori}?${qs.toString()}`);
     },
   });
+  const displayedItems = (data?.items || []).slice(0, MAX_VALIDASI_PER_PAGE);
+  const totalMatching = data?.total ?? displayedItems.length;
+  const totalPages = Math.max(1, Math.ceil(totalMatching / MAX_VALIDASI_PER_PAGE));
 
   const statusMutation = useMutation({
     mutationFn: ({ id, status }: { id: number; status: string }) =>
@@ -225,8 +253,8 @@ export default function ValidasiKategoriPage() {
         ))}
       </nav>
 
-      <Card className="flex flex-wrap items-center gap-3 p-4">
-        <div className="relative min-w-[220px] flex-1">
+      <Card className="flex min-w-0 flex-wrap items-center gap-3 p-4">
+        <div className="relative w-full min-w-0 sm:min-w-[200px] sm:flex-1">
           <label htmlFor="validasi-search-input" className="sr-only">
             Cari temuan validasi
           </label>
@@ -237,7 +265,21 @@ export default function ValidasiKategoriPage() {
             placeholder="Cari No. SEP, pasien, kode aturan, atau penjelasan..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="min-h-[44px] w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm text-slate-900 focus-visible:border-bpjs-600 focus-visible:ring-2 focus-visible:ring-bpjs-600 sm:min-h-0"
+            className="min-h-[44px] w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm text-slate-900 focus-visible:border-bpjs-600 focus-visible:ring-2 focus-visible:ring-bpjs-600 sm:min-h-[36px] sm:py-1.5"
+          />
+        </div>
+        <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto">
+          <label htmlFor="validasi-date-range" className="shrink-0 text-xs font-medium text-slate-700">
+            Periode:
+          </label>
+          <DateRangePicker
+            triggerId="validasi-date-range"
+            startDate={tanggalAwal}
+            endDate={tanggalAkhir}
+            onChange={(s, e) => {
+              setTanggalAwal(s);
+              setTanggalAkhir(e);
+            }}
           />
         </div>
         <div>
@@ -248,7 +290,7 @@ export default function ValidasiKategoriPage() {
             id="validasi-severity-filter"
             value={severity}
             onChange={(e) => setSeverity(e.target.value)}
-            className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 sm:min-h-0"
+            className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 sm:min-h-[36px] sm:py-1.5"
           >
             <option value="all">Semua Keparahan</option>
             <option value="kritis">Kritis</option>
@@ -265,7 +307,7 @@ export default function ValidasiKategoriPage() {
             id="validasi-status-filter"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 sm:min-h-0"
+            className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 sm:min-h-[36px] sm:py-1.5"
           >
             <option value="all">Semua Status</option>
             <option value="baru">Baru</option>
@@ -274,6 +316,23 @@ export default function ValidasiKategoriPage() {
             <option value="diabaikan">Diabaikan</option>
           </select>
         </div>
+        {hasFilter && (
+          <button
+            type="button"
+            onClick={() => {
+              setSearch("");
+              setDebouncedSearch("");
+              setTanggalAwal("");
+              setTanggalAkhir("");
+              setSeverity("all");
+              setStatusFilter("all");
+              setPage(0);
+            }}
+            className="min-h-[44px] shrink-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 sm:min-h-[36px] sm:py-1.5"
+          >
+            Reset Filter
+          </button>
+        )}
       </Card>
 
       {isLoading ? (
@@ -298,7 +357,43 @@ export default function ValidasiKategoriPage() {
         </Card>
       ) : (
         <div className="space-y-3">
-          {(data?.items || []).slice(0, visibleCount).map((item) => (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+            <span>
+              Menampilkan{" "}
+              <strong className="tabular-nums text-slate-900">
+                {displayedItems.length}
+              </strong>{" "}
+              dari{" "}
+              <strong className="tabular-nums text-slate-900">
+                {totalMatching}
+              </strong>{" "}
+              temuan (maksimal {MAX_VALIDASI_PER_PAGE} data per halaman)
+            </span>
+            {totalPages > 1 && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={page === 0}
+                  onClick={() => setPage((p) => Math.max(0, p - 1))}
+                  className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Sebelumnya
+                </button>
+                <span className="font-medium tabular-nums text-slate-700">
+                  Hal. {page + 1} / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={page + 1 >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+                  className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Berikutnya
+                </button>
+              </div>
+            )}
+          </div>
+          {displayedItems.map((item) => (
             <Card key={item.id} className="p-5">
               <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
                 <div className="space-y-2">
@@ -521,17 +616,6 @@ export default function ValidasiKategoriPage() {
               </div>
             </Card>
           ))}
-          {(data?.items?.length || 0) > visibleCount && (
-            <div className="flex justify-center pt-2">
-              <button
-                type="button"
-                onClick={() => setVisibleCount((prev) => prev + 50)}
-                className="rounded-lg border border-slate-300 bg-white px-5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                Tampilkan 50 lagi (menampilkan {visibleCount} dari {data?.items.length})
-              </button>
-            </div>
-          )}
         </div>
       )}
     </div>

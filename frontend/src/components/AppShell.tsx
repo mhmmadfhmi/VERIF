@@ -85,15 +85,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         : "text-slate-700 hover:bg-slate-100 hover:text-slate-900"
     );
 
-  const showGlobalPeriodeFilter = ![
-    "/",
-    "/upload",
-    "/eklaim/import",
-    "/eklaim/claims",
-    "/vclaim/import",
-    "/vclaim/visits",
-    "/koding",
-  ].includes(pathname);
+  const showGlobalPeriodeFilter =
+    ![
+      "/",
+      "/upload",
+      "/eklaim/import",
+      "/eklaim/claims",
+      "/vclaim/import",
+      "/vclaim/visits",
+      "/koding",
+    ].includes(pathname) && !pathname.startsWith("/validasi");
 
   const sidebarContent = (
     <div className="flex h-full flex-col border-r border-slate-200 bg-white">
@@ -336,7 +337,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <div className="flex min-h-screen bg-slate-50">
+    <div className="flex min-h-screen w-full min-w-0 bg-slate-50">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-lg focus:bg-bpjs-700 focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-white focus:shadow-lg"
@@ -382,18 +383,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white/95 px-4 py-2.5 backdrop-blur sm:px-6">
-          <div className="flex items-center gap-3">
+          <div className="flex min-w-0 items-center gap-3">
             <button
               ref={mobileMenuBtnRef}
               type="button"
               onClick={() => setMobileOpen(true)}
               aria-label="Buka menu navigasi"
               aria-expanded={mobileOpen}
-              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100 lg:hidden"
+              className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-slate-300 p-1.5 text-slate-700 hover:bg-slate-100 lg:hidden"
             >
               <Menu className="h-5 w-5" aria-hidden="true" />
             </button>
-            <span className="text-xs font-medium text-slate-600 sm:text-sm">
+            <span className="min-w-0 break-words text-xs font-medium text-slate-600 sm:text-sm">
               Siklus Audit Klaim BPJS •{" "}
               <strong className="text-slate-900">{user.facility_nama}</strong>
             </span>
@@ -427,7 +428,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           )}
         </header>
 
-        <main id="main-content" tabIndex={-1} className="flex-1 p-4 sm:p-6 focus:outline-none">
+        <main id="main-content" tabIndex={-1} className="w-full min-w-0 flex-1 p-4 sm:p-6 focus:outline-none">
           {children}
         </main>
       </div>

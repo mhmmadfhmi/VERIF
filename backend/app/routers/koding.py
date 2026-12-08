@@ -3,7 +3,7 @@ import re
 from typing import Any, Dict, List, Optional
 import pandas as pd
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
-from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from pydantic import BaseModel
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
@@ -110,11 +110,21 @@ def _dictionary_stats(db: Session, facility_id: int) -> Dict[str, Any]:
         .scalar()
         or 0
     )
-    total_im = (
+    total_icd10_im = (
         db.query(func.count(IcdReference.id))
         .filter(
             IcdReference.facility_id == facility_id,
             IcdReference.sistem == "ICD10",
+            IcdReference.is_im == True,
+        )
+        .scalar()
+        or 0
+    )
+    total_icd9_im = (
+        db.query(func.count(IcdReference.id))
+        .filter(
+            IcdReference.facility_id == facility_id,
+            IcdReference.sistem == "ICD9",
             IcdReference.is_im == True,
         )
         .scalar()
@@ -131,7 +141,9 @@ def _dictionary_stats(db: Session, facility_id: int) -> Dict[str, Any]:
     return {
         "total_icd10": total_icd10,
         "total_icd9": total_icd9,
-        "total_im": total_im,
+        "total_icd10_im": total_icd10_im,
+        "total_icd9_im": total_icd9_im,
+        "total_im": total_icd10_im + total_icd9_im,
         "sources": sources,
     }
 
@@ -446,17 +458,93 @@ def _matches_koding_search(entry: Dict[str, Any], query: str) -> bool:
     )
 
 
-def _format_multi_lines(rows: List[Dict[str, Any]], text_key: str, code_key: str) -> tuple[str, str]:
-    multi = len(rows) > 1
-    texts: List[str] = []
-    codes: List[str] = []
-    for r in rows:
-        txt = (r.get(text_key) or "").strip() or "-"
-        poli = (r.get("poli") or "").strip()
-        texts.append(f"[{poli}] {txt}" if multi and poli else txt)
-        code_val = (r.get(code_key) or "").strip()
-        codes.append(code_val or ("-" if multi else ""))
-    return "\n".join(texts), "\n".join(codes)
+def _normalize_poli_key(val: str) -> str:
+    low = re.sub(r"\s+", " ", (val or "").strip().lower())
+    return re.sub(r"^(?:poli(?:klinik)?|instalasi)\s+", "", low).strip()
+
+
+def _expand_excel_rows_for_entry(idx: int, entry: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Expand each SEP into row-aligned Excel records (1 diagnosis/code pair per row; Konsul split per clinic)."""
+    poli_list = entry.get("poliklinik") or []
+    is_konsul = bool(entry.get("is_konsul"))
+    jenis_kunjungan = f"Konsul ({len(poli_list)} Poli)" if is_konsul else "Reguler"
+    diag_rows = entry.get("diagnosa_rows") or []
+    tind_rows = entry.get("tindakan_rows") or []
+
+    buckets: List[Dict[str, Any]] = []
+    exact_map: Dict[str, int] = {}
+    norm_map: Dict[str, int] = {}
+
+    def _ensure_bucket(poli_name: str) -> int:
+        clean_name = (poli_name or "").strip() or "-"
+        ex_key = clean_name.lower()
+        if ex_key in exact_map:
+            return exact_map[ex_key]
+        n_key = _normalize_poli_key(clean_name)
+        if n_key and n_key in norm_map:
+            return norm_map[n_key]
+        pos = len(buckets)
+        buckets.append({"poli": clean_name, "diags": [], "tinds": []})
+        exact_map[ex_key] = pos
+        if n_key and n_key not in norm_map:
+            norm_map[n_key] = pos
+        return pos
+
+    for d in diag_rows:
+        pos = _ensure_bucket(d.get("poli") or (poli_list[0] if poli_list else "-"))
+        buckets[pos]["diags"].append(d)
+
+    if not buckets and poli_list:
+        for p in poli_list:
+            _ensure_bucket(p)
+
+    single_clinic_mode = not is_konsul and len(buckets) == 1
+    for t in tind_rows:
+        t_poli = (t.get("poli") or "").strip()
+        ex_key = t_poli.lower()
+        n_key = _normalize_poli_key(t_poli)
+        if ex_key in exact_map:
+            pos = exact_map[ex_key]
+        elif n_key and n_key in norm_map:
+            pos = norm_map[n_key]
+        elif single_clinic_mode:
+            pos = 0
+        else:
+            pos = _ensure_bucket(t_poli or (poli_list[0] if poli_list else "-"))
+        buckets[pos]["tinds"].append(t)
+
+    if not buckets:
+        buckets.append({"poli": poli_list[0] if poli_list else "-", "diags": [], "tinds": []})
+
+    out_rows: List[Dict[str, Any]] = []
+    first_for_sep = True
+    for b in buckets:
+        diags = b["diags"]
+        tinds = b["tinds"]
+        count = max(len(diags), len(tinds), 1)
+        for i in range(count):
+            d = diags[i] if i < len(diags) else None
+            t = tinds[i] if i < len(tinds) else None
+            row_poli = (
+                (d.get("poli") or "").strip() if d else ""
+            ) or (
+                (t.get("poli") or "").strip() if t else ""
+            ) or b["poli"]
+            out_rows.append(
+                {
+                    "No": idx if first_for_sep else "",
+                    "Periode": entry.get("periode") or "",
+                    "No. SEP": entry.get("no_sep") or "",
+                    "Jenis Kunjungan": jenis_kunjungan,
+                    "Poliklinik": row_poli,
+                    "Diagnosa": (d.get("diagnosa") or "").strip() if d else "",
+                    "Kode ICD-10": (d.get("icd10") or "").strip() if d else "",
+                    "Tindakan": (t.get("tindakan") or "").strip() if t else "",
+                    "Kode ICD-9": (t.get("icd9") or "").strip() if t else "",
+                }
+            )
+            first_for_sep = False
+    return out_rows
 
 
 def _export_koding_excel(
@@ -508,28 +596,15 @@ def _export_koding_excel(
         else:
             entries = built
 
-    rows = []
+    rows: List[Dict[str, Any]] = []
+    sep_row_spans: List[tuple[int, int, List[Dict[str, Any]]]] = []
+    cur_excel_row = 2  # Row 1 is Excel header
     for idx, entry in enumerate(entries, start=1):
-        diag_text, icd10_text = _format_multi_lines(
-            entry.get("diagnosa_rows") or [], "diagnosa", "icd10"
-        )
-        tind_text, icd9_text = _format_multi_lines(
-            entry.get("tindakan_rows") or [], "tindakan", "icd9"
-        )
-        poli_list = entry.get("poliklinik") or []
-        rows.append(
-            {
-                "No": idx,
-                "Periode": entry.get("periode") or "",
-                "No. SEP": entry.get("no_sep") or "",
-                "Jenis Kunjungan": f"Konsul ({len(poli_list)} Poli)" if entry.get("is_konsul") else "Reguler",
-                "Poliklinik": "\n".join(poli_list),
-                "Diagnosa": diag_text,
-                "Kode ICD-10": icd10_text,
-                "Tindakan": tind_text,
-                "Kode ICD-9": icd9_text,
-            }
-        )
+        sep_rows = _expand_excel_rows_for_entry(idx, entry)
+        rows.extend(sep_rows)
+        end_excel_row = cur_excel_row + len(sep_rows) - 1
+        sep_row_spans.append((cur_excel_row, end_excel_row, sep_rows))
+        cur_excel_row = end_excel_row + 1
 
     sheet_name = "Data Koding"
     buf = io.BytesIO()
@@ -539,13 +614,19 @@ def _export_koding_excel(
         ws = writer.sheets[sheet_name]
         header_fill = PatternFill(start_color="0F766E", end_color="0F766E", fill_type="solid")
         header_font = Font(bold=True, color="FFFFFF")
+        thin_side = Side(style="thin", color="CBD5E1")
+        cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+
         for cell in ws[1]:
             cell.fill = header_fill
             cell.font = header_font
             cell.alignment = Alignment(horizontal="left", vertical="center")
+            cell.border = cell_border
         for row_cells in ws.iter_rows(min_row=2):
             for cell in row_cells:
                 cell.alignment = Alignment(vertical="top", wrap_text=True)
+                cell.border = cell_border
+
         for col_cells in ws.columns:
             max_len = max(
                 max((len(line) for line in str(cell.value or "").splitlines()), default=0)
@@ -553,6 +634,45 @@ def _export_koding_excel(
             )
             col_letter = col_cells[0].column_letter
             ws.column_dimensions[col_letter].width = min(max(max_len + 4, 10), 60)
+
+        if rows:
+            for r_start, r_end, sep_rows in sep_row_spans:
+                # Merge SEP-level columns (No, Periode, No. SEP, Jenis Kunjungan) when SEP spans multiple rows
+                if r_end > r_start:
+                    for col_idx in (1, 2, 3, 4):
+                        ws.merge_cells(
+                            start_row=r_start,
+                            start_column=col_idx,
+                            end_row=r_end,
+                            end_column=col_idx,
+                        )
+                        ws.cell(r_start, col_idx).alignment = Alignment(
+                            horizontal="left",
+                            vertical="center",
+                            wrap_text=True,
+                        )
+
+                # Merge consecutive rows with the same Poliklinik (col 5) inside the same SEP
+                p_start = r_start
+                prev_poli = (sep_rows[0].get("Poliklinik") or "").strip()
+                for offset in range(1, len(sep_rows) + 1):
+                    cur_poli = (sep_rows[offset].get("Poliklinik") or "").strip() if offset < len(sep_rows) else None
+                    if cur_poli != prev_poli:
+                        p_end = r_start + offset - 1
+                        if p_end > p_start and prev_poli:
+                            ws.merge_cells(
+                                start_row=p_start,
+                                start_column=5,
+                                end_row=p_end,
+                                end_column=5,
+                            )
+                            ws.cell(p_start, 5).alignment = Alignment(
+                                horizontal="left",
+                                vertical="center",
+                                wrap_text=True,
+                            )
+                        p_start = r_start + offset
+                        prev_poli = cur_poli or ""
 
     period_label = (
         f"{tanggal_awal}_sd_{tanggal_akhir}"
@@ -625,7 +745,7 @@ def list_koding_from_rekam_medis(
     tanggal_awal: Optional[str] = None,
     tanggal_akhir: Optional[str] = None,
     search: Optional[str] = None,
-    limit: int = Query(500, le=5000),
+    limit: int = Query(20, ge=1, le=20),
     offset: int = 0,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),

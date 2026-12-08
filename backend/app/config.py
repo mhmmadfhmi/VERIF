@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     AI_BASE_URL: str = "https://router.ariaseta.com/v1"
     AI_MODEL: str = "deepseek-v4.1-flash-1017"
     AI_TIMEOUT_SECONDS: int = 90
-    AI_BATCH_SIZE: int = 8
+    AI_BATCH_SIZE: int = 12
 
 
 settings = Settings()

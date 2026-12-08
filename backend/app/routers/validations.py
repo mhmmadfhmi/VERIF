@@ -19,6 +19,7 @@ from app.models import (
 from app.schemas import RunValidationRequest, ValidationRuleIn, ValidationRuleToggle, ValidationStatusUpdate
 from app.security import get_current_user, require_roles, sanitize_excel_rows, sanitize_filename
 from app.services.audit_service import log_audit
+from app.services.coding_helper import _to_iso_date
 from app.services.validator import ensure_default_rules, run_all_validations
 
 router = APIRouter(prefix="/validations", tags=["Validasi Data"])
@@ -381,6 +382,8 @@ def _query_validation_results(
     facility_id: int,
     kategori: str,
     periode: Optional[str] = None,
+    tanggal_awal: Optional[str] = None,
+    tanggal_akhir: Optional[str] = None,
     severity: Optional[str] = None,
     status_tindak_lanjut: Optional[str] = None,
     search: Optional[str] = None,
@@ -393,6 +396,27 @@ def _query_validation_results(
     q = db.query(ValidationResult).filter(ValidationResult.facility_id == facility_id)
     if kategori != "semua":
         q = q.filter(ValidationResult.kategori == kategori)
+    if severity and severity != "all":
+        q = q.filter(ValidationResult.tingkat_keparahan == severity)
+    if status_tindak_lanjut and status_tindak_lanjut != "all":
+        q = q.filter(ValidationResult.status_tindak_lanjut == status_tindak_lanjut)
+    if search:
+        like = f"%{search.strip()}%"
+        q = q.filter(
+            or_(
+                ValidationResult.no_sep.ilike(like),
+                ValidationResult.nama_pasien.ilike(like),
+                ValidationResult.judul.ilike(like),
+                ValidationResult.pesan.ilike(like),
+                ValidationResult.kode_aturan.ilike(like),
+            )
+        )
+
+    t_start = _to_iso_date(tanggal_awal)
+    t_end = _to_iso_date(tanggal_akhir)
+    if t_start or t_end:
+        return q  # Date-range filtering applied cleanly using resolved SEP dates
+
     month_str, exact_date = _parse_periode_filter(periode)
     if exact_date:
         sep_c = [
@@ -420,22 +444,85 @@ def _query_validation_results(
             q = q.filter(ValidationResult.id == -1)
     elif month_str:
         q = q.filter(ValidationResult.periode == month_str)
-    if severity and severity != "all":
-        q = q.filter(ValidationResult.tingkat_keparahan == severity)
-    if status_tindak_lanjut and status_tindak_lanjut != "all":
-        q = q.filter(ValidationResult.status_tindak_lanjut == status_tindak_lanjut)
-    if search:
-        like = f"%{search.strip()}%"
-        q = q.filter(
-            or_(
-                ValidationResult.no_sep.ilike(like),
-                ValidationResult.nama_pasien.ilike(like),
-                ValidationResult.judul.ilike(like),
-                ValidationResult.pesan.ilike(like),
-                ValidationResult.kode_aturan.ilike(like),
-            )
-        )
     return q
+
+
+def _filter_validations_by_date_range(
+    db: Session,
+    facility_id: int,
+    items: list,
+    tanggal_awal: Optional[str],
+    tanggal_akhir: Optional[str],
+) -> list:
+    t_start = _to_iso_date(tanggal_awal)
+    t_end = _to_iso_date(tanggal_akhir)
+    if not t_start and not t_end:
+        return items
+
+    seps = list({f.no_sep for f in items if f.no_sep})
+    sep_date: dict[str, str] = {}
+    if seps:
+        for no_sep, tgl_sep in (
+            db.query(VclaimVisit.no_sep, VclaimVisit.tgl_sep)
+            .filter(
+                VclaimVisit.facility_id == facility_id,
+                VclaimVisit.no_sep.in_(seps),
+                VclaimVisit.tgl_sep != "",
+            )
+            .all()
+        ):
+            iso = _to_iso_date(tgl_sep)
+            if iso and no_sep not in sep_date:
+                sep_date[no_sep] = iso
+
+        still_missing = [s for s in seps if s not in sep_date]
+        if still_missing:
+            for no_sep, tgl_masuk in (
+                db.query(EklaimClaim.no_sep, EklaimClaim.tgl_masuk)
+                .filter(
+                    EklaimClaim.facility_id == facility_id,
+                    EklaimClaim.no_sep.in_(still_missing),
+                    EklaimClaim.tgl_masuk != "",
+                )
+                .all()
+            ):
+                iso = _to_iso_date(tgl_masuk)
+                if iso and no_sep not in sep_date:
+                    sep_date[no_sep] = iso
+
+        still_missing = [s for s in seps if s not in sep_date]
+        if still_missing:
+            for mr in (
+                db.query(MedicalRecordCheck)
+                .filter(
+                    MedicalRecordCheck.facility_id == facility_id,
+                    MedicalRecordCheck.no_sep.in_(still_missing),
+                )
+                .all()
+            ):
+                meta = mr.extracted_metadata or {}
+                iso = _to_iso_date(meta.get("tgl_sep_pdf"))
+                if iso and mr.no_sep not in sep_date:
+                    sep_date[mr.no_sep] = iso
+
+    out = []
+    for f in items:
+        dt = sep_date.get(f.no_sep or "", "")
+        if dt:
+            if t_start and dt < t_start:
+                continue
+            if t_end and dt > t_end:
+                continue
+            out.append(f)
+        else:
+            p = (f.periode or "")[:7]
+            if t_start and p and p < t_start[:7]:
+                continue
+            if t_end and p and p > t_end[:7]:
+                continue
+            if p:
+                out.append(f)
+    return out
 
 
 @router.get("/{kategori}/export")
@@ -443,6 +530,8 @@ def export_validations_by_category(
     kategori: str,
     request: Request,
     periode: Optional[str] = None,
+    tanggal_awal: Optional[str] = None,
+    tanggal_akhir: Optional[str] = None,
     severity: Optional[str] = None,
     status_tindak_lanjut: Optional[str] = None,
     search: Optional[str] = None,
@@ -454,11 +543,17 @@ def export_validations_by_category(
         facility_id=current_user.facility_id,
         kategori=kategori,
         periode=periode,
+        tanggal_awal=tanggal_awal,
+        tanggal_akhir=tanggal_akhir,
         severity=severity,
         status_tindak_lanjut=status_tindak_lanjut,
         search=search,
     )
     items = q.order_by(ValidationResult.id.desc()).limit(5000).all()
+    if tanggal_awal or tanggal_akhir:
+        items = _filter_validations_by_date_range(
+            db, current_user.facility_id, items, tanggal_awal, tanggal_akhir
+        )
 
     seps = {f.no_sep for f in items if f.no_sep}
     claim_by_sep = {}
@@ -542,7 +637,12 @@ def export_validations_by_category(
         ip_address=request.client.host if request.client else "",
     )
     safe_cat = kategori.replace("/", "_")
-    fname = sanitize_filename(f"validasi_{safe_cat}_{periode or 'semua'}.xlsx")
+    period_tag = (
+        f"{tanggal_awal}_sd_{tanggal_akhir}"
+        if (tanggal_awal and tanggal_akhir and tanggal_awal != tanggal_akhir)
+        else (tanggal_awal or tanggal_akhir or periode or "semua")
+    )
+    fname = sanitize_filename(f"validasi_{safe_cat}_{period_tag}.xlsx")
     return Response(
         content=buf.getvalue(),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -554,10 +654,12 @@ def export_validations_by_category(
 def list_validations_by_category(
     kategori: str,
     periode: Optional[str] = None,
+    tanggal_awal: Optional[str] = None,
+    tanggal_akhir: Optional[str] = None,
     severity: Optional[str] = None,
     status_tindak_lanjut: Optional[str] = None,
     search: Optional[str] = None,
-    limit: int = Query(500, le=5000),
+    limit: int = Query(20, ge=1, le=20),
     offset: int = 0,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -567,18 +669,30 @@ def list_validations_by_category(
         facility_id=current_user.facility_id,
         kategori=kategori,
         periode=periode,
+        tanggal_awal=tanggal_awal,
+        tanggal_akhir=tanggal_akhir,
         severity=severity,
         status_tindak_lanjut=status_tindak_lanjut,
         search=search,
     )
 
-    total = q.count()
-    items = q.order_by(ValidationResult.id.desc()).offset(offset).limit(limit).all()
+    if tanggal_awal or tanggal_akhir:
+        all_items = q.order_by(ValidationResult.id.desc()).limit(5000).all()
+        filtered = _filter_validations_by_date_range(
+            db, current_user.facility_id, all_items, tanggal_awal, tanggal_akhir
+        )
+        total = len(filtered)
+        items = filtered[offset : offset + limit]
+    else:
+        total = q.count()
+        items = q.order_by(ValidationResult.id.desc()).offset(offset).limit(limit).all()
 
     return {
         "kategori": kategori,
         "label": CATEGORY_LABELS.get(kategori, "Semua Kategori"),
         "total": total,
+        "limit": limit,
+        "offset": offset,
         "items": [
             {
                 "id": f.id,

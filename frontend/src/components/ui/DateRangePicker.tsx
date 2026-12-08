@@ -228,8 +228,8 @@ export function DateRangePicker({
       : placeholder;
 
   return (
-    <div ref={containerRef} className="relative">
-      <div className="flex items-center gap-1.5">
+    <div ref={containerRef} className="relative min-w-0 max-w-full">
+      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
         <button
           ref={triggerRef}
           id={triggerId}
@@ -237,10 +237,10 @@ export function DateRangePicker({
           aria-expanded={open}
           aria-haspopup="dialog"
           onClick={openPopover}
-          className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 hover:border-slate-400 focus-visible:border-bpjs-600 focus-visible:ring-2 focus-visible:ring-bpjs-600 sm:min-h-0"
+          className="inline-flex min-h-[44px] max-w-full items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 hover:border-slate-400 focus-visible:border-bpjs-600 focus-visible:ring-2 focus-visible:ring-bpjs-600 sm:min-h-[36px] sm:py-1.5"
         >
-          <Calendar className="h-4 w-4 text-slate-600" aria-hidden="true" />
-          <span className={startDate ? "font-medium tabular-nums text-slate-900" : "text-slate-600"}>
+          <Calendar className="h-4 w-4 shrink-0 text-slate-600" aria-hidden="true" />
+          <span className={`truncate ${startDate ? "font-medium tabular-nums text-slate-900" : "text-slate-600"}`}>
             {labelText}
           </span>
         </button>
@@ -258,11 +258,17 @@ export function DateRangePicker({
       </div>
 
       {open && (
-        <div
-          role="dialog"
-          aria-label="Pilih rentang tanggal"
-          className="absolute right-0 z-40 mt-2 w-[320px] max-w-[95vw] rounded-xl border border-slate-200 bg-white p-3.5 shadow-xl"
-        >
+        <>
+          <div
+            className="fixed inset-0 z-30 bg-slate-900/25 sm:hidden"
+            onClick={() => setOpen(false)}
+            aria-hidden="true"
+          />
+          <div
+            role="dialog"
+            aria-label="Pilih rentang tanggal"
+            className="fixed inset-x-3 top-1/2 z-40 mx-auto max-h-[85dvh] w-[min(320px,calc(100vw-1.5rem))] -translate-y-1/2 overflow-y-auto rounded-xl border border-slate-200 bg-white p-3.5 shadow-xl sm:absolute sm:inset-x-auto sm:left-auto sm:right-0 sm:top-auto sm:mt-2 sm:max-h-none sm:w-[320px] sm:translate-y-0 sm:overflow-visible"
+          >
           <div className="mb-3 space-y-2 border-b border-slate-200 pb-3">
             <div className="grid grid-cols-2 gap-2">
               <div>
@@ -391,6 +397,7 @@ export function DateRangePicker({
             </div>
           </div>
         </div>
+        </>
       )}
     </div>
   );

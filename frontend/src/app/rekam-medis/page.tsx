@@ -115,26 +115,39 @@ const SHEET_BADGES: Array<[string, string]> = [
   ["rincian_biaya", "5. Rincian Biaya"],
 ];
 
+const MAX_RM_PER_PAGE = 20;
+
 export default function RekamMedisPage() {
   const { periode } = useAuth();
   const [status, setStatus] = useState("all");
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(0);
   const [selected, setSelected] = useState<MedicalRecordCheck | null>(null);
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
+  const [previewMode, setPreviewMode] = useState<"structured" | "split" | "pdf">("structured");
+
+  useEffect(() => {
+    setPage(0);
+  }, [periode, status, search]);
 
   const { data, isLoading, isError, error, refetch } = useQuery<{
     total: number;
     items: MedicalRecordCheck[];
   }>({
-    queryKey: ["medical-records", periode, status, search],
+    queryKey: ["medical-records", periode, status, search, page],
     queryFn: () => {
       const qs = new URLSearchParams();
       if (periode) qs.set("periode", periode);
       if (status !== "all") qs.set("status", status);
       if (search.trim()) qs.set("search", search.trim());
+      qs.set("limit", String(MAX_RM_PER_PAGE));
+      qs.set("offset", String(page * MAX_RM_PER_PAGE));
       return apiFetch(`/medical-records/checks?${qs.toString()}`);
     },
   });
+  const displayedRmItems = (data?.items || []).slice(0, MAX_RM_PER_PAGE);
+  const totalRmMatching = data?.total ?? displayedRmItems.length;
+  const totalRmPages = Math.max(1, Math.ceil(totalRmMatching / MAX_RM_PER_PAGE));
 
   const token = getStoredToken();
 
@@ -174,12 +187,12 @@ export default function RekamMedisPage() {
   }, [selected, token]);
 
   return (
-    <div className="space-y-5">
+    <div className="min-w-0 w-full space-y-5">
       <div>
-        <h1 className="text-2xl font-bold text-slate-900">
+        <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
           Kelengkapan Rekam Medis
         </h1>
-        <p className="mt-1 text-sm text-slate-500">
+        <p className="mt-1 text-sm text-slate-600">
           Verifikasi 5 komponen anti-pending PDF: <strong>1. SEP</strong>,{" "}
           <strong>2. Pengkajian Harian (A, S, O, P, I, Tindakan)</strong>,{" "}
           <strong>3. Lembar Konsultasi</strong>,{" "}
@@ -188,7 +201,7 @@ export default function RekamMedisPage() {
         </p>
       </div>
 
-      <Card className="flex flex-wrap items-center gap-3 p-4">
+      <Card className="flex min-w-0 flex-wrap items-center gap-3 p-4">
         <div className="relative min-w-[220px] flex-1">
           <label htmlFor="rm-search-input" className="sr-only">
             Cari rekam medis
@@ -231,38 +244,77 @@ export default function RekamMedisPage() {
           error={error}
           onRetry={() => refetch()}
         />
-      ) : (data?.items || []).length === 0 ? (
+      ) : displayedRmItems.length === 0 ? (
         <Card className="p-8 text-center text-sm text-slate-600">
           Belum ada hasil pemeriksaan rekam medis PDF.
         </Card>
       ) : (
         <div className="space-y-4">
-          {data?.items.map((m) => {
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+            <span>
+              Menampilkan{" "}
+              <strong className="tabular-nums text-slate-900">
+                {displayedRmItems.length}
+              </strong>{" "}
+              dari{" "}
+              <strong className="tabular-nums text-slate-900">
+                {totalRmMatching}
+              </strong>{" "}
+              berkas (maksimal {MAX_RM_PER_PAGE} data per halaman)
+            </span>
+            {totalRmPages > 1 && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={page === 0}
+                  onClick={() => setPage((p) => Math.max(0, p - 1))}
+                  className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Sebelumnya
+                </button>
+                <span className="font-medium tabular-nums text-slate-700">
+                  Hal. {page + 1} / {totalRmPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={page + 1 >= totalRmPages}
+                  onClick={() => setPage((p) => Math.min(totalRmPages - 1, p + 1))}
+                  className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  Berikutnya
+                </button>
+              </div>
+            )}
+          </div>
+          {displayedRmItems.map((m) => {
             const meta = m.extracted_metadata || {};
             const pm = meta.pengkajian_medis || {};
             const konsul = meta.konsultasi_info || {};
             const penunjang = meta.penunjang_info || {};
             const antiPending = meta.anti_pending_notes || [];
             return (
-              <Card key={m.id} className="overflow-hidden">
+              <Card key={m.id} className="min-w-0 overflow-hidden">
                 {/* Header bar per berkas SEP */}
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50/80 px-5 py-3">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <span className="font-mono text-sm font-bold text-slate-900">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50/80 px-4 py-3 sm:px-5">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2.5 sm:gap-3">
+                    <span className="font-mono text-sm font-bold tabular-nums text-slate-900">
                       {m.no_sep}
                     </span>
-                    <span className="text-sm font-semibold text-slate-700">
+                    <span className="break-words text-sm font-semibold text-slate-700">
                       {m.nama_pasien || "-"}
                     </span>
-                    <span className="rounded bg-white px-2 py-0.5 font-mono text-xs text-slate-600 border border-slate-200">
+                    <span className="rounded-md border border-slate-200 bg-white px-2 py-0.5 font-mono text-xs tabular-nums text-slate-700">
                       RM: {m.no_rm || "-"}
                     </span>
                     <StatusBadge status={m.status} />
                   </div>
                   <button
                     type="button"
-                    onClick={() => setSelected(m)}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-bpjs-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-bpjs-700 sm:min-h-0"
+                    onClick={() => {
+                      setPreviewMode("structured");
+                      setSelected(m);
+                    }}
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-bpjs-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-bpjs-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600 focus-visible:ring-offset-1 sm:min-h-[36px] sm:py-1.5"
                   >
                     <Eye className="h-3.5 w-3.5" aria-hidden="true" />
                     Pratinjau PDF &amp; Teks
@@ -270,9 +322,9 @@ export default function RekamMedisPage() {
                 </div>
 
                 {/* 5 Bagian Isi Rekam Medis (bukan centang saja) */}
-                <div className="grid gap-3 p-5 text-xs md:grid-cols-2 xl:grid-cols-5">
+                <div className="grid grid-cols-1 gap-3 p-4 text-xs md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-5 sm:p-5">
                   {/* 1. SEP */}
-                  <div className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/50 p-3">
+                  <div className="min-w-0 space-y-1.5 break-words rounded-lg border border-slate-200 bg-slate-50/50 p-3 md:col-span-2 xl:col-span-1">
                     <div className="font-bold uppercase text-bpjs-700">
                       1. SEP (Surat Elegibilitas Peserta)
                     </div>
@@ -309,13 +361,13 @@ export default function RekamMedisPage() {
                   </div>
 
                   {/* 2. Pengkajian Harian Pasien Rawat Jalan (SEMUA lembar + Poli + A, S, O, P, I, Tindakan) */}
-                  <div className="space-y-2.5 rounded-lg border border-slate-200 bg-slate-50/50 p-3 xl:col-span-2">
-                    <div className="flex items-center justify-between">
+                  <div className="min-w-0 space-y-2.5 break-words rounded-lg border border-slate-200 bg-slate-50/50 p-3 md:col-span-2 xl:col-span-2">
+                    <div className="flex items-center justify-between gap-2">
                       <div className="font-bold uppercase text-bpjs-700">
                         2. Pengkajian Harian Pasien Rawat Jalan
                       </div>
                       {(meta.pengkajian_medis_list || []).length > 1 && (
-                        <span className="rounded-full bg-bpjs-100 px-2 py-0.5 text-[10px] font-bold text-bpjs-800">
+                        <span className="shrink-0 rounded-full bg-bpjs-100 px-2 py-0.5 text-[11px] font-bold text-bpjs-900">
                           {meta.pengkajian_medis_list?.length} Lembar / Poli
                         </span>
                       )}
@@ -396,7 +448,7 @@ export default function RekamMedisPage() {
                   </div>
 
                   {/* 3. Lembar Konsultasi & 4. Hasil Penunjang */}
-                  <div className="space-y-2.5 rounded-lg border border-slate-200 bg-slate-50/50 p-3">
+                  <div className="min-w-0 space-y-2.5 break-words rounded-lg border border-slate-200 bg-slate-50/50 p-3">
                     <div>
                       <div className="font-bold uppercase text-bpjs-700">
                         3. Lembar Konsultasi
@@ -506,7 +558,7 @@ export default function RekamMedisPage() {
                   </div>
 
                   {/* 5. Rincian Biaya Pelayanan Pasien & Anti-Pending */}
-                  <div className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/50 p-3">
+                  <div className="min-w-0 space-y-1.5 break-words rounded-lg border border-slate-200 bg-slate-50/50 p-3 xl:col-span-2 2xl:col-span-1">
                     <div className="font-bold uppercase text-bpjs-700">
                       5. Rincian Biaya Pelayanan Pasien
                     </div>
@@ -599,22 +651,58 @@ export default function RekamMedisPage() {
       <AccessibleOverlay
         open={Boolean(selected)}
         onClose={() => setSelected(null)}
-        variant="drawer"
-        maxWidthClass="max-w-2xl"
+        variant="modal"
+        maxWidthClass="max-w-[96vw] xl:max-w-6xl"
         title={selected ? `Pratinjau Rekam Medis: ${selected.no_sep}` : ""}
         subtitle={
           selected
-            ? `${selected.nama_pasien} • Status: ${selected.status}${selected.ocr_used ? " (OCR)" : ""}`
+            ? `${selected.nama_pasien || "-"} (RM: ${selected.no_rm || "-"}) • Status: ${selected.status}${selected.ocr_used ? " (OCR)" : ""}`
             : undefined
         }
       >
-        {selected && (
-          <div className="space-y-4">
+        {selected && (() => {
+          const meta = selected.extracted_metadata || {};
+          const sheets =
+            meta.sheets_found ||
+            SHEET_BADGES.map(([k, lbl]) => ({
+              key: k,
+              label: lbl,
+              present: Boolean(selected.sheet_checks?.[k]),
+              required: true,
+              detected_title: "",
+              pages: [],
+            }));
+          const pengkajianSheets =
+            meta.pengkajian_medis_list && meta.pengkajian_medis_list.length > 0
+              ? meta.pengkajian_medis_list
+              : [meta.pengkajian_medis || {}];
+          const konsulInfo = meta.konsultasi_info || {};
+          const konsulList =
+            konsulInfo.konsultasi_list && konsulInfo.konsultasi_list.length > 0
+              ? konsulInfo.konsultasi_list
+              : konsulInfo.ada
+              ? [
+                  {
+                    judul: "Lembar Konsultasi",
+                    nomor_konsul: konsulInfo.nomor_konsul,
+                    poli_asal: konsulInfo.poli_asal,
+                    poli_tujuan: konsulInfo.poli_tujuan,
+                    dokter_konsulen: konsulInfo.dokter_konsulen,
+                    hasil_konsul: konsulInfo.hasil_konsul,
+                  },
+                ]
+              : [];
+          const penunjangInfo = meta.penunjang_info || {};
+          const hasAntiPending =
+            selected.komponen_kurang.length > 0 ||
+            (meta.anti_pending_notes || []).length > 0;
+
+          const structuredContent = (
+            <div className="space-y-4">
               {/* Catatan Anti-Pending Klaim */}
-              {(selected.komponen_kurang.length > 0 ||
-                (selected.extracted_metadata?.anti_pending_notes || []).length > 0) && (
-                <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-xs">
-                  <div className="font-bold uppercase text-amber-900">
+              {hasAntiPending && (
+                <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs">
+                  <div className="font-bold uppercase tracking-wide text-amber-900">
                     Peringatan Anti-Pending Klaim BPJS
                   </div>
                   {selected.komponen_kurang.length > 0 && (
@@ -624,9 +712,9 @@ export default function RekamMedisPage() {
                       ))}
                     </ul>
                   )}
-                  {(selected.extracted_metadata?.anti_pending_notes || []).length > 0 && (
+                  {(meta.anti_pending_notes || []).length > 0 && (
                     <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-amber-900">
-                      {selected.extracted_metadata?.anti_pending_notes?.map((n, idx) => (
+                      {meta.anti_pending_notes?.map((n, idx) => (
                         <li key={idx}>{n}</li>
                       ))}
                     </ul>
@@ -634,48 +722,45 @@ export default function RekamMedisPage() {
                 </div>
               )}
 
-              {/* Sheet checklist 1-5 */}
-              <div className="rounded-lg border border-slate-200 p-4">
-                <div className="mb-2 text-xs font-bold uppercase text-slate-700">
-                  Kelengkapan 5 Lembar Rekam Medis PDF
+              {/* Sheet checklist 1-5+ in responsive multi-column strip */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/40 p-4">
+                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-bold uppercase tracking-wide text-slate-700">
+                    Kelengkapan Lembar Rekam Medis
+                  </div>
+                  <span className="text-[11px] font-medium text-slate-600">
+                    {sheets.filter((sf) => sf.present).length} dari {sheets.length} komponen terdeteksi
+                  </span>
                 </div>
-                <div className="grid gap-2 sm:grid-cols-2">
-                  {(selected.extracted_metadata?.sheets_found ||
-                    SHEET_BADGES.map(([k, lbl]) => ({
-                      key: k,
-                      label: lbl,
-                      present: Boolean(selected.sheet_checks?.[k]),
-                      required: true,
-                      detected_title: "",
-                      pages: [],
-                    }))).map((sf) => {
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                  {sheets.map((sf) => {
                     const optionalAbsent = !sf.present && sf.required === false;
                     return (
                       <div
                         key={sf.key}
-                        className={`flex items-start gap-2 rounded-lg border px-2.5 py-2 text-xs ${
+                        className={`flex min-w-0 items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
                           sf.present
-                            ? "border-emerald-200 bg-emerald-50/70 text-emerald-900"
+                            ? "border-emerald-200 bg-emerald-50/80 text-emerald-900"
                             : optionalAbsent
-                            ? "border-slate-200 bg-slate-50 text-slate-700"
-                            : "border-rose-200 bg-rose-50/70 text-rose-900"
+                            ? "border-slate-200 bg-white text-slate-700"
+                            : "border-rose-200 bg-rose-50/80 text-rose-900"
                         }`}
                       >
-                        <span className="mt-0.5 font-bold">
+                        <span className="mt-0.5 shrink-0 font-bold">
                           {sf.present ? "✓" : optionalAbsent ? "-" : "✗"}
                         </span>
-                        <div>
-                          <div className="font-semibold">
+                        <div className="min-w-0 flex-1 break-words">
+                          <div className="font-semibold leading-snug">
                             {sf.label}{" "}
                             {optionalAbsent && (
-                              <span className="text-[10px] font-normal">
-                                (Tidak Diperlukan)
+                              <span className="text-[11px] font-normal text-slate-600">
+                                (Opsional)
                               </span>
                             )}
                           </div>
                           {sf.detected_title && (
-                            <div className="text-[11px] opacity-80">
-                              Judul PDF: {sf.detected_title}
+                            <div className="mt-0.5 text-[11px] text-slate-700">
+                              {sf.detected_title}
                               {sf.pages && sf.pages.length > 0
                                 ? ` (Hal. ${sf.pages.join(", ")})`
                                 : ""}
@@ -688,286 +773,425 @@ export default function RekamMedisPage() {
                 </div>
               </div>
 
-              {/* Detail 1-5 Structured Anti-Pending Data */}
-              <div className="space-y-3 text-xs">
-                <div className="rounded-lg border border-slate-200 p-4">
-                  <div className="font-bold uppercase text-bpjs-700">
-                    1. SEP (Surat Elegibilitas Peserta)
+              {/* 2-Column Clinical & Financial Workbench */}
+              <div
+                className={`grid grid-cols-1 gap-4 text-xs ${
+                  previewMode === "split" ? "" : "lg:grid-cols-12"
+                }`}
+              >
+                {/* Left Column: SEP + Pengkajian Medis + Hasil Penunjang */}
+                <div
+                  className={`min-w-0 space-y-4 ${
+                    previewMode === "split" ? "" : "lg:col-span-7"
+                  }`}
+                >
+                  <div className="rounded-xl border border-slate-200 bg-white p-4">
+                    <div className="font-bold uppercase tracking-wide text-bpjs-700">
+                      1. SEP (Surat Elegibilitas Peserta)
+                    </div>
+                    <dl className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <dt className="text-slate-600">No. SEP</dt>
+                        <dd className="mt-0.5 font-mono font-bold tabular-nums text-slate-900">
+                          {selected.no_sep}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-slate-600">Nama Pasien / No. RM</dt>
+                        <dd className="mt-0.5 font-semibold text-slate-900">
+                          {selected.nama_pasien || "-"} (RM: {selected.no_rm || "-"})
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-slate-600">DPJP</dt>
+                        <dd className="mt-0.5 font-medium text-slate-800">
+                          {meta.dokter_pdf || "-"}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-slate-600">Diagnosa Awal SEP</dt>
+                        <dd className="mt-0.5 font-mono font-semibold text-slate-900">
+                          {meta.diagnosa_sep_pdf || "-"}
+                        </dd>
+                      </div>
+                      {meta.tgl_sep_pdf && (
+                        <div>
+                          <dt className="text-slate-600">Tanggal SEP</dt>
+                          <dd className="mt-0.5 font-mono tabular-nums text-slate-800">
+                            {meta.tgl_sep_pdf}
+                          </dd>
+                        </div>
+                      )}
+                      {meta.poli_pdf && (
+                        <div>
+                          <dt className="text-slate-600">Poliklinik</dt>
+                          <dd className="mt-0.5 font-medium text-slate-800">
+                            {meta.poli_pdf}
+                          </dd>
+                        </div>
+                      )}
+                    </dl>
                   </div>
-                  <dl className="mt-2 grid grid-cols-2 gap-2">
-                    <div>
-                      <dt className="text-slate-600">No. SEP</dt>
-                      <dd className="font-mono font-semibold text-slate-900">
-                        {selected.no_sep}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="text-slate-600">Nama Pasien / RM</dt>
-                      <dd className="font-semibold text-slate-900">
-                        {selected.nama_pasien || "-"} (RM: {selected.no_rm || "-"})
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="text-slate-600">DPJP</dt>
-                      <dd className="text-slate-800">
-                        {selected.extracted_metadata?.dokter_pdf || "-"}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="text-slate-600">Diagnosa Awal SEP</dt>
-                      <dd className="font-mono font-semibold text-slate-900">
-                        {selected.extracted_metadata?.diagnosa_sep_pdf || "-"}
-                      </dd>
-                    </div>
-                  </dl>
-                </div>
 
-                <div className="rounded-lg border border-slate-200 p-4">
-                  <div className="font-bold uppercase text-bpjs-700">
-                    2. Pengkajian Harian Pasien Rawat Jalan (Pengkajian Medis)
-                  </div>
-                  <div className="mt-2 space-y-3">
-                    {(selected.extracted_metadata?.pengkajian_medis_list &&
-                    selected.extracted_metadata.pengkajian_medis_list.length > 0
-                      ? selected.extracted_metadata.pengkajian_medis_list
-                      : [selected.extracted_metadata?.pengkajian_medis || {}]
-                    ).map((sheet, sIdx, arr) => (
-                      <div
-                        key={sIdx}
-                        className={arr.length > 1 ? "rounded-lg border border-slate-200 bg-slate-50/40 p-3" : ""}
-                      >
-                        {(arr.length > 1 || sheet.poli) && (
-                          <div className="mb-1.5 flex items-center justify-between text-xs font-bold text-slate-800">
-                            <span>
-                              {arr.length > 1 ? `Lembar ${sIdx + 1} • ` : ""}
-                              Poli: {sheet.poli || selected.extracted_metadata?.poli_pdf || "-"}
-                            </span>
-                            {sheet.halaman ? (
-                              <span className="font-normal text-slate-600">
-                                Hal. {sheet.halaman}
+                  <div className="rounded-xl border border-slate-200 bg-white p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-bold uppercase tracking-wide text-bpjs-700">
+                        2. Pengkajian Harian Pasien Rawat Jalan (Pengkajian Medis)
+                      </div>
+                      {pengkajianSheets.length > 1 && (
+                        <span className="rounded-full bg-bpjs-100 px-2.5 py-0.5 text-[11px] font-bold text-bpjs-900">
+                          {pengkajianSheets.length} Lembar / Poli
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-3 space-y-3">
+                      {pengkajianSheets.map((sheet, sIdx, arr) => (
+                        <div
+                          key={sIdx}
+                          className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/40 p-3.5"
+                        >
+                          {(arr.length > 1 || sheet.poli || sheet.dokter_pengkajian) && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2 text-xs font-bold text-slate-900">
+                              <span>
+                                {arr.length > 1 ? `Lembar ${sIdx + 1} • ` : ""}
+                                Poli: {sheet.poli || meta.poli_pdf || "-"}
                               </span>
-                            ) : null}
-                          </div>
-                        )}
-                        <dl className="space-y-1.5">
-                          <div>
-                            <dt className="font-semibold text-slate-600">Diagnosis (A)</dt>
-                            <dd className="text-slate-900">
-                              {sheet.diagnosis_a ||
-                                selected.extracted_metadata?.diagnosa_pengkajian_pdf ||
-                                "-"}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="font-semibold text-slate-600">Subyektif (S)</dt>
-                            <dd className="text-slate-800">{sheet.subyektif_s || "-"}</dd>
-                          </div>
-                          <div>
-                            <dt className="font-semibold text-slate-600">Obyektif (O)</dt>
-                            <dd className="text-slate-800">{sheet.obyektif_o || "-"}</dd>
-                          </div>
-                          <div>
-                            <dt className="font-semibold text-slate-600">Rencana Terapi (P)</dt>
-                            <dd className="text-slate-800">
-                              {sheet.rencana_terapi_p || (
-                                <span className="text-amber-800">Kosong</span>
+                              <div className="flex flex-wrap items-center gap-2 font-normal text-slate-600">
+                                {sheet.dokter_pengkajian && <span>{sheet.dokter_pengkajian}</span>}
+                                {sheet.halaman ? <span>Hal. {sheet.halaman}</span> : null}
+                              </div>
+                            </div>
+                          )}
+
+                          <div className="rounded-lg border border-bpjs-500/30 bg-bpjs-50/50 p-2.5">
+                            <dt className="text-[11px] font-bold uppercase tracking-wide text-bpjs-900">
+                              Diagnosis (A)
+                            </dt>
+                            <dd className="mt-0.5 break-words text-xs font-semibold leading-relaxed text-slate-900">
+                              {sheet.diagnosis_a || meta.diagnosa_pengkajian_pdf || (
+                                <span className="text-rose-700">Kosong</span>
                               )}
                             </dd>
                           </div>
-                          <div>
-                            <dt className="font-semibold text-slate-600">Instruksi (I)</dt>
-                            <dd className="text-slate-800">{sheet.instruksi_i || "-"}</dd>
-                          </div>
-                          <div>
+
+                          <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                            <div className="min-w-0">
+                              <dt className="font-semibold text-slate-600">Subyektif (S)</dt>
+                              <dd className="mt-0.5 break-words leading-relaxed text-slate-800">
+                                {sheet.subyektif_s || "-"}
+                              </dd>
+                            </div>
+                            <div className="min-w-0">
+                              <dt className="font-semibold text-slate-600">Obyektif (O)</dt>
+                              <dd className="mt-0.5 break-words leading-relaxed text-slate-800">
+                                {sheet.obyektif_o || "-"}
+                              </dd>
+                            </div>
+                            <div className="min-w-0">
+                              <dt className="font-semibold text-slate-600">Rencana Terapi (P)</dt>
+                              <dd className="mt-0.5 break-words leading-relaxed text-slate-800">
+                                {sheet.rencana_terapi_p || (
+                                  <span className="font-medium text-amber-800">Kosong</span>
+                                )}
+                              </dd>
+                            </div>
+                            <div className="min-w-0">
+                              <dt className="font-semibold text-slate-600">Instruksi (I)</dt>
+                              <dd className="mt-0.5 break-words leading-relaxed text-slate-800">
+                                {sheet.instruksi_i || "-"}
+                              </dd>
+                            </div>
+                          </dl>
+
+                          <div className="border-t border-slate-200 pt-2">
                             <dt className="font-semibold text-slate-600">Tindakan</dt>
-                            <dd className="text-slate-800">
-                              {sheet.tindakan ||
-                                selected.extracted_metadata?.tindakan_pdf ||
-                                "-"}
+                            <dd className="mt-0.5 break-words leading-relaxed text-slate-800">
+                              {sheet.tindakan || meta.tindakan_pdf || "-"}
                             </dd>
                           </div>
-                        </dl>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {(penunjangInfo.hasil_list?.length || penunjangInfo.ringkasan_hasil) && (
+                    <div className="rounded-xl border border-bpjs-500/30 bg-bpjs-50/40 p-4">
+                      <div className="mb-2.5 font-bold uppercase tracking-wide text-bpjs-900">
+                        Hasil Pemeriksaan Penunjang
                       </div>
+                      {penunjangInfo.hasil_list && penunjangInfo.hasil_list.length > 0 ? (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left text-xs">
+                            <thead>
+                              <tr className="border-b border-bpjs-500/30 text-bpjs-900">
+                                <th className="py-1.5 pr-3">Pemeriksaan</th>
+                                <th className="py-1.5 pr-3">Hasil</th>
+                                <th className="py-1.5 pr-3">Satuan</th>
+                                <th className="py-1.5">Nilai Normal</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-200">
+                              {penunjangInfo.hasil_list.map((h, idx) => (
+                                <tr key={idx}>
+                                  <td className="py-1.5 pr-3 font-medium text-slate-900">
+                                    {h.parameter}
+                                  </td>
+                                  <td className="py-1.5 pr-3 font-mono font-bold tabular-nums text-slate-900">
+                                    {h.hasil}
+                                  </td>
+                                  <td className="py-1.5 pr-3 text-slate-700">{h.satuan}</td>
+                                  <td className="py-1.5 font-mono text-slate-600">
+                                    {h.nilai_normal}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      ) : (
+                        <p className="break-words text-xs leading-relaxed text-slate-800">
+                          {penunjangInfo.ringkasan_hasil}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Right Column: Konsultasi, Status Penunjang, Rincian Biaya & Metadata */}
+                <div
+                  className={`min-w-0 space-y-4 ${
+                    previewMode === "split" ? "" : "lg:col-span-5"
+                  }`}
+                >
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-1">
+                    <div className="rounded-xl border border-slate-200 bg-white p-4">
+                      <div className="font-bold uppercase tracking-wide text-slate-700">
+                        3. Lembar Konsultasi
+                      </div>
+                      <div className="mt-2 space-y-2 text-slate-700">
+                        <div>
+                          Status:{" "}
+                          <strong className="text-slate-900">
+                            {konsulInfo.ada
+                              ? "Terlampir"
+                              : konsulInfo.wajib
+                              ? "Kurang (Wajib)"
+                              : "Tidak Perlu"}
+                          </strong>
+                        </div>
+                        {konsulList.map((kl, kIdx) => (
+                          <div
+                            key={kIdx}
+                            className="space-y-1 rounded-lg border border-slate-200 bg-slate-50/50 p-2.5"
+                          >
+                            {konsulList.length > 1 && (
+                              <div className="text-[11px] font-bold text-slate-800">
+                                Lembar {kIdx + 1}: {kl.judul || "Konsultasi"}
+                              </div>
+                            )}
+                            {kl.nomor_konsul && <div>No: {kl.nomor_konsul}</div>}
+                            {(kl.poli_asal || kl.poli_tujuan) && (
+                              <div className="font-medium text-slate-900">
+                                {kl.poli_asal || "-"} -&gt; {kl.poli_tujuan || "-"}
+                              </div>
+                            )}
+                            {kl.dokter_konsulen && <div>Konsulen: {kl.dokter_konsulen}</div>}
+                            {kl.hasil_konsul && (
+                              <div className="break-words text-slate-700">
+                                Hasil: {kl.hasil_konsul}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl border border-slate-200 bg-white p-4">
+                      <div className="font-bold uppercase tracking-wide text-slate-700">
+                        4. Hasil Penunjang
+                      </div>
+                      <div className="mt-2 space-y-1 text-slate-700">
+                        <div>
+                          Status:{" "}
+                          <strong className="text-slate-900">
+                            {penunjangInfo.ada
+                              ? "Terlampir"
+                              : penunjangInfo.wajib
+                              ? "Kurang (Wajib)"
+                              : "Tidak Ada Order"}
+                          </strong>
+                        </div>
+                        {penunjangInfo.jenis && <div>Jenis: {penunjangInfo.jenis}</div>}
+                        {penunjangInfo.nomor_penunjang && (
+                          <div>No. Penunjang: {penunjangInfo.nomor_penunjang}</div>
+                        )}
+                        {penunjangInfo.ket_klinis && (
+                          <div className="break-words">Klinis: {penunjangInfo.ket_klinis}</div>
+                        )}
+                        {penunjangInfo.dpjp_penunjang && (
+                          <div>DPJP: {penunjangInfo.dpjp_penunjang}</div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 bg-white p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-bold uppercase tracking-wide text-slate-700">
+                        5. Rincian Biaya Pelayanan Pasien
+                      </div>
+                      <span className="font-mono text-sm font-bold tabular-nums text-bpjs-700">
+                        {Number(meta.total_biaya_pdf || 0) > 0
+                          ? formatRupiah(Number(meta.total_biaya_pdf))
+                          : "-"}
+                      </span>
+                    </div>
+                    <dl className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div>
+                        <dt className="text-slate-600">No. Tagihan</dt>
+                        <dd className="font-mono font-medium text-slate-900">
+                          {meta.no_tagihan_pdf || "-"}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-slate-600">Diagnosa Rincian</dt>
+                        <dd className="font-mono font-semibold text-slate-900">
+                          {meta.diagnosa_rincian_pdf || "-"}
+                        </dd>
+                      </div>
+                    </dl>
+                    {meta.rincian_items && meta.rincian_items.length > 0 ? (
+                      <div className="mt-3 max-h-72 space-y-1.5 overflow-y-auto border-t border-slate-200 pt-2.5 pr-1">
+                        {meta.rincian_items.map((it, idx) => (
+                          <div
+                            key={idx}
+                            className="rounded-lg border border-slate-200 bg-slate-50/60 px-2.5 py-1.5"
+                          >
+                            {it.unit && (
+                              <div className="text-[11px] font-semibold uppercase text-amber-800">
+                                {it.unit}
+                              </div>
+                            )}
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <span className="min-w-0 flex-1 break-words leading-snug text-slate-800">
+                                {it.nama_item}
+                              </span>
+                              {it.total && (
+                                <span className="shrink-0 font-mono font-semibold tabular-nums text-slate-900">
+                                  Rp {it.total}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : meta.rincian_items_summary ? (
+                      <div className="mt-2.5 border-t border-slate-200 pt-2 text-xs leading-relaxed text-slate-700">
+                        <span className="font-semibold text-amber-800">Rincian: </span>
+                        {meta.rincian_items_summary}
+                      </div>
+                    ) : null}
+                  </div>
+
+                  {meta.source_type === "excel_gabungan" && (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700">
+                      Sumber data:{" "}
+                      <strong className="text-slate-900">
+                        {meta.source_filename || "GABUNGAN.xlsx"}
+                      </strong>{" "}
+                      (diimpor dari rekap Excel gabungan tanpa salinan PDF).
+                    </div>
+                  )}
+
+                  {selected.extracted_text_preview && !pdfPreviewUrl && (
+                    <details className="rounded-xl border border-slate-200 bg-slate-50/50 p-3.5 text-xs">
+                      <summary className="cursor-pointer font-semibold text-slate-800">
+                        Lihat Ringkasan Teks Ekstraksi
+                      </summary>
+                      <pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-slate-200 bg-white p-3 font-mono text-[11px] text-slate-700">
+                        {selected.extracted_text_preview}
+                      </pre>
+                    </details>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+
+          return (
+            <div className="space-y-4">
+              {pdfPreviewUrl && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+                  <span className="text-xs font-medium text-slate-600">
+                    Mode Tampilan Pratinjau:
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        ["structured", "Ringkasan Terstruktur"],
+                        ["split", "Berdampingan PDF"],
+                        ["pdf", "Dokumen PDF Penuh"],
+                      ] as const
+                    ).map(([modeKey, modeLabel]) => (
+                      <button
+                        key={modeKey}
+                        type="button"
+                        aria-pressed={previewMode === modeKey}
+                        onClick={() => setPreviewMode(modeKey)}
+                        className={`min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                          previewMode === modeKey
+                            ? "bg-bpjs-600 text-white"
+                            : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                        }`}
+                      >
+                        {modeLabel}
+                      </button>
                     ))}
                   </div>
                 </div>
+              )}
 
-                {/* Full Hasil Penunjang table in Pratinjau (Item #6) */}
-                {(selected.extracted_metadata?.penunjang_info?.hasil_list?.length ||
-                  selected.extracted_metadata?.penunjang_info?.ringkasan_hasil) && (
-                  <div className="rounded-lg border border-bpjs-200 bg-bpjs-50/40 p-4">
-                    <div className="mb-2 font-bold uppercase text-bpjs-800">
-                      Hasil Pemeriksaan Penunjang
-                    </div>
-                    {selected.extracted_metadata?.penunjang_info?.hasil_list &&
-                    selected.extracted_metadata.penunjang_info.hasil_list.length > 0 ? (
-                      <table className="w-full text-left text-xs">
-                        <thead>
-                          <tr className="border-b border-bpjs-200 text-bpjs-900">
-                            <th className="py-1 pr-2">Pemeriksaan</th>
-                            <th className="py-1 pr-2">Hasil</th>
-                            <th className="py-1 pr-2">Satuan</th>
-                            <th className="py-1">Nilai Normal</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-bpjs-100">
-                          {selected.extracted_metadata.penunjang_info.hasil_list.map(
-                            (h, idx) => (
-                              <tr key={idx}>
-                                <td className="py-1 pr-2 font-medium text-slate-800">
-                                  {h.parameter}
-                                </td>
-                                <td className="py-1 pr-2 font-mono font-bold text-slate-900">
-                                  {h.hasil}
-                                </td>
-                                <td className="py-1 pr-2 text-slate-700">{h.satuan}</td>
-                                <td className="py-1 text-slate-600">{h.nilai_normal}</td>
-                              </tr>
-                            )
-                          )}
-                        </tbody>
-                      </table>
-                    ) : (
-                      <p className="text-xs text-slate-800">
-                        {selected.extracted_metadata?.penunjang_info?.ringkasan_hasil}
-                      </p>
-                    )}
-                  </div>
-                )}
-
-                <div className="grid gap-3 sm:grid-cols-3">
-                  <div className="rounded-lg border border-slate-200 p-3">
-                    <div className="font-bold uppercase text-slate-700">
-                      3. Lembar Konsultasi
-                    </div>
-                    <div className="mt-1.5 space-y-1 text-slate-700">
-                      <div>
-                        Status:{" "}
-                        <strong>
-                          {selected.extracted_metadata?.konsultasi_info?.ada
-                            ? "Terlampir"
-                            : selected.extracted_metadata?.konsultasi_info?.wajib
-                            ? "Kurang (Wajib)"
-                            : "Tidak Perlu"}
-                        </strong>
-                      </div>
-                      {selected.extracted_metadata?.konsultasi_info?.nomor_konsul && (
-                        <div>No: {selected.extracted_metadata.konsultasi_info.nomor_konsul}</div>
-                      )}
-                      {selected.extracted_metadata?.konsultasi_info?.poli_tujuan && (
-                        <div>Tujuan: {selected.extracted_metadata.konsultasi_info.poli_tujuan}</div>
-                      )}
-                      {selected.extracted_metadata?.konsultasi_info?.dokter_konsulen && (
-                        <div>Dokter: {selected.extracted_metadata.konsultasi_info.dokter_konsulen}</div>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="rounded-lg border border-slate-200 p-3">
-                    <div className="font-bold uppercase text-slate-700">
-                      4. Hasil Penunjang
-                    </div>
-                    <div className="mt-1.5 space-y-1 text-slate-700">
-                      <div>
-                        Status:{" "}
-                        <strong>
-                          {selected.extracted_metadata?.penunjang_info?.ada
-                            ? "Terlampir"
-                            : selected.extracted_metadata?.penunjang_info?.wajib
-                            ? "Kurang (Wajib)"
-                            : "Tidak Ada Order"}
-                        </strong>
-                      </div>
-                      {selected.extracted_metadata?.penunjang_info?.jenis && (
-                        <div>Jenis: {selected.extracted_metadata.penunjang_info.jenis}</div>
-                      )}
-                      {selected.extracted_metadata?.penunjang_info?.ket_klinis && (
-                        <div>Klinis: {selected.extracted_metadata.penunjang_info.ket_klinis}</div>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="rounded-lg border border-slate-200 p-3">
-                    <div className="font-bold uppercase text-slate-700">
-                      5. Rincian Biaya
-                    </div>
-                    <div className="mt-1.5 space-y-1 text-slate-700">
-                      <div>
-                        No. Tagihan:{" "}
-                        <span className="font-mono">
-                          {selected.extracted_metadata?.no_tagihan_pdf || "-"}
-                        </span>
-                      </div>
-                      <div>
-                        Diagnosa:{" "}
-                        <span className="font-mono font-semibold">
-                          {selected.extracted_metadata?.diagnosa_rincian_pdf || "-"}
-                        </span>
-                      </div>
-                      <div>
-                        Total RS:{" "}
-                        <strong className="tabular-nums text-slate-900">
-                          {Number(selected.extracted_metadata?.total_biaya_pdf || 0) > 0
-                            ? formatRupiah(Number(selected.extracted_metadata?.total_biaya_pdf))
-                            : "-"}
-                        </strong>
-                      </div>
-                      {selected.extracted_metadata?.rincian_items &&
-                      selected.extracted_metadata.rincian_items.length > 0 ? (
-                        <div className="space-y-1 border-t border-slate-100 pt-1">
-                          <span className="font-semibold text-amber-800">
-                            Rincian Item:
-                          </span>
-                          {selected.extracted_metadata.rincian_items.map((it, idx) => (
-                            <div
-                              key={idx}
-                              className="rounded border border-slate-100 bg-slate-50/60 px-2 py-1"
-                            >
-                              {it.unit && (
-                                <div className="text-[10px] font-semibold uppercase text-amber-800">
-                                  {it.unit}
-                                </div>
-                              )}
-                              <div className="flex flex-wrap items-start justify-between gap-2">
-                                <span className="leading-snug text-slate-800">
-                                  {it.nama_item}
-                                </span>
-                                {it.total && (
-                                  <span className="shrink-0 font-mono font-semibold tabular-nums text-slate-700">
-                                    Rp {it.total}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      ) : selected.extracted_metadata?.rincian_items_summary ? (
-                        <div className="border-t border-slate-100 pt-1 text-[11px] text-slate-700">
-                          <span className="font-semibold text-amber-800">Rincian: </span>
-                          {selected.extracted_metadata.rincian_items_summary}
-                        </div>
-                      ) : null}
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {pdfPreviewUrl && (
-                <div className="h-96 overflow-hidden rounded-lg border border-slate-200">
+              {previewMode === "pdf" && pdfPreviewUrl ? (
+                <div className="h-[74vh] overflow-hidden rounded-xl border border-slate-200">
                   <iframe
                     title="Pratinjau PDF Rekam Medis"
                     src={pdfPreviewUrl}
                     className="h-full w-full"
                   />
                 </div>
-              )}
-              {selected.extracted_metadata?.source_type === "excel_gabungan" && (
-                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
-                  Sumber data: <strong className="text-slate-900">{selected.extracted_metadata?.source_filename || "GABUNGAN.xlsx"}</strong> (diimpor dari rekap Excel lokal tanpa menyimpan salinan PDF).
+              ) : previewMode === "split" && pdfPreviewUrl ? (
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+                  <div className="max-h-[72vh] overflow-y-auto pr-1 lg:col-span-6">
+                    {structuredContent}
+                  </div>
+                  <div className="h-[60vh] overflow-hidden rounded-xl border border-slate-200 lg:col-span-6 lg:h-[72vh]">
+                    <iframe
+                      title="Pratinjau PDF Rekam Medis"
+                      src={pdfPreviewUrl}
+                      className="h-full w-full"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {structuredContent}
+                  {pdfPreviewUrl && (
+                    <div className="overflow-hidden rounded-xl border border-slate-200">
+                      <div className="border-b border-slate-200 bg-slate-50 px-4 py-2 text-xs font-bold uppercase tracking-wide text-slate-700">
+                        Pratinjau Dokumen PDF Asli
+                      </div>
+                      <iframe
+                        title="Pratinjau PDF Rekam Medis"
+                        src={pdfPreviewUrl}
+                        className="h-[520px] w-full"
+                      />
+                    </div>
+                  )}
                 </div>
               )}
-          </div>
-        )}
+            </div>
+          );
+        })()}
       </AccessibleOverlay>
     </div>
   );

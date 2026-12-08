@@ -2200,6 +2200,319 @@ def test_per_segment_dm_and_lower_abdominal_pain_plus_ai_config(client: TestClie
         config.settings.AI_MODEL = orig_model
 
 
+def test_dagger_asterisk_dual_coding_and_konsul_excel_export(client: TestClient, monkeypatch):
+    import io
+    import openpyxl
+    from app import config
+    from app.database import SessionLocal
+    from app.models import MedicalRecordCheck
+    from app.services import ai_coder
+    from app.services.coding_helper import suggest_icd10_for_text
+
+    # 1. Local rules & extractor produce combined dagger-asterisk codes without generic E11.9 fallback
+    neu_codes = [s["kode"] for s in suggest_icd10_for_text("DM neuropati")]
+    assert neu_codes == ["E11.4† G63.2*"]
+
+    ret_codes = [s["kode"] for s in suggest_icd10_for_text("DM retinopati")]
+    assert ret_codes == ["E11.3† H36.0*"]
+
+    nef_codes = [s["kode"] for s in suggest_icd10_for_text("Nefropati diabetik")]
+    assert nef_codes == ["E11.2† N08.3*"]
+
+    explicit_pair = [s["kode"] for s in suggest_icd10_for_text("Diabetes neuropati E11.4+ G63.2*")]
+    assert explicit_pair == ["E11.4† G63.2*"]
+
+    # 2. Konsul (2 Poliklinik) + multi-diagnosis SEP + AI dagger-asterisk upgrade + row-aligned Excel export
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+
+    db = SessionLocal()
+    try:
+        mr = MedicalRecordCheck(
+            facility_id=1,
+            periode="2026-05",
+            no_sep="0290R0270526V000901",
+            status="Lengkap",
+            confidence_score=1.0,
+            extracted_metadata={
+                "tgl_sep_pdf": "2026-05-10",
+                "konsultasi_info": {"ada": True, "poli_asal": "Poli Penyakit Dalam", "poli_tujuan": "Poli Saraf"},
+                "pengkajian_medis_list": [
+                    {
+                        "poli": "Poli Penyakit Dalam",
+                        "diagnosis_a": "DM neuropati ; HT",
+                        "tindakan": "Konsul Dokter Spesialis (89.07)",
+                    },
+                    {
+                        "poli": "Poli Saraf",
+                        "diagnosis_a": "Low back pain",
+                        "tindakan": "Konsul Dokter Spesialis (89.07)",
+                    },
+                ],
+                "koding_override": {
+                    "diagnosa_rows": [
+                        {"poli": "Poli Penyakit Dalam", "diagnosa": "DM neuropati", "icd10": "E11.9"},
+                        {"poli": "Poli Penyakit Dalam", "diagnosa": "HT", "icd10": "I10"},
+                        {"poli": "Poli Saraf", "diagnosa": "Low back pain", "icd10": "M54.5"},
+                    ],
+                    "tindakan_rows": [
+                        {"poli": "Poli Penyakit Dalam", "tindakan": "Konsul Dokter Sp.PD", "icd9": "89.07"},
+                        {"poli": "Poli Saraf", "tindakan": "Konsul Dokter Sp.S", "icd9": "89.07"},
+                    ],
+                },
+            },
+        )
+        db.add(mr)
+        db.commit()
+        db.refresh(mr)
+        mr_id = mr.id
+    finally:
+        db.close()
+
+    def _fake_ai_batch(items):
+        out = {}
+        for it in items:
+            t_low = it["teks"].lower()
+            if "neuropati" in t_low:
+                out[it["idx"]] = {
+                    "kode": "E11.4+ G63.2*",
+                    "deskripsi": "Diabetic polyneuropathy",
+                    "items": [
+                        {
+                            "nama": "Diabetes Mellitus Tipe 2 dengan Neuropati",
+                            "kode": "E11.4+ G63.2*",
+                            "deskripsi": "Type 2 diabetes mellitus with neurological complications",
+                        }
+                    ],
+                }
+        return out, 35
+
+    orig_key = config.settings.AI_API_KEY
+    monkeypatch.setattr(config.settings, "AI_API_KEY", "sk-test-dagger")
+    monkeypatch.setattr(ai_coder, "_call_ai_batch", _fake_ai_batch)
+    try:
+        res_ai = client.post("/koding/ai-batch", json={"check_id": mr_id}, headers=headers)
+        assert res_ai.status_code == 200, res_ai.text
+        assert res_ai.json()["patients_updated"] == 1
+    finally:
+        monkeypatch.setattr(config.settings, "AI_API_KEY", orig_key)
+
+    res_exp = client.post("/koding/export", json={"periode": "2026-05", "check_ids": [mr_id]}, headers=headers)
+    assert res_exp.status_code == 200, res_exp.text
+    wb = openpyxl.load_workbook(io.BytesIO(res_exp.content))
+    ws = wb["Data Koding"]
+    rows = list(ws.iter_rows(values_only=True))
+    # 1 header + 3 row-aligned records (2 rows Poli Penyakit Dalam, 1 row Poli Saraf)
+    assert len(rows) == 4
+    assert rows[1] == (
+        1,
+        "2026-05",
+        "0290R0270526V000901",
+        "Konsul (2 Poli)",
+        "Poli Penyakit Dalam",
+        "Diabetes Mellitus Tipe 2 dengan Neuropati",
+        "E11.4† G63.2*",
+        "Konsul Dokter Sp.PD",
+        "89.07",
+    )
+    assert rows[2] == (
+        None,
+        None,
+        None,
+        None,
+        None,
+        "HT",
+        "I10",
+        None,
+        None,
+    )
+    assert rows[3] == (
+        None,
+        None,
+        None,
+        None,
+        "Poli Saraf",
+        "Low back pain",
+        "M54.5",
+        "Konsul Dokter Sp.S",
+        "89.07",
+    )
+    merged_coords = {str(rng) for rng in ws.merged_cells.ranges}
+    assert {"A2:A4", "B2:B4", "C2:C4", "D2:D4", "E2:E3"}.issubset(merged_coords)
+
+
+def test_koding_limit_20_cm_im_and_ai_doctor_dedup(client: TestClient, monkeypatch):
+    from app import config
+    from app.database import SessionLocal
+    from app.models import AiCodingCache, MedicalRecordCheck
+    from app.services import ai_coder
+    from app.services.icd_dictionary import _is_im_entry, suggest_from_icd_refs
+
+    # 1. ICD-10 CM+IM and ICD-9 CM+IM detection & IM prioritization
+    assert _is_im_entry("89.07.1", "Konsultasi Khusus Dokter (ICD-9-CM-IM)") is True
+    assert _is_im_entry("KG18", "Tindakan Gigi Khusus") is True
+    hits = suggest_from_icd_refs(
+        "Pemeriksaan darah lengkap",
+        [
+            {"kode": "90.59", "deskripsi": "Pemeriksaan darah lengkap", "is_im": False},
+            {"kode": "90.59.1", "deskripsi": "Pemeriksaan darah lengkap", "is_im": True},
+        ],
+        limit=1,
+    )
+    assert hits[0]["kode"] == "90.59.1"
+    assert hits[0]["is_im"] is True
+
+    # 2. Seed 23 records in 2026-03 and verify GET /koding returns at most 20 SEP per page
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+
+    db = SessionLocal()
+    try:
+        db.query(AiCodingCache).delete()
+        db.query(MedicalRecordCheck).filter(MedicalRecordCheck.periode == "2026-03").delete()
+        created_ids = []
+        for idx in range(1, 24):
+            doc_name = f"dr. DOKTER {idx}, Sp.PD"
+            mr = MedicalRecordCheck(
+                facility_id=1,
+                periode="2026-03",
+                no_sep=f"0290R0270326V{idx:06d}",
+                status="Lengkap",
+                extracted_metadata={
+                    "tgl_sep_pdf": "2026-03-10",
+                    "pengkajian_medis": {
+                        "poli": "Poli Penyakit Dalam",
+                        "diagnosis_a": "Cephalgia kronik frontalis unilateral",
+                        "tindakan": f"Terapi neurorehabilitasi terpadu rawat jalan ( {doc_name} )",
+                    },
+                },
+            )
+            db.add(mr)
+            db.flush()
+            created_ids.append(mr.id)
+        db.commit()
+    finally:
+        db.close()
+
+    res_page1 = client.get("/koding?tanggal_awal=2026-03-01&tanggal_akhir=2026-03-31", headers=headers)
+    assert res_page1.status_code == 200, res_page1.text
+    b1 = res_page1.json()
+    assert b1["total"] == 23
+    assert len(b1["items"]) == 20
+
+    res_over = client.get("/koding?tanggal_awal=2026-03-01&tanggal_akhir=2026-03-31&limit=100", headers=headers)
+    assert res_over.status_code == 422  # Capped at max 20 SEP per request
+
+    res_page2 = client.get("/koding?tanggal_awal=2026-03-01&tanggal_akhir=2026-03-31&limit=20&offset=20", headers=headers)
+    assert res_page2.status_code == 200
+    assert len(res_page2.json()["items"]) == 3
+
+    # 3. AI batches >40-char procedures together and deduplicates identical procedures across 23 different doctors
+    captured_chunks = []
+
+    def fake_ai_batch(items):
+        captured_chunks.append(items)
+        out = {}
+        for it in items:
+            if it["sistem"] == "ICD10":
+                out[it["idx"]] = {"kode": "H81.3", "deskripsi": "Other peripheral vertigo"}
+            else:
+                out[it["idx"]] = {"kode": "89.07", "deskripsi": "Consultation, described as comprehensive"}
+        return out, 40
+
+    orig_key = config.settings.AI_API_KEY
+    monkeypatch.setattr(config.settings, "AI_API_KEY", "sk-test-fast")
+    monkeypatch.setattr(ai_coder, "_call_ai_batch", fake_ai_batch)
+    try:
+        r_ai = client.post(
+            "/koding/ai-batch",
+            json={"check_ids": created_ids[:20]},
+            headers=headers,
+        )
+        assert r_ai.status_code == 200, r_ai.text
+        ai_res = r_ai.json()
+        assert ai_res["patients_updated"] == 20
+        assert ai_res["unique_terms_sent"] == 2  # 1 diag + 1 doctor-deduped procedure!
+        assert len(captured_chunks) == 1  # Both batched into 1 single LLM chunk!
+    finally:
+        monkeypatch.setattr(config.settings, "AI_API_KEY", orig_key)
+
+
+def test_validasi_periode_range_and_limit_20_plus_rm_limit_20(client: TestClient):
+    from app.database import SessionLocal
+    from app.models import EklaimClaim, ValidationResult
+
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+
+    # 1. Medical records checks endpoint enforces max 20 items per request
+    mr_p1 = client.get("/medical-records/checks?periode=2026-03", headers=headers)
+    assert mr_p1.status_code == 200, mr_p1.text
+    assert mr_p1.json()["total"] == 23
+    assert len(mr_p1.json()["items"]) == 20
+    assert client.get("/medical-records/checks?limit=100", headers=headers).status_code == 422
+
+    # 2. Seed 23 ValidationResults with Eklaim dates in 2026-02 and verify date range + max 20 cap
+    db = SessionLocal()
+    try:
+        db.query(ValidationResult).filter(ValidationResult.periode == "2026-02").delete()
+        db.query(EklaimClaim).filter(EklaimClaim.periode == "2026-02").delete()
+        for idx in range(1, 24):
+            sep = f"0290R0270226V{idx:06d}"
+            day = f"{min(idx, 20):02d}"
+            db.add(
+                EklaimClaim(
+                    facility_id=1,
+                    periode="2026-02",
+                    no_sep=sep,
+                    no_rm=f"RM02-{idx:03d}",
+                    nama_pasien=f"PASIEN VAL {idx}",
+                    tgl_masuk=f"2026-02-{day}",
+                    tgl_pulang=f"2026-02-{day}",
+                )
+            )
+            db.add(
+                ValidationResult(
+                    facility_id=1,
+                    periode="2026-02",
+                    kategori="kaidah-koding",
+                    tingkat_keparahan="tinggi",
+                    kode_aturan="KK-TEST",
+                    judul=f"Temuan Uji {idx}",
+                    pesan="Pesan uji",
+                    saran_perbaikan="Saran uji",
+                    no_sep=sep,
+                    no_rm=f"RM02-{idx:03d}",
+                    nama_pasien=f"PASIEN VAL {idx}",
+                )
+            )
+        db.commit()
+    finally:
+        db.close()
+
+    v_p1 = client.get(
+        "/validations/kaidah-koding?tanggal_awal=2026-02-01&tanggal_akhir=2026-02-28",
+        headers=headers,
+    )
+    assert v_p1.status_code == 200, v_p1.text
+    assert v_p1.json()["total"] == 23
+    assert len(v_p1.json()["items"]) == 20
+
+    v_sub = client.get(
+        "/validations/kaidah-koding?tanggal_awal=2026-02-01&tanggal_akhir=2026-02-05",
+        headers=headers,
+    )
+    assert v_sub.status_code == 200
+    assert v_sub.json()["total"] == 5
+
+    assert (
+        client.get("/validations/kaidah-koding?limit=100", headers=headers).status_code == 422
+    )
+
+
+
+
+
 
 
 

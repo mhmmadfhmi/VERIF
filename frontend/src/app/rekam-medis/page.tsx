@@ -4,7 +4,7 @@ import React, { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Eye, Search } from "lucide-react";
 import { API_BASE_URL, apiFetch, formatRupiah, getStoredToken } from "@/lib/api";
-import { useAuth } from "@/lib/auth-context";
+import { DateRangePicker } from "@/components/ui/DateRangePicker";
 import { AccessibleOverlay, Card, QueryErrorState, StatusBadge } from "@/components/ui/Primitives";
 
 interface SheetFound {
@@ -118,26 +118,29 @@ const SHEET_BADGES: Array<[string, string]> = [
 const MAX_RM_PER_PAGE = 20;
 
 export default function RekamMedisPage() {
-  const { periode } = useAuth();
+  const [tanggalAwal, setTanggalAwal] = useState("");
+  const [tanggalAkhir, setTanggalAkhir] = useState("");
   const [status, setStatus] = useState("all");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
   const [selected, setSelected] = useState<MedicalRecordCheck | null>(null);
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
   const [previewMode, setPreviewMode] = useState<"structured" | "split" | "pdf">("structured");
+  const hasFilter = Boolean(tanggalAwal || tanggalAkhir || status !== "all" || search);
 
   useEffect(() => {
     setPage(0);
-  }, [periode, status, search]);
+  }, [tanggalAwal, tanggalAkhir, status, search]);
 
   const { data, isLoading, isError, error, refetch } = useQuery<{
     total: number;
     items: MedicalRecordCheck[];
   }>({
-    queryKey: ["medical-records", periode, status, search, page],
+    queryKey: ["medical-records", tanggalAwal, tanggalAkhir, status, search, page],
     queryFn: () => {
       const qs = new URLSearchParams();
-      if (periode) qs.set("periode", periode);
+      if (tanggalAwal) qs.set("tanggal_awal", tanggalAwal);
+      if (tanggalAkhir) qs.set("tanggal_akhir", tanggalAkhir);
       if (status !== "all") qs.set("status", status);
       if (search.trim()) qs.set("search", search.trim());
       qs.set("limit", String(MAX_RM_PER_PAGE));
@@ -202,7 +205,7 @@ export default function RekamMedisPage() {
       </div>
 
       <Card className="flex min-w-0 flex-wrap items-center gap-3 p-4">
-        <div className="relative min-w-[220px] flex-1">
+        <div className="relative w-full min-w-0 sm:min-w-[200px] sm:flex-1">
           <label htmlFor="rm-search-input" className="sr-only">
             Cari rekam medis
           </label>
@@ -213,7 +216,21 @@ export default function RekamMedisPage() {
             placeholder="Cari No. SEP, pasien, atau No. RM..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="min-h-[44px] w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm text-slate-900 focus-visible:border-bpjs-600 focus-visible:ring-2 focus-visible:ring-bpjs-600 sm:min-h-0"
+            className="min-h-[44px] w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm text-slate-900 focus-visible:border-bpjs-600 focus-visible:ring-2 focus-visible:ring-bpjs-600 sm:min-h-[36px] sm:py-1.5"
+          />
+        </div>
+        <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto">
+          <label htmlFor="rm-date-range" className="shrink-0 text-xs font-medium text-slate-700">
+            Periode:
+          </label>
+          <DateRangePicker
+            triggerId="rm-date-range"
+            startDate={tanggalAwal}
+            endDate={tanggalAkhir}
+            onChange={(s, e) => {
+              setTanggalAwal(s);
+              setTanggalAkhir(e);
+            }}
           />
         </div>
         <div>
@@ -224,7 +241,7 @@ export default function RekamMedisPage() {
             id="rm-status-filter"
             value={status}
             onChange={(e) => setStatus(e.target.value)}
-            className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 sm:min-h-0"
+            className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 sm:min-h-[36px] sm:py-1.5"
           >
             <option value="all">Semua Status</option>
             <option value="Lengkap">Lengkap</option>
@@ -232,6 +249,21 @@ export default function RekamMedisPage() {
             <option value="Tidak Terbaca">Tidak Terbaca</option>
           </select>
         </div>
+        {hasFilter && (
+          <button
+            type="button"
+            onClick={() => {
+              setSearch("");
+              setTanggalAwal("");
+              setTanggalAkhir("");
+              setStatus("all");
+              setPage(0);
+            }}
+            className="min-h-[44px] shrink-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 sm:min-h-[36px] sm:py-1.5"
+          >
+            Reset Filter
+          </button>
+        )}
       </Card>
 
       {isLoading ? (

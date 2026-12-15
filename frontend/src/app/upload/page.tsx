@@ -147,6 +147,7 @@ export default function UploadPage() {
       queryClient.invalidateQueries({ queryKey: ["medical-records"] });
       queryClient.invalidateQueries({ queryKey: ["koding"] });
       queryClient.invalidateQueries({ queryKey: ["document-matches"] });
+      queryClient.invalidateQueries({ queryKey: ["underklaim-tindakan-match"] });
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "Gagal mengunggah");
     } finally {
@@ -201,7 +202,7 @@ export default function UploadPage() {
             Upload File Klaim &amp; Dokumen
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Unggah banyak file sekaligus: TXT E-Klaim, Excel/CSV V-Claim (.xls/.xlsx/.csv),
+            Unggah banyak file sekaligus: TXT E-Klaim, Excel/CSV V-Claim &amp; Laporan Tindakan (.xls/.xlsx/.csv),
             Excel Rekam Medis (GABUNGAN.xlsx), dan PDF Rekam Medis / SEP.
           </p>
         </div>
@@ -257,11 +258,13 @@ export default function UploadPage() {
               className="mt-1.5 min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 sm:min-h-0"
             >
               <option value="auto">
-                Deteksi Otomatis (.txt: E-Klaim, .xlsx/.csv: V-Claim / Meninggal / GABUNGAN, .pdf: Dokumen)
+                Deteksi Otomatis (.txt: E-Klaim, .xls/.xlsx/.csv: V-Claim / Laporan Tindakan / Meninggal / SITB / GABUNGAN, .pdf: Dokumen)
               </option>
               <option value="eklaim">E-Klaim (TXT)</option>
               <option value="vclaim">V-Claim Kunjungan (Excel / CSV)</option>
+              <option value="laporan_tindakan">Laporan Tindakan RS - Underklaim (Excel / CSV)</option>
               <option value="vclaim_meninggal">Data Meninggal V-Claim (Excel / CSV)</option>
+              <option value="sitb">Data Register SITB TB (Excel / CSV)</option>
               <option value="rekam_medis">Rekam Medis Hasil Ekstrak (GABUNGAN.xlsx)</option>
               <option value="dokumen">Rekam Medis / SEP (PDF)</option>
             </select>

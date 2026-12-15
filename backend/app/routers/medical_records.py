@@ -6,7 +6,11 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import MedicalRecordCheck, User
 from app.security import get_current_user
-from app.services.coding_helper import split_merged_diagnosa
+from app.services.coding_helper import (
+    filter_mr_by_date_range,
+    resolve_mr_dates,
+    split_merged_diagnosa,
+)
 
 router = APIRouter(prefix="/medical-records", tags=["Kelengkapan Rekam Medis"])
 
@@ -34,6 +38,8 @@ def _normalize_mr_metadata(meta: dict) -> dict:
 @router.get("/checks")
 def list_medical_record_checks(
     periode: Optional[str] = None,
+    tanggal_awal: Optional[str] = None,
+    tanggal_akhir: Optional[str] = None,
     status: Optional[str] = None,
     search: Optional[str] = None,
     limit: int = Query(20, ge=1, le=20),
@@ -44,7 +50,7 @@ def list_medical_record_checks(
     q = db.query(MedicalRecordCheck).filter(
         MedicalRecordCheck.facility_id == current_user.facility_id
     )
-    if periode:
+    if periode and not (tanggal_awal or tanggal_akhir):
         import re
         p = periode.strip()
         if re.fullmatch(r"\d{2}-\d{2}-\d{4}", p):
@@ -66,8 +72,15 @@ def list_medical_record_checks(
             )
         )
 
-    total = q.count()
-    items = q.order_by(MedicalRecordCheck.id.desc()).offset(offset).limit(limit).all()
+    if tanggal_awal or tanggal_akhir:
+        all_rows = q.order_by(MedicalRecordCheck.id.desc()).limit(5000).all()
+        date_map = resolve_mr_dates(db, current_user.facility_id, all_rows)
+        filtered = filter_mr_by_date_range(all_rows, date_map, tanggal_awal, tanggal_akhir)
+        total = len(filtered)
+        items = filtered[offset : offset + limit]
+    else:
+        total = q.count()
+        items = q.order_by(MedicalRecordCheck.id.desc()).offset(offset).limit(limit).all()
 
     return {
         "total": total,

@@ -13,6 +13,7 @@ if TEST_DB.exists():
 
 os.environ["DATABASE_URL"] = f"sqlite:///{TEST_DB.as_posix()}"
 os.environ["UPLOAD_DIR"] = str(Path(__file__).resolve().parent / "test_uploads")
+os.environ["AI_API_KEY"] = ""
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -1384,6 +1385,324 @@ def test_split_merged_diagnosa_and_rehab_medik_tindakan_filter(client: TestClien
         db.close()
 
 
+def test_uji_fungsi_same_sep_and_rehab_doctor_only_tindakan(client: TestClient):
+    from app.database import SessionLocal
+    from app.models import MedicalRecordCheck
+    from app.routers.koding import _expand_excel_rows_for_entry
+    from app.services.coding_helper import _to_iso_date, build_koding_entry
+
+    assert _to_iso_date("07/12/26") == "2026-12-07"
+    assert _to_iso_date("14-12-2026") == "2026-12-14"
+    assert _to_iso_date("14/12/26") == "2026-12-14"
+
+    db = SessionLocal()
+    try:
+        db.query(MedicalRecordCheck).filter(
+            MedicalRecordCheck.no_sep.in_(["0290R0271226V009001", "0290R0271226V009002"])
+        ).delete(synchronize_session=False)
+        mr_match = MedicalRecordCheck(
+            facility_id=1,
+            periode="2026-12",
+            no_sep="0290R0271226V009001",
+            status="Lengkap",
+            extracted_metadata={
+                "tgl_sep_pdf": "2026-12-14",
+                "pengkajian_medis": {
+                    "poli": "Instalasi Rehab Medik",
+                    "tanggal_waktu": "2026-12-14",
+                    "diagnosis_a": "GANGGUAN BAHASA EKSPRESIF",
+                    "tindakan": "Terapi wicara (Rehab Medik)",
+                },
+                "penunjang_info": {"ada": True, "uji_fungsi": "14/12/26"},
+                "rincian_items": [
+                    {
+                        "unit": "Instalasi Rehab Medik",
+                        "nama_item": "Konsul Dokter Rawat Jalan Dengan Rujukan (Spesialis)",
+                        "total": "60.000",
+                    },
+                    {
+                        "unit": "Instalasi Rehab Medik",
+                        "nama_item": "Ultrasound Diathermy (Rehab Medik)",
+                        "total": "30.000",
+                    },
+                ],
+            },
+        )
+        mr_diff = MedicalRecordCheck(
+            facility_id=1,
+            periode="2026-12",
+            no_sep="0290R0271226V009002",
+            status="Lengkap",
+            extracted_metadata={
+                "tgl_sep_pdf": "2026-12-07",
+                "pengkajian_medis": {
+                    "poli": "Instalasi Rehab Medik",
+                    "tanggal_waktu": "2026-12-07",
+                    "diagnosis_a": "GANGGUAN BAHASA EKSPRESIF",
+                    "tindakan": "Terapi wicara (Rehab Medik)",
+                },
+                "penunjang_info": {"ada": True, "uji_fungsi": "05/08/26"},
+            },
+        )
+        db.add_all([mr_match, mr_diff])
+        db.commit()
+        db.refresh(mr_match)
+        db.refresh(mr_diff)
+    finally:
+        db.close()
+
+    entry_match = build_koding_entry(mr_match)
+    assert entry_match["uji_fungsi_sama_sep"] is True
+    # Rehab tindakan hanya dari teks dokter (bukan Rincian Biaya)
+    tind_names = [t["tindakan"] for t in entry_match["tindakan_rows"]]
+    assert tind_names == ["Terapi wicara (Rehab Medik)"]
+    rows_match = _expand_excel_rows_for_entry(1, entry_match)
+    assert rows_match[0]["Kode ICD-9"] == "93.75 ; 89.01 ; 93.01"
+    assert rows_match[0]["Tindakan"] == "Terapi wicara (Rehab Medik) ; Uji Fungsi"
+
+    entry_diff = build_koding_entry(mr_diff)
+    assert entry_diff["uji_fungsi_sama_sep"] is False
+    rows_diff = _expand_excel_rows_for_entry(2, entry_diff)
+    assert rows_diff[0]["Kode ICD-9"] == "93.75"
+    assert "Uji Fungsi" not in rows_diff[0]["Tindakan"]
+
+
+def test_rehab_gbe_asd_shorthand_and_doctor_only_tindakan(client: TestClient):
+    from app.database import SessionLocal
+    from app.models import MedicalRecordCheck
+    from app.services.coding_helper import build_koding_entry
+
+    db = SessionLocal()
+    try:
+        gbe = MedicalRecordCheck(
+            facility_id=1,
+            periode="2026-12",
+            no_sep="0290R0271226V009101",
+            nama_pasien="UJI GBE REHAB",
+            status="Lengkap",
+            extracted_metadata={
+                "poli_pdf": "REHABILITASI MEDIK",
+                "pengkajian_medis": {
+                    "poli": "REHABILITASI MEDIK",
+                    "diagnosis_a": "GBE",
+                    "tindakan": (
+                        "(93.75); Terapi Wicara Tatalaksana Gangguan Berbahasa (Rehab Medik); "
+                        "Konsul Dokter Rawat Jalan Dengan Rujukan (Spesialis)"
+                    ),
+                },
+                "rincian_items": [
+                    {
+                        "unit": "Instalasi Rehab Medik",
+                        "nama_item": "Ultrasound Diathermy (Rehab Medik)",
+                        "total": "30.000",
+                    }
+                ],
+                "koding_override": {
+                    "diagnosa_rows": [
+                        {
+                            "poli": "REHABILITASI MEDIK",
+                            "diagnosa": "Gastroenteritis bakterial",
+                            "icd10": "A09.0",
+                            "deskripsi_icd10": "Other and unspecified gastroenteritis and colitis of infectious origin",
+                            "sumber": "ai",
+                        }
+                    ],
+                    "tindakan_rows": [
+                        {
+                            "poli": "REHABILITASI MEDIK",
+                            "tindakan": "Terapi Wicara Tatalaksana Gangguan Berbahasa (Rehab Medik)",
+                            "icd9": "93.72",
+                            "deskripsi_icd9": "Dysphasia training",
+                            "sumber": "ai",
+                        },
+                        {
+                            "poli": "REHABILITASI MEDIK",
+                            "tindakan": "Ultrasound Diathermy (Rehab Medik)",
+                            "icd9": "93.35",
+                            "deskripsi_icd9": "Other heat therapy",
+                            "sumber": "ai",
+                        },
+                    ],
+                },
+            },
+        )
+        asd = MedicalRecordCheck(
+            facility_id=1,
+            periode="2026-12",
+            no_sep="0290R0271226V009102",
+            nama_pasien="UJI ASD REHAB",
+            status="Lengkap",
+            extracted_metadata={
+                "poli_pdf": "REHABILITASI MEDIK",
+                "pengkajian_medis": {
+                    "poli": "REHABILITASI MEDIK",
+                    "diagnosis_a": "ASD",
+                    "tindakan": "Rawat Jalan - Latihan fungsi memori (Rehab Medik)",
+                },
+                "koding_override": {
+                    "diagnosa_rows": [
+                        {
+                            "poli": "REHABILITASI MEDIK",
+                            "diagnosa": "Defek septum atrium (ASD)",
+                            "icd10": "Q21.1",
+                            "deskripsi_icd10": "Atrial septal defect",
+                            "sumber": "ai",
+                        },
+                        {
+                            "poli": "REHABILITASI MEDIK",
+                            "diagnosa": "AUTISM SPECTRUM DISORDER",
+                            "icd10": "Q21.1",
+                            "deskripsi_icd10": "Atrial septal defect",
+                            "sumber": "ai",
+                        },
+                    ]
+                },
+            },
+        )
+        entry_gbe = build_koding_entry(gbe)
+        assert entry_gbe["diagnosa_rows"][0]["icd10"] == "F80.1"
+        assert entry_gbe["diagnosa_rows"][0]["diagnosa"] == "GBE"
+        tind_gbe = entry_gbe["tindakan_rows"]
+        assert [t["tindakan"] for t in tind_gbe] == [
+            "Terapi Wicara Tatalaksana Gangguan Berbahasa (Rehab Medik)"
+        ]
+        assert tind_gbe[0]["icd9"] == "93.75"
+        assert not any("ultrasound" in t["tindakan"].lower() for t in tind_gbe)
+        assert not any("konsul" in t["tindakan"].lower() for t in tind_gbe)
+
+        entry_asd = build_koding_entry(asd)
+        assert len(entry_asd["diagnosa_rows"]) == 1
+        assert entry_asd["diagnosa_rows"][0]["icd10"] == "F84.0"
+        assert entry_asd["tindakan_rows"][0]["tindakan"] == (
+            "Rawat Jalan - Latihan fungsi memori (Rehab Medik)"
+        )
+    finally:
+        db.close()
+
+
+def test_rehab_doctor_typed_icd9_code_shown_in_excel(client: TestClient):
+    from app.database import SessionLocal
+    from app.models import MedicalRecordCheck
+    from app.routers.koding import _expand_excel_rows_for_entry
+    from app.services.coding_helper import build_koding_entry
+
+    db = SessionLocal()
+    try:
+        mr = MedicalRecordCheck(
+            facility_id=1,
+            periode="2026-12",
+            no_sep="0290R0271226V009103",
+            nama_pasien="UJI KODE DOKTER REHAB",
+            status="Lengkap",
+            extracted_metadata={
+                "poli_pdf": "REHABILITASI MEDIK",
+                "pengkajian_medis": {
+                    "poli": "REHABILITASI MEDIK",
+                    "diagnosis_a": "GDD",
+                    "tindakan": (
+                        "(93.83); Konsul Dokter Rawat Jalan Dengan Rujukan (Spesialis); "
+                        "Rawat Jalan - Latihan motorik halus (Rehab Medik); "
+                        "Rawat Jalan - Postural Training (Rehab Medik)"
+                    ),
+                },
+                "koding_override": {
+                    "tindakan_rows": [
+                        {
+                            "poli": "REHABILITASI MEDIK",
+                            "tindakan": "Rawat Jalan - Latihan motorik halus (Rehab Medik)",
+                            "icd9": "93.12",
+                            "sumber": "ai",
+                        },
+                        {
+                            "poli": "REHABILITASI MEDIK",
+                            "tindakan": "Rawat Jalan - Postural Training (Rehab Medik)",
+                            "icd9": "93.19",
+                            "sumber": "ai",
+                        },
+                    ]
+                },
+            },
+        )
+        code_only = MedicalRecordCheck(
+            facility_id=1,
+            periode="2026-12",
+            no_sep="0290R0271226V009104",
+            nama_pasien="UJI KODE SAJA REHAB",
+            status="Lengkap",
+            extracted_metadata={
+                "poli_pdf": "REHABILITASI MEDIK",
+                "pengkajian_medis": {
+                    "poli": "REHABILITASI MEDIK",
+                    "diagnosis_a": "LBP",
+                    "tindakan": "(93.35); (93.18)",
+                },
+            },
+        )
+        e = build_koding_entry(mr)
+        # Same ICD-9 code in the same SEP is deduplicated (only shown once), while Tindakan Bawaan keeps full text
+        assert [t["tindakan"] for t in e["tindakan_rows"]] == [
+            "Rawat Jalan - Latihan motorik halus (Rehab Medik)",
+        ]
+        assert [t["icd9"] for t in e["tindakan_rows"]] == ["93.83"]
+        assert e["tindakan_bawaan"][0]["tindakan"].startswith("(93.83); Konsul Dokter")
+        rows = _expand_excel_rows_for_entry(1, e)
+        assert rows[0]["Kode ICD-9"] == "93.83"
+        assert "Konsul" not in rows[0]["Tindakan"]
+
+        e2 = build_koding_entry(code_only)
+        rows2 = _expand_excel_rows_for_entry(2, e2)
+        assert rows2[0]["Kode ICD-9"] == "93.35 ; 93.18"
+
+        # Verify 89.07 (Konsul) doesn't leak onto Rehab therapy rows when doctor wrote (94.33); (89.07),
+        # duplicate same-code rows are hidden, and (94.33); (89.01) pairs 89.01 with Assessment and 94.33 with Therapy.
+        mr_9433 = MedicalRecordCheck(
+            facility_id=1,
+            periode="2026-12",
+            no_sep="0290R0271226V009105",
+            nama_pasien="UJI MULTI KODE REHAB",
+            status="Lengkap",
+            extracted_metadata={
+                "poli_pdf": "REHABILITASI MEDIK",
+                "pengkajian_medis": {
+                    "poli": "REHABILITASI MEDIK",
+                    "diagnosis_a": "ASD",
+                    "tindakan": (
+                        "(94.33); (89.07); Konsul Dokter Rawat Jalan Dengan Rujukan (Spesialis); "
+                        "Assesment fungsi kognisi (Rehab Medik); "
+                        "Rawat Jalan - Latihan fungsi memori (Rehab Medik); "
+                        "TERAPI PERILAKU Tata laksana latihan kesiapan belajar(Rehab Medik)"
+                    ),
+                },
+            },
+        )
+        e_9433 = build_koding_entry(mr_9433)
+        assert [t["icd9"] for t in e_9433["tindakan_rows"]] == ["94.33"]
+
+        mr_mix = MedicalRecordCheck(
+            facility_id=1,
+            periode="2026-12",
+            no_sep="0290R0271226V009106",
+            nama_pasien="UJI MIX ASSESMENT TERAPI",
+            status="Lengkap",
+            extracted_metadata={
+                "poli_pdf": "REHABILITASI MEDIK",
+                "pengkajian_medis": {
+                    "poli": "REHABILITASI MEDIK",
+                    "diagnosis_a": "GBE",
+                    "tindakan": (
+                        "(94.33); (89.01); Assesment fungsi komunikasi (Rehab Medik); "
+                        "Konsul Dokter Rawat Jalan Dengan Rujukan (Spesialis); "
+                        "Rawat Jalan - Latihan fungsi memori (Rehab Medik)"
+                    ),
+                },
+            },
+        )
+        e_mix = build_koding_entry(mr_mix)
+        assert [t["icd9"] for t in e_mix["tindakan_rows"]] == ["89.01", "94.33"]
+    finally:
+        db.close()
+
+
 def test_ai_skips_existing_icd10_and_saves_tokens(client: TestClient, monkeypatch):
     from app.config import settings
     from app.database import SessionLocal
@@ -2269,7 +2588,10 @@ def test_dagger_asterisk_dual_coding_and_konsul_excel_export(client: TestClient,
     finally:
         db.close()
 
+    sent_calls = []
+
     def _fake_ai_batch(items):
+        sent_calls.append(items)
         out = {}
         for it in items:
             t_low = it["teks"].lower()
@@ -2293,7 +2615,12 @@ def test_dagger_asterisk_dual_coding_and_konsul_excel_export(client: TestClient,
     try:
         res_ai = client.post("/koding/ai-batch", json={"check_id": mr_id}, headers=headers)
         assert res_ai.status_code == 200, res_ai.text
-        assert res_ai.json()["patients_updated"] == 1
+        body_ai = res_ai.json()
+        # Konsul dokter -> Auto-Koding AI dilewati (hemat token, tanpa kode halusinasi)
+        assert body_ai["patients_updated"] == 0
+        assert body_ai["unique_terms_sent"] == 0
+        assert body_ai["tokens_used"] == 0
+        assert sent_calls == []
     finally:
         monkeypatch.setattr(config.settings, "AI_API_KEY", orig_key)
 
@@ -2302,16 +2629,16 @@ def test_dagger_asterisk_dual_coding_and_konsul_excel_export(client: TestClient,
     wb = openpyxl.load_workbook(io.BytesIO(res_exp.content))
     ws = wb["Data Koding"]
     rows = list(ws.iter_rows(values_only=True))
-    # 1 header + 3 row-aligned records (2 rows Poli Penyakit Dalam, 1 row Poli Saraf)
-    assert len(rows) == 4
+    # 1 header + 2 rows: diagnosa/tindakan digabung " ; " per Poliklinik (Konsul split per poli)
+    assert len(rows) == 3
     assert rows[1] == (
         1,
         "2026-05",
         "0290R0270526V000901",
         "Konsul (2 Poli)",
         "Poli Penyakit Dalam",
-        "Diabetes Mellitus Tipe 2 dengan Neuropati",
-        "E11.4† G63.2*",
+        "DM neuropati ; HT",
+        "Z09.8 ; E11.9 ; I10",
         "Konsul Dokter Sp.PD",
         "89.07",
     )
@@ -2320,25 +2647,14 @@ def test_dagger_asterisk_dual_coding_and_konsul_excel_export(client: TestClient,
         None,
         None,
         None,
-        None,
-        "HT",
-        "I10",
-        None,
-        None,
-    )
-    assert rows[3] == (
-        None,
-        None,
-        None,
-        None,
         "Poli Saraf",
         "Low back pain",
-        "M54.5",
+        "Z09.8 ; M54.5",
         "Konsul Dokter Sp.S",
         "89.07",
     )
     merged_coords = {str(rng) for rng in ws.merged_cells.ranges}
-    assert {"A2:A4", "B2:B4", "C2:C4", "D2:D4", "E2:E3"}.issubset(merged_coords)
+    assert {"A2:A3", "B2:B3", "C2:C3", "D2:D3"}.issubset(merged_coords)
 
 
 def test_koding_limit_20_cm_im_and_ai_doctor_dedup(client: TestClient, monkeypatch):
@@ -2445,11 +2761,17 @@ def test_validasi_periode_range_and_limit_20_plus_rm_limit_20(client: TestClient
     tok = _login(client, "admin", "admin123")
     headers = {"Authorization": f"Bearer {tok}"}
 
-    # 1. Medical records checks endpoint enforces max 20 items per request
+    # 1. Medical records checks endpoint enforces max 20 items per request + date-range Periode
     mr_p1 = client.get("/medical-records/checks?periode=2026-03", headers=headers)
     assert mr_p1.status_code == 200, mr_p1.text
     assert mr_p1.json()["total"] == 23
     assert len(mr_p1.json()["items"]) == 20
+    mr_range = client.get(
+        "/medical-records/checks?tanggal_awal=2026-03-01&tanggal_akhir=2026-03-31",
+        headers=headers,
+    )
+    assert mr_range.status_code == 200
+    assert mr_range.json()["total"] == 23
     assert client.get("/medical-records/checks?limit=100", headers=headers).status_code == 422
 
     # 2. Seed 23 ValidationResults with Eklaim dates in 2026-02 and verify date range + max 20 cap
@@ -2510,10 +2832,953 @@ def test_validasi_periode_range_and_limit_20_plus_rm_limit_20(client: TestClient
     )
 
 
+def test_koding_ai_then_validate_against_icd10_db(client: TestClient, monkeypatch):
+    from app.config import settings
+    from app.database import SessionLocal
+    from app.models import AiCodingCache, IcdReference, MedicalRecordCheck
+    from app.services.coding_helper import suggest_icd10_for_text
+    from app.services.icd_dictionary import invalidate_icd_cache
+
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+
+    db = SessionLocal()
+    try:
+        db.query(IcdReference).filter(IcdReference.facility_id == 1, IcdReference.sistem == "ICD10").delete()
+        db.query(AiCodingCache).filter(AiCodingCache.facility_id == 1).delete()
+        db.query(MedicalRecordCheck).filter(MedicalRecordCheck.periode == "2026-04").delete()
+
+        db.add_all([
+            IcdReference(
+                facility_id=1,
+                sistem="ICD10",
+                kode="I10",
+                deskripsi="Essential (primary) hypertension",
+                is_im=False,
+                sumber_file="icd10_test.pdf",
+            ),
+            IcdReference(
+                facility_id=1,
+                sistem="ICD10",
+                kode="E11",
+                deskripsi="Non-insulin-dependent diabetes mellitus",
+                is_im=False,
+                sumber_file="icd10_test.pdf",
+            ),
+            IcdReference(
+                facility_id=1,
+                sistem="ICD10",
+                kode="A09.9",
+                deskripsi="Gastroenteritis and colitis of unspecified origin",
+                is_im=True,
+                sumber_file="icd10_test.pdf",
+            ),
+            IcdReference(
+                facility_id=1,
+                sistem="ICD10",
+                kode="O34.2",
+                deskripsi="Maternal care due to uterine scar from previous surgery",
+                is_im=False,
+                sumber_file="icd10_test.pdf",
+            ),
+        ])
+
+        mr_ok = MedicalRecordCheck(
+            facility_id=1,
+            periode="2026-04",
+            no_sep="0290R0270426V000001",
+            no_rm="RM04-001",
+            nama_pasien="PASIEN DB OK",
+            status="lengkap",
+            extracted_metadata={
+                "tgl_sep_pdf": "2026-04-01",
+                "pengkajian_medis": {
+                    "poli": "Poli Penyakit Dalam",
+                    "diagnosis_a": "DM tipe 2; diare akut",
+                    "tindakan": "",
+                },
+            },
+        )
+        mr_bad = MedicalRecordCheck(
+            facility_id=1,
+            periode="2026-04",
+            no_sep="0290R0270426V000002",
+            no_rm="RM04-002",
+            nama_pasien="PASIEN DB NOT FOUND",
+            status="lengkap",
+            extracted_metadata={
+                "tgl_sep_pdf": "2026-04-02",
+                "pengkajian_medis": {
+                    "poli": "Poli Kandungan",
+                    "diagnosis_a": "bekas sc post partum",
+                    "tindakan": "",
+                },
+                "koding_override": {
+                    "diagnosa_rows": [
+                        {
+                            "poli": "Poli Kandungan",
+                            "diagnosa": "uterine scar post surgery",
+                            "icd10": "H12",
+                            "deskripsi_icd10": "Kode salah",
+                        }
+                    ],
+                    "tindakan_rows": [],
+                },
+            },
+        )
+        mr_unmatch = MedicalRecordCheck(
+            facility_id=1,
+            periode="2026-04",
+            no_sep="0290R0270426V000003",
+            no_rm="RM04-003",
+            nama_pasien="PASIEN DB UNMATCH",
+            status="lengkap",
+            extracted_metadata={
+                "tgl_sep_pdf": "2026-04-03",
+                "pengkajian_medis": {
+                    "poli": "Poli Umum",
+                    "diagnosis_a": "keluhan observasi xyzqqq",
+                    "tindakan": "",
+                },
+            },
+        )
+        db.add_all([mr_ok, mr_bad, mr_unmatch])
+        db.commit()
+        db.refresh(mr_ok)
+        db.refresh(mr_bad)
+        db.refresh(mr_unmatch)
+        ok_id = mr_ok.id
+        bad_id = mr_bad.id
+        unmatch_id = mr_unmatch.id
+    finally:
+        db.close()
+
+    invalidate_icd_cache(1)
+
+    # Clinical shorthand "H12" (hari ke-12) must not be falsely extracted when DB dictionary is active
+    refs_list = [
+        {"kode": "I10", "deskripsi": "Essential (primary) hypertension", "is_im": False, "sumber": "icd10_test.pdf"},
+        {"kode": "O34.2", "deskripsi": "Maternal care due to uterine scar from previous surgery", "is_im": False, "sumber": "icd10_test.pdf"},
+    ]
+    h12_sugg = suggest_icd10_for_text("P1001 post sctp cito H12 ; let obliq", extra_refs=refs_list)
+    assert all(s["kode"] != "H12" for s in h12_sugg)
+
+    monkeypatch.setattr(settings, "AI_API_KEY", "sk-test-db-val")
+
+    def fake_call_ai_batch(chunk):
+        out = {}
+        for item in chunk:
+            low = item["teks"].lower()
+            if "dm tipe 2" in low:
+                out[item["idx"]] = {
+                    "items": [
+                        {"nama": "Diabetes mellitus tipe 2", "kode": "E11.9", "deskripsi": "T2DM"},
+                        {"nama": "Gastroenteritis akut", "kode": "A09.9", "deskripsi": "Diare"},
+                    ]
+                }
+            elif "uterine scar" in low:
+                out[item["idx"]] = {"kode": "Z99.9", "deskripsi": "Dependence on enabling machines"}
+            else:
+                out[item["idx"]] = {"kode": "X99.9", "deskripsi": "Unmatched code"}
+        return out, 42
+
+    monkeypatch.setattr("app.services.ai_coder._call_ai_batch", fake_call_ai_batch)
+
+    batch_res = client.post(
+        "/koding/ai-batch",
+        json={"check_ids": [ok_id, bad_id, unmatch_id], "overwrite_existing": True},
+        headers=headers,
+    )
+    assert batch_res.status_code == 200, batch_res.text
+    bjson = batch_res.json()
+    assert bjson["patients_updated"] == 3
+    assert bjson["db_icd10_total"] == 4
+    assert bjson["db_validated"] == 3
+    assert bjson["db_replaced"] == 1
+    assert bjson["db_unmatched"] == 1
+
+    list_res = client.get("/koding?tanggal_awal=2026-04-01&tanggal_akhir=2026-04-05", headers=headers)
+    assert list_res.status_code == 200, list_res.text
+    by_sep = {it["no_sep"]: it for it in list_res.json()["items"]}
+
+    diags_ok = by_sep["0290R0270426V000001"]["diagnosa_rows"]
+    assert len(diags_ok) == 2
+    assert diags_ok[0]["icd10"] == "E11.9"
+    assert diags_ok[0]["icd10_valid_db"] is True
+    assert diags_ok[0]["icd10_db_status"] == "parent"
+    assert diags_ok[0]["icd10_db_kode"] == "E11"
+    assert diags_ok[0]["icd10_db_deskripsi"] == "Non-insulin-dependent diabetes mellitus"
+
+    assert diags_ok[1]["icd10"] == "A09.9"
+    assert diags_ok[1]["icd10_valid_db"] is True
+    assert diags_ok[1]["icd10_db_status"] == "exact"
+    assert diags_ok[1]["icd10_db_is_im"] is True
+    assert diags_ok[1]["icd10_db_deskripsi"] == "Gastroenteritis and colitis of unspecified origin"
+
+    # Z99.9 from AI was validated against DB, then automatically replaced by O34.2
+    diags_bad = by_sep["0290R0270426V000002"]["diagnosa_rows"]
+    assert diags_bad[0]["icd10"] == "O34.2"
+    assert diags_bad[0]["icd10_ai_awal"] == "Z99.9"
+    assert diags_bad[0]["icd10_replaced_by_db"] is True
+    assert diags_bad[0]["icd10_valid_db"] is True
+    assert diags_bad[0]["icd10_db_status"] == "exact"
+    assert diags_bad[0]["icd10_db_deskripsi"] == "Maternal care due to uterine scar from previous surgery"
+
+    diags_unmatch = by_sep["0290R0270426V000003"]["diagnosa_rows"]
+    assert diags_unmatch[0]["icd10"] == "X99.9"
+    assert diags_unmatch[0]["icd10_valid_db"] is False
+    assert diags_unmatch[0]["icd10_db_status"] == "not_found"
 
 
+def test_obgyn_chapter15_and_who_icd10_db_replacement(client: TestClient, monkeypatch):
+    from app.config import settings
+    from app.database import SessionLocal
+    from app.models import AiCodingCache, IcdReference, MedicalRecordCheck
+    from app.services.icd_dictionary import invalidate_icd_cache
+
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+
+    db = SessionLocal()
+    try:
+        db.query(IcdReference).filter(IcdReference.facility_id == 1, IcdReference.sistem == "ICD10").delete()
+        db.query(AiCodingCache).filter(AiCodingCache.facility_id == 1).delete()
+        db.query(MedicalRecordCheck).filter(MedicalRecordCheck.periode == "2026-05").delete()
+
+        db.add_all([
+            IcdReference(facility_id=1, sistem="ICD10", kode="Z34.0", deskripsi="Supervision of normal first pregnancy", is_im=False, sumber_file="icd10.pdf"),
+            IcdReference(facility_id=1, sistem="ICD10", kode="Z35.8", deskripsi="Supervision of other high-risk pregnancies", is_im=False, sumber_file="icd10.pdf"),
+            IcdReference(facility_id=1, sistem="ICD10", kode="O99.0", deskripsi="Anaemia complicating pregnancy, childbirth and the puerperium", is_im=False, sumber_file="icd10.pdf"),
+            IcdReference(facility_id=1, sistem="ICD10", kode="D64.9", deskripsi="Anaemia, unspecified", is_im=False, sumber_file="icd10.pdf"),
+            IcdReference(facility_id=1, sistem="ICD10", kode="O99.2", deskripsi="Endocrine, nutritional and metabolic diseases complicating pregnancy", is_im=False, sumber_file="icd10.pdf"),
+            IcdReference(facility_id=1, sistem="ICD10", kode="E66.9", deskripsi="Obesity, unspecified", is_im=False, sumber_file="icd10.pdf"),
+            IcdReference(facility_id=1, sistem="ICD10", kode="O23.5", deskripsi="Infections of the genital tract in pregnancy", is_im=False, sumber_file="icd10.pdf"),
+            IcdReference(facility_id=1, sistem="ICD10", kode="N76.0", deskripsi="Acute vaginitis", is_im=False, sumber_file="icd10.pdf"),
+            IcdReference(facility_id=1, sistem="ICD10", kode="I84.1", deskripsi="Internal haemorrhoids with other complications", is_im=False, sumber_file="icd10.pdf"),
+        ])
+
+        mr_obg = MedicalRecordCheck(
+            facility_id=1,
+            periode="2026-05",
+            no_sep="0290R0270526V000353",
+            no_rm="RM05-353",
+            nama_pasien="PASIEN OBGYN BAB XV",
+            status="lengkap",
+            extracted_metadata={
+                "tgl_sep_pdf": "2026-05-01",
+                "pengkajian_medis": {
+                    "poli": "Poli Kandungan",
+                    "diagnosis_a": "G1 P0000 A000 uk.36-37 mgg ; Anemia ; Obesitas grade II ; Vaginitis",
+                    "tindakan": "USG dasar (Obgyn)",
+                },
+                "koding_override": {
+                    "diagnosa_rows": [
+                        {"poli": "Poli Kandungan", "diagnosa": "Gravida 1 Para 0 Abortus 0, usia kehamilan 36-37 minggu", "icd10": "Z34.0", "sumber": "ai"},
+                        {"poli": "Poli Kandungan", "diagnosa": "Anemia dalam kehamilan", "icd10": "O99.0", "sumber": "ai"},
+                        {"poli": "Poli Kandungan", "diagnosa": "Obesitas grade II", "icd10": "E66.9", "sumber": "ai"},
+                        {"poli": "Poli Kandungan", "diagnosa": "Vaginitis", "icd10": "N76.0", "sumber": "ai"},
+                    ],
+                    "tindakan_rows": [
+                        {"poli": "Poli Kandungan", "tindakan": "USG dasar obstetri-ginekologi", "icd9": "88.79", "sumber": "ai"},
+                    ],
+                },
+            },
+        )
+        mr_us = MedicalRecordCheck(
+            facility_id=1,
+            periode="2026-05",
+            no_sep="0290R0270526V000408",
+            no_rm="RM05-408",
+            nama_pasien="PASIEN US ICD10CM",
+            status="lengkap",
+            extracted_metadata={
+                "tgl_sep_pdf": "2026-05-02",
+                "pengkajian_medis": {
+                    "poli": "Poli Bedah",
+                    "diagnosis_a": "Hemoroid interna dengan perdarahan derajat III",
+                    "tindakan": "",
+                },
+                "koding_override": {
+                    "diagnosa_rows": [
+                        {"poli": "Poli Bedah", "diagnosa": "Hemoroid interna dengan perdarahan derajat III", "icd10": "K64.2", "sumber": "ai"},
+                    ],
+                    "tindakan_rows": [],
+                },
+            },
+        )
+        db.add_all([mr_obg, mr_us])
+        db.commit()
+        db.refresh(mr_obg)
+        db.refresh(mr_us)
+        obg_id = mr_obg.id
+        us_id = mr_us.id
+    finally:
+        db.close()
+
+    invalidate_icd_cache(1)
+
+    # Even BEFORE re-running AI, GET /koding flags missing Chapter XV dual codes with suggestions
+    pre_res = client.get("/koding?tanggal_awal=2026-05-01&tanggal_akhir=2026-05-05", headers=headers).json()
+    pre_obg = {it["no_sep"]: it for it in pre_res["items"]}["0290R0270526V000353"]["diagnosa_rows"]
+    assert pre_obg[1]["icd10_db_status"] == "upgrade_bab_xv"
+    assert pre_obg[1]["icd10_db_saran"] == "O99.0 + D64.9"
+    assert pre_obg[2]["icd10_db_status"] == "upgrade_bab_xv"
+    assert pre_obg[2]["icd10_db_saran"] == "O99.2 + E66.9"
+
+    monkeypatch.setattr(settings, "AI_API_KEY", "sk-test-obgyn")
+
+    def fake_call_ai(chunk):
+        out = {}
+        for item in chunk:
+            low = item["teks"].lower()
+            if "anemia" in low:
+                out[item["idx"]] = {"kode": "O99.0", "deskripsi": "Anaemia in pregnancy"}
+            elif "obesitas" in low:
+                out[item["idx"]] = {"kode": "E66.9", "deskripsi": "Obesity"}
+            elif "vaginitis" in low:
+                out[item["idx"]] = {"kode": "N76.0", "deskripsi": "Acute vaginitis"}
+            elif "usg" in low:
+                out[item["idx"]] = {"kode": "88.79", "deskripsi": "USG lain"}
+            elif "hemoroid" in low:
+                out[item["idx"]] = {"kode": "K64.2", "deskripsi": "Third degree hemorrhoids"}
+        return out, 35
+
+    monkeypatch.setattr("app.services.ai_coder._call_ai_batch", fake_call_ai)
+
+    # overwrite_existing=False must STILL upgrade Chapter XV & US-CM rows automatically
+    b_res = client.post(
+        "/koding/ai-batch",
+        json={"check_ids": [obg_id, us_id], "overwrite_existing": False},
+        headers=headers,
+    )
+    assert b_res.status_code == 200, b_res.text
+    assert b_res.json()["patients_updated"] == 2
+    assert b_res.json()["db_replaced"] == 4
+
+    post_res = client.get("/koding?tanggal_awal=2026-05-01&tanggal_akhir=2026-05-05", headers=headers).json()
+    by_sep = {it["no_sep"]: it for it in post_res["items"]}
+
+    diags_obg = by_sep["0290R0270526V000353"]["diagnosa_rows"]
+    bawaan_obg = by_sep["0290R0270526V000353"]["diagnosa_bawaan"]
+    assert len(bawaan_obg) == 1
+    assert "Obesitas grade II" in bawaan_obg[0]["diagnosa"]
+    assert "Anemia" in bawaan_obg[0]["diagnosa"]
+    assert diags_obg[1]["icd10"] == "O99.0 + D64.9"
+    assert diags_obg[1]["icd10_valid_db"] is True
+    assert diags_obg[1]["icd10_db_status"] == "exact"
+    assert diags_obg[1]["icd10_replaced_by_db"] is True
+
+    assert diags_obg[2]["icd10"] == "O99.2 + E66.9"
+    assert diags_obg[2]["icd10_valid_db"] is True
+    assert diags_obg[2]["icd10_db_status"] == "exact"
+    assert diags_obg[2]["icd10_replaced_by_db"] is True
+
+    assert diags_obg[3]["icd10"] == "O23.5 + N76.0"
+    assert diags_obg[3]["icd10_valid_db"] is True
+    assert diags_obg[3]["icd10_db_status"] == "exact"
+
+    tinds_obg = by_sep["0290R0270526V000353"]["tindakan_rows"]
+    assert tinds_obg[0]["icd9"] == "88.78"
+
+    diags_us = by_sep["0290R0270526V000408"]["diagnosa_rows"]
+    assert diags_us[0]["icd10"] == "I84.1"
+    assert diags_us[0]["icd10_valid_db"] is True
+    assert diags_us[0]["icd10_ai_awal"] == "K64.2"
 
 
+def test_split_merged_diagnosa_deduplicates_repeated_pdf_text():
+    from app.services.coding_helper import split_merged_diagnosa
+
+    raw_408 = (
+        "G3 P2002 A000 uk 37-38 minggu ; Resiko tinggi usia > 35 th ; HT Kronis ; "
+        "Letak sungsang presentasi kaki ; Selisih ; usia kehamilanG3 P2002 A000 uk 37-38 minggu ; "
+        "Letak sungsang presentasi ; kaki ; Selisih usia kehamilan"
+    )
+    assert split_merged_diagnosa(raw_408) == (
+        "G3 P2002 A000 uk 37-38 minggu ; Resiko tinggi usia > 35 th ; HT Kronis ; "
+        "Letak sungsang presentasi kaki ; Selisih ; usia kehamilan"
+    )
+
+    raw_217 = (
+        "AUB dalam terapi ; Anemia ; obs massa dinding vagina ; "
+        "post ranap transfusi 2kolfAUB dalam terapi ; obs ; massa dinding vagina ; post ranap transfusi 2kolf"
+    )
+    assert split_merged_diagnosa(raw_217) == (
+        "AUB dalam terapi ; Anemia ; obs massa dinding vagina ; post ranap transfusi 2kolf"
+    )
+
+    raw_353 = (
+        "G1 P0000 A000 uk.36-37 mgg ; Anemia (hb.7.6) ; vaginitis ; edema tungkai ; "
+        "obesitas grade II (IMT. 36.66) ; BMKG1 P0000 A000 uk.36-37 mgg ; BMK"
+    )
+    assert split_merged_diagnosa(raw_353) == (
+        "G1 P0000 A000 uk.36-37 mgg ; Anemia (hb.7.6) ; vaginitis ; edema tungkai ; "
+        "obesitas grade II (IMT. 36.66) ; BMK"
+    )
+
+
+def test_pnd007_eye_combo_less_than_3_months(client: TestClient):
+    from app.database import SessionLocal
+    from app.models import EklaimClaim
+    from app.services.validator import run_all_validations
+
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+    db = SessionLocal()
+    try:
+        db.query(EklaimClaim).filter(EklaimClaim.no_sep.like("SEP-PND7-%")).delete(synchronize_session=False)
+        db.commit()
+
+        claims = [
+            # Patient A: 95.01 + 89.11 on 2026-01-10 and 2026-03-20 (< 3 months) -> 2nd flagged
+            EklaimClaim(
+                facility_id=1, periode="2026-01", no_sep="SEP-PND7-A1", no_kartu="0009990001",
+                nama_pasien="Pasien Mata A", jenis_rawat="RJ", tgl_masuk="2026-01-10", tgl_pulang="2026-01-10",
+                icd10_utama="H40.1", icd9_prosedur=["95.01", "89.11"], kode_inacbg="Q-5-44-0", tarif_inacbg=250000, tarif_rs=200000,
+            ),
+            EklaimClaim(
+                facility_id=1, periode="2026-03", no_sep="SEP-PND7-A2", no_kartu="0009990001",
+                nama_pasien="Pasien Mata A", jenis_rawat="RJ", tgl_masuk="2026-03-20", tgl_pulang="2026-03-20",
+                icd10_utama="H40.1", icd9_prosedur=["95.01", "89.11"], kode_inacbg="Q-5-44-0", tarif_inacbg=250000, tarif_rs=200000,
+            ),
+            # Patient B: 95.01 + 89.11 on 2026-01-10 and 2026-04-10 (exact 3 months) -> NOT flagged
+            EklaimClaim(
+                facility_id=1, periode="2026-01", no_sep="SEP-PND7-B1", no_kartu="0009990002",
+                nama_pasien="Pasien Mata B", jenis_rawat="RJ", tgl_masuk="2026-01-10", tgl_pulang="2026-01-10",
+                icd10_utama="H40.1", icd9_prosedur=["95.01", "89.11"], kode_inacbg="Q-5-44-0", tarif_inacbg=250000, tarif_rs=200000,
+            ),
+            EklaimClaim(
+                facility_id=1, periode="2026-04", no_sep="SEP-PND7-B2", no_kartu="0009990002",
+                nama_pasien="Pasien Mata B", jenis_rawat="RJ", tgl_masuk="2026-04-10", tgl_pulang="2026-04-10",
+                icd10_utama="H40.1", icd9_prosedur=["95.01", "89.11"], kode_inacbg="Q-5-44-0", tarif_inacbg=250000, tarif_rs=200000,
+            ),
+        ]
+        db.add_all(claims)
+        db.commit()
+        run_all_validations(db, facility_id=1)
+    finally:
+        db.close()
+
+    res = client.get("/validations/indikasi-pending?periode=2026-03", headers=headers)
+    assert res.status_code == 200
+    items = res.json()["items"]
+    pnd7 = {x["no_sep"] for x in items if x["kode_aturan"] == "PND-007"}
+    assert "SEP-PND7-A2" in pnd7
+    assert "SEP-PND7-A1" not in pnd7
+
+    res_b = client.get("/validations/indikasi-pending?periode=2026-04", headers=headers)
+    assert res_b.status_code == 200
+    pnd7_b = {x["no_sep"] for x in res_b.json()["items"] if x["kode_aturan"] == "PND-007"}
+    assert "SEP-PND7-B2" not in pnd7_b
+
+
+def test_eklaim_txt_upload_overwrites_koding(client: TestClient):
+    from app.database import SessionLocal
+    from app.models import MedicalRecordCheck
+    from app.services.batch_processor import _sync_koding_from_eklaim
+    from app.services.coding_helper import build_koding_entry
+
+    db = SessionLocal()
+    try:
+        db.query(MedicalRecordCheck).filter(MedicalRecordCheck.no_sep == "SEP-SYNC-KODING-1").delete(synchronize_session=False)
+        db.commit()
+
+        mr = MedicalRecordCheck(
+            facility_id=1,
+            periode="2026-12",
+            no_sep="SEP-SYNC-KODING-1",
+            no_rm="RM999111",
+            nama_pasien="Pasien Sync",
+            status="Lengkap",
+            extracted_metadata={
+                "pengkajian_medis": {
+                    "poli": "Poli Mata",
+                    "diagnosis_a": "Glaukoma",
+                    "tindakan": "Tonometri",
+                },
+                "koding_manual": True,
+                "koding_override": {
+                    "diagnosa_rows": [{"poli": "Poli Mata", "diagnosa": "Glaukoma", "icd10": "H40.9", "deskripsi_icd10": ""}],
+                    "tindakan_rows": [{"poli": "Poli Mata", "tindakan": "Tonometri", "icd9": "89.11", "deskripsi_icd9": ""}],
+                },
+            },
+        )
+        db.add(mr)
+        db.commit()
+
+        updated = _sync_koding_from_eklaim(
+            db,
+            facility_id=1,
+            claims=[
+                {
+                    "no_sep": "SEP-SYNC-KODING-1",
+                    "icd10_utama": "H40.1",
+                    "icd10_sekunder": ["E11.9"],
+                    "icd9_prosedur": ["95.01", "89.11"],
+                }
+            ],
+        )
+        db.commit()
+        db.refresh(mr)
+        assert updated == 1
+
+        entry = build_koding_entry(mr)
+        assert [r["icd10"] for r in entry["diagnosa_rows"]] == ["H40.1", "E11.9"]
+        assert [r["icd9"] for r in entry["tindakan_rows"]] == ["95.01", "89.11"]
+    finally:
+        db.close()
+
+
+def test_who_icd10_dictionary_search_lookup_and_case_validation(client: TestClient):
+    from app.services.coding_helper import suggest_icd10_for_text
+
+    admin_tok = _login(client, "admin", "admin123")
+    viewer_tok = _login(client, "viewer", "viewer123")
+    a_headers = {"Authorization": f"Bearer {admin_tok}"}
+    v_headers = {"Authorization": f"Bearer {viewer_tok}"}
+
+    meta_res = client.get("/koding/icd10-who/meta", headers=v_headers)
+    assert meta_res.status_code == 200, meta_res.text
+    meta = meta_res.json()
+    assert meta["codes"] == 11589
+    assert meta["index_terms"] == 63328
+    assert meta["excludes_rules"] == 4045
+
+    srch = client.get("/koding/icd10-who/search?q=Hypertension", headers=v_headers)
+    assert srch.status_code == 200, srch.text
+    sdata = srch.json()
+    assert any(it["kode"] == "I10" for it in sdata["vol1"])
+    assert len(sdata["vol3"]) > 0
+
+    lookup = client.get("/koding/icd10-who/lookup?code=E11.3", headers=v_headers)
+    assert lookup.status_code == 200, lookup.text
+    ldata = lookup.json()
+    assert ldata["kode"] == "E11.3"
+    assert ldata["chapter"]["nomor"] in {"IV", "CH4"}
+    assert ldata["dagger"] is True
+
+    sug = client.post(
+        "/koding/icd10-who/suggest",
+        json={"text": "Acute bronchitis"},
+        headers=v_headers,
+    )
+    assert sug.status_code == 200, sug.text
+    assert sug.json()["kode_otomatis"] == "J20.2"
+    assert sug.json()["status"] == "VALID"
+
+    # Case-level Excludes + combination code rule (I10 + I50.9 -> I11.0)
+    val_case = client.post(
+        "/koding/icd10-who/validate-case",
+        json={"items": [{"code": "I10"}, {"code": "I50.9"}]},
+        headers=v_headers,
+    )
+    assert val_case.status_code == 200, val_case.text
+    vdata = val_case.json()
+    assert vdata["status_kasus"] == "MELANGGAR_EXCLUDES"
+    assert any(cb["kode_gabungan"] == "I11.0" for cb in vdata["saran_kode_gabungan"])
+
+    # coding_helper fallback uses Vol. 3 -> Vol. 1 for standard English terms not in ICD10_RULES
+    bronch_sugg = suggest_icd10_for_text("Acute bronchitis")
+    assert any(s["kode"] == "J20.2" for s in bronch_sugg)
+
+    # RBAC: viewer cannot sync WHO dictionary to IcdReference, admin can
+    assert (
+        client.post(
+            "/koding/icd10-who/sync-to-reference",
+            json={"replace_existing": False},
+            headers=v_headers,
+        ).status_code
+        == 403
+    )
+    sync_res = client.post(
+        "/koding/icd10-who/sync-to-reference",
+        json={"replace_existing": False},
+        headers=a_headers,
+    )
+    assert sync_res.status_code == 200, sync_res.text
+    assert sync_res.json()["imported"] == 11589
+    assert sync_res.json()["stats"]["total_icd10"] >= 11589
+
+
+def test_upload_auto_runs_ai_and_who_case_validation(client: TestClient, monkeypatch):
+    import openpyxl
+    from app.config import settings
+
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Rekap Pelayanan"
+    ws["A1"] = "REKAPITULASI PELAYANAN, KODING ICD-10/ICD-9 & VERIFIKASI BERKAS PASIEN"
+    headers_rekap = [
+        "Nama", "No RM", "No SEP", "Tgl SEP", "Umur / JK", "Sub/Spesialis",
+        "DPJP", "Poliklinik Asal", "Poliklinik Tujuan", "Diagnosa Awal SEP",
+        "Diagnosa", "ICD 10 Dokter", "Keluhan & Anamnesis (S)",
+        "Obyektif & Vital (O)", "Resep & Riwayat Obat", "ICD 9 Dokter",
+        "Tindakan", "Rencana & Instruksi (P/I)", "Tindakan Medis JKN",
+        "Hasil Penunjang", "Rincian Billing", "Keterangan",
+        "Status Verifikasi", "Verifikasi Berkas & Billing",
+        "Petunjuk Koding (ICD-10 & 9)",
+    ]
+    for ci, h in enumerate(headers_rekap, 1):
+        ws.cell(row=3, column=ci, value=h)
+    ws.append([
+        "PASIEN UPLOAD AI", "0-55-12-34", "0290R0271226V909901", "10-12-2026",
+        "Laki-Laki (60 Th)", "JANTUNG", "dr. YUSUF, Sp.JP",
+        "Poli Jantung", "", "Z03.9",
+        "HT ; CHF", "", "Sesak napas",
+        "TD 160/95", "", "",
+        "Ekokardiografi", "P: Furosemid",
+        "", "", "[Poli Jantung] Ekokardiografi (Rp 500.000)",
+        "", "SESUAI", "Lengkap", "",
+    ])
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    monkeypatch.setattr(settings, "AI_API_KEY", "sk-test-auto-upload")
+
+    def fake_call_ai_batch(chunk):
+        out = {}
+        for item in chunk:
+            if item["sistem"] == "ICD10":
+                out[item["idx"]] = {
+                    "items": [
+                        {"nama": "HT", "kode": "I10", "deskripsi": "Essential (primary) hypertension"},
+                        {"nama": "CHF", "kode": "I50.9", "deskripsi": "Heart failure, unspecified"},
+                    ]
+                }
+            else:
+                out[item["idx"]] = {
+                    "items": [
+                        {"nama": "Ekokardiografi", "kode": "88.72", "deskripsi": "Diagnostic ultrasound of heart"}
+                    ]
+                }
+        return out, 35
+
+    monkeypatch.setattr("app.services.ai_coder._call_ai_batch", fake_call_ai_batch)
+
+    up = client.post(
+        "/uploads",
+        data={"periode": "2026-12", "source_system": "auto", "auto_process": "true"},
+        files={
+            "files": (
+                "AUTO_AI_UPLOAD.xlsx",
+                buf.getvalue(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+        headers=headers,
+    )
+    assert up.status_code == 200, up.text
+    assert up.json()["uploaded"][0]["source_system"] == "rekam_medis"
+
+    kres = client.get("/koding?search=0290R0271226V909901", headers=headers)
+    assert kres.status_code == 200, kres.text
+    item = kres.json()["items"][0]
+    assert [d["icd10"] for d in item["diagnosa_rows"]] == ["I11.0"]
+    assert item["diagnosa_rows"][0]["icd10_ai_awal"] == "I10, I50.9"
+    assert item["kaidah_kasus_icd10"] is not None
+    assert item["kaidah_kasus_icd10"]["status_kasus"] == "VALID"
+    assert any(
+        cb["kode_gabungan"] == "I11.0"
+        for cb in item["kaidah_kasus_icd10"]["kode_gabungan_diterapkan"]
+    )
+
+    # Also verify TB (A16.2) + Pneumothorax (J93.1) combines into A16.2, while Pruritus ESO OAT (L29.9) stays separate
+    tb_res = client.post(
+        "/koding/icd10-who/validate-case",
+        json={
+            "items": [
+                {"diagnosis_text": "TB PARU", "code": "A16.2"},
+                {"diagnosis_text": "PNEUMOTORAKS EC TB", "code": "J93.1"},
+                {"diagnosis_text": "PRURITUS, OBS ESO OAT", "code": "L29.9"},
+            ]
+        },
+        headers=headers,
+    )
+    assert tb_res.status_code == 200, tb_res.text
+    tb_data = tb_res.json()
+    assert tb_data["status_kasus"] == "MELANGGAR_EXCLUDES"
+    assert any(cb["kode_gabungan"] == "A16.2" and "J93.1" in cb["dari_kode"] for cb in tb_data["saran_kode_gabungan"])
+    assert not any("L29.9" in cb["dari_kode"] for cb in tb_data["saran_kode_gabungan"])
+
+    # Also verify BA Kesepakatan rule (KK-005): Hidronefrosis + Batu ginjal -> N13.2
+    ba_res = client.post(
+        "/koding/icd10-who/validate-case",
+        json={"items": [{"code": "N13.3"}, {"code": "N20.0"}]},
+        headers=headers,
+    )
+    assert ba_res.status_code == 200, ba_res.text
+    assert any(cb["kode_gabungan"] == "N13.2" for cb in ba_res.json()["saran_kode_gabungan"])
+
+
+def test_ai_batch_split_icd10_and_icd9_target_system(client: TestClient, monkeypatch):
+    from app.config import settings
+    from app.database import SessionLocal
+    from app.models import AiCodingCache, MedicalRecordCheck
+
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+
+    db = SessionLocal()
+    try:
+        db.query(AiCodingCache).filter(AiCodingCache.facility_id == 1).delete()
+        db.query(MedicalRecordCheck).filter(MedicalRecordCheck.no_sep == "0290R0271226V909988").delete()
+        mr = MedicalRecordCheck(
+            facility_id=1,
+            periode="2026-12",
+            no_sep="0290R0271226V909988",
+            no_rm="RM909988",
+            nama_pasien="UJI SPLIT AI SYSTEM",
+            status="Lengkap",
+            extracted_metadata={
+                "tgl_sep_pdf": "2026-12-12",
+                "pengkajian_medis": {
+                    "poli": "Poli Penyakit Dalam",
+                    "diagnosis_a": "Kelainan khusus X99",
+                    "tindakan": "Tindakan khusus Y99",
+                },
+            },
+        )
+        db.add(mr)
+        db.commit()
+        db.refresh(mr)
+        cid = mr.id
+    finally:
+        db.close()
+
+    seen_systems = []
+
+    def fake_call(chunk):
+        out = {}
+        for item in chunk:
+            seen_systems.append(item["sistem"])
+            if item["sistem"] == "ICD10":
+                out[item["idx"]] = {"kode": "R69", "deskripsi": "Unknown and unspecified causes of morbidity"}
+            else:
+                out[item["idx"]] = {"kode": "89.07", "deskripsi": "Consultation, described as comprehensive"}
+        return out, 10
+
+    monkeypatch.setattr(settings, "AI_API_KEY", "sk-test-split-sys")
+    monkeypatch.setattr("app.services.ai_coder._call_ai_batch", fake_call)
+
+    res10 = client.post(
+        "/koding/ai-batch",
+        json={"check_id": cid, "overwrite_existing": True, "target_system": "ICD10"},
+        headers=headers,
+    )
+    assert res10.status_code == 200, res10.text
+    d10 = res10.json()
+    assert d10["icd10_filled"] == 1
+    assert d10["icd9_filled"] == 0
+    assert seen_systems == ["ICD10"]
+
+    seen_systems.clear()
+    res9 = client.post(
+        "/koding/ai-batch",
+        json={"check_id": cid, "overwrite_existing": True, "target_system": "ICD9"},
+        headers=headers,
+    )
+    assert res9.status_code == 200, res9.text
+    d9 = res9.json()
+    assert d9["icd10_filled"] == 0
+    assert d9["icd9_filled"] == 1
+    assert seen_systems == ["ICD9"]
+
+
+def test_validate_entry_who_enforces_susp_and_sopt_rules():
+    from app.services.ai_coder import _needs_row_upgrade, validate_entry_with_who_case_rules
+
+    icd10_refs = [
+        {"kode": "Z03.0", "deskripsi": "Observation for suspected tuberculosis", "is_im": False, "sumber": "icd10"},
+        {"kode": "Z03.8", "deskripsi": "Observation for other suspected diseases and conditions", "is_im": False, "sumber": "icd10"},
+        {"kode": "B90.9", "deskripsi": "Sequelae of respiratory and unspecified tuberculosis", "is_im": False, "sumber": "icd10"},
+        {"kode": "L29.9", "deskripsi": "Pruritus, unspecified", "is_im": False, "sumber": "icd10"},
+        {"kode": "J45.0", "deskripsi": "Predominantly allergic asthma", "is_im": False, "sumber": "icd10"},
+    ]
+
+    assert _needs_row_upgrade("SUSP OSA DD OHS", "G47.3", "ICD10", False) is True
+    assert _needs_row_upgrade("SUSP TB PARU", "A16.2", "ICD10", False) is True
+    assert _needs_row_upgrade("SEQUELE OF TB DD TB RELAPS", "Z03.9", "ICD10", False) is True
+    assert _needs_row_upgrade("PRURITUS, OBS ESO OAT", "L29.9", "ICD10", False) is False
+
+    entry = {
+        "diagnosa_rows": [
+            {"diagnosa": "ASMA BRONKIAL PERSISTEN BERAT TERKONTROL SEBAGIAN", "icd10": "J45.9", "deskripsi_icd10": ""},
+            {"diagnosa": "RHINITIS ALERGIKA", "icd10": "J30.4", "deskripsi_icd10": ""},
+            {"diagnosa": "SUSP OSA DD OHS", "icd10": "G47.3", "deskripsi_icd10": "Sleep apnoea"},
+            {"diagnosa": "SEQUELE OF TB DD TB RELAPS (TCM -)", "icd10": "Z03.9", "deskripsi_icd10": ""},
+            {"diagnosa": "PRURITUS, OBS ESO OAT", "icd10": "L29.9", "deskripsi_icd10": "Pruritus, unspecified"},
+        ]
+    }
+    res = validate_entry_with_who_case_rules(entry, icd10_refs=icd10_refs, enable_ba_rules=True)
+    assert res is not None
+    rows = entry["diagnosa_rows"]
+    # ASMA + RHINITIS ALERGIKA combined to J45.0 per WHO Vol.1 J30 Excludes rule
+    assert rows[0]["icd10"] == "J45.0"
+    assert rows[0]["icd10_replaced_by_db"] is True
+    # SUSP OSA DD OHS upgraded from G47.3 -> Z03.8
+    susp_row = next(r for r in rows if "SUSP OSA" in r["diagnosa"])
+    assert susp_row["icd10"] == "Z03.8"
+    assert susp_row["icd10_ai_awal"] == "G47.3"
+    assert susp_row["icd10_replaced_by_db"] is True
+    # SEQUELE OF TB upgraded from Z03.9 -> B90.9
+    sopt_row = next(r for r in rows if "SEQUELE OF TB" in r["diagnosa"])
+    assert sopt_row["icd10"] == "B90.9"
+    assert sopt_row["icd10_ai_awal"] == "Z03.9"
+    # PRURITUS, OBS ESO OAT stays L29.9
+    prur_row = next(r for r in rows if "PRURITUS" in r["diagnosa"])
+    assert prur_row["icd10"] == "L29.9"
+
+    # Paired dagger-asterisk in a single row (M51.1† G55.1*) must resolve to VALID
+    paired_entry = {
+        "diagnosa_rows": [
+            {"diagnosa": "HNP LUMBAL ; RADIKULOPATI", "icd10": "M51.1† G55.1*", "deskripsi_icd10": ""}
+        ]
+    }
+    paired_res = validate_entry_with_who_case_rules(paired_entry, icd10_refs=icd10_refs, enable_ba_rules=True)
+    assert paired_res is not None
+    assert paired_res["status_kasus"] == "VALID"
+    assert paired_res["isu_dagger_asterisk"] == []
+
+
+def test_i10_vs_i69_not_excludes_and_tb_sitb_and_age_rules(client: TestClient):
+    import io
+    import openpyxl
+    from types import SimpleNamespace
+    from app.database import SessionLocal
+    from app.models import MedicalRecordCheck, SitbRecord
+    from app.services.ai_coder import sync_sitb_to_medical_records, validate_entry_with_who_case_rules
+    from app.services.coding_helper import resolve_patient_age_context
+    from app.services.icd10 import get_icd10_service
+
+    # 1. I10 + I69.3 is allowed as comorbidity (VALID), while I10 + I50.9 still flags combo
+    svc = get_icd10_service()
+    res_stroke_ht = svc.suggest_batch([{"code": "I69.3"}, {"code": "I10"}])
+    assert res_stroke_ht["status_kasus"] == "VALID"
+    assert res_stroke_ht["konflik_excludes"] == []
+
+    # 2. Age-dependent rules: child <15y bronchitis (J40 -> J20.9), neonate <28d (Bab XVI P00-P96), pediatric O44 block
+    child_mr = SimpleNamespace(
+        nama_pasien="ANAK UJI, AN",
+        extracted_metadata={
+            "poli_pdf": "Poli Anak",
+            "tgl_sep_pdf": "2026-12-12",
+            "pengkajian_medis": {"subyektif_s": "umur 5 tahun", "obyektif_o": "", "diagnosis_a": "bronkitis; disentri"},
+        },
+    )
+    child_age = resolve_patient_age_context(child_mr)
+    assert child_age["is_child_under15"] is True
+    assert child_age["is_neonate"] is False
+    child_entry = {
+        "diagnosa_rows": [
+            {"poli": "Poli Anak", "diagnosa": "bronkitis", "icd10": "J40", "deskripsi_icd10": ""},
+            {"poli": "Poli Anak", "diagnosa": "disentri", "icd10": "O44", "deskripsi_icd10": "Placenta praevia"},
+        ]
+    }
+    res_child = validate_entry_with_who_case_rules(child_entry, age_ctx=child_age, is_pregnancy=False)
+    assert res_child is not None
+    assert child_entry["diagnosa_rows"][0]["icd10"] == "J20.9"
+    assert child_entry["diagnosa_rows"][1]["icd10"] == "A09.9"
+
+    neonat_mr = SimpleNamespace(
+        nama_pasien="BY NY UJI",
+        extracted_metadata={
+            "poli_pdf": "Poli Perinatologi",
+            "tgl_lahir": "2026-12-01",
+            "tgl_sep_pdf": "2026-12-12",
+            "pengkajian_medis": {"subyektif_s": "bayi usia 11 hari", "obyektif_o": "", "diagnosis_a": ""},
+        },
+    )
+    neo_age = resolve_patient_age_context(neonat_mr)
+    assert neo_age["umur_hari"] == 11
+    assert neo_age["is_neonate"] is True
+    neo_entry = {
+        "diagnosa_rows": [
+            {"poli": "Poli Anak", "diagnosa": "Sepsis", "icd10": "A41.9", "deskripsi_icd10": ""},
+            {"poli": "Poli Anak", "diagnosa": "Bronkopneumonia", "icd10": "J18.9", "deskripsi_icd10": ""},
+            {"poli": "Poli Anak", "diagnosa": "Ikterus", "icd10": "R17", "deskripsi_icd10": ""},
+            {"poli": "Poli Anak", "diagnosa": "Kejang", "icd10": "R56.8", "deskripsi_icd10": ""},
+            {"poli": "Poli Anak", "diagnosa": "Bronkitis", "icd10": "J40", "deskripsi_icd10": ""},
+        ]
+    }
+    res_neo = validate_entry_with_who_case_rules(neo_entry, age_ctx=neo_age, is_pregnancy=False)
+    assert res_neo is not None
+    neo_codes = [r["icd10"] for r in neo_entry["diagnosa_rows"]]
+    assert neo_codes == ["P36.9", "P23.9", "P59.9", "P90", "J20.9"]
+
+    # 3. SITB Excel upload & TB A15-A19 <-> Z03.0 round-trip
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+
+    db = SessionLocal()
+    try:
+        db.query(SitbRecord).filter(SitbRecord.facility_id == 1).delete()
+        db.query(MedicalRecordCheck).filter(MedicalRecordCheck.no_sep == "0290R0271226V919191").delete()
+        mr_tb = MedicalRecordCheck(
+            facility_id=1,
+            periode="2026-12",
+            no_sep="0290R0271226V919191",
+            no_rm="0-99-88-77",
+            nama_pasien="PASIEN TB SITB",
+            status="Lengkap",
+            extracted_metadata={
+                "tgl_sep_pdf": "2026-12-12",
+                "pengkajian_medis": {"poli": "Poli Paru", "diagnosis_a": "TB PARU KASUS BARU", "tindakan": ""},
+                "penunjang_info": {"sitb": ""},
+                "koding_override": {
+                    "diagnosa_rows": [
+                        {"poli": "Poli Paru", "diagnosa": "TB PARU KASUS BARU", "icd10": "A16.2", "deskripsi_icd10": ""}
+                    ],
+                    "tindakan_rows": [],
+                },
+            },
+        )
+        db.add(mr_tb)
+        db.commit()
+
+        # Without SITB Excel -> A16.2 becomes Z03.0
+        sync_sitb_to_medical_records(db, facility_id=1)
+        db.refresh(mr_tb)
+        diag0 = ((mr_tb.extracted_metadata or {}).get("koding_override") or {})["diagnosa_rows"][0]
+        assert diag0["icd10"] == "Z03.0"
+        assert diag0["tb_kode_asal"] == "A16.2"
+    finally:
+        db.close()
+
+    # Upload SITB Excel matching No RM "0998877" -> restores A16.2 and surfaces no_sitb
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["No Register SITB", "No RM", "Nama Pasien", "Diagnosis TB"])
+    ws.append(["SITB-6371-2026-0099", "0998877", "PASIEN TB SITB", "TB Paru Klinis"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+
+    up_res = client.post(
+        "/uploads",
+        data={"periode": "2026-12", "source_system": "auto", "auto_process": "true"},
+        files={"files": ("register_sitb_dec.xlsx", buf.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        headers=headers,
+    )
+    assert up_res.status_code == 200, up_res.text
+
+    k_res = client.get("/koding?search=0290R0271226V919191", headers=headers)
+    assert k_res.status_code == 200, k_res.text
+    items = k_res.json().get("items") or []
+    assert len(items) == 1
+    assert items[0]["no_sitb"] == "SITB-6371-2026-0099"
+    assert items[0]["diagnosa_rows"][0]["icd10"] == "A16.2"
+
+    # Cleanup synthetic test records so bpjs_audit.db stays clean
+    db_clean = SessionLocal()
+    try:
+        db_clean.query(SitbRecord).filter(SitbRecord.no_sitb == "SITB-6371-2026-0099").delete()
+        db_clean.query(MedicalRecordCheck).filter(MedicalRecordCheck.no_sep == "0290R0271226V919191").delete()
+        db_clean.commit()
+    finally:
+        db_clean.close()
 
 
 

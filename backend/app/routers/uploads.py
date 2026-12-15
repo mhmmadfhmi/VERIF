@@ -9,11 +9,20 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import SessionLocal, get_db
-from app.models import DocumentMatch, EklaimClaim, MedicalRecordCheck, UploadBatch, User, VclaimDeathRecord, VclaimVisit
+from app.models import (
+    DocumentMatch,
+    EklaimClaim,
+    LaporanTindakan,
+    MedicalRecordCheck,
+    UploadBatch,
+    User,
+    VclaimDeathRecord,
+    VclaimVisit,
+)
 from app.security import decrypt_file, encrypt_and_save_file, get_current_user, require_roles, sanitize_filename
 from app.services.audit_service import log_audit
 from app.services.batch_processor import process_upload_batch
-from app.services.parsers import is_gabungan_excel, is_vclaim_meninggal_excel
+from app.services.parsers import is_gabungan_excel, is_laporan_tindakan_excel, is_sitb_excel, is_vclaim_meninggal_excel
 from app.services.seed_service import build_sample_eklaim_txt, build_sample_vclaim_xlsx
 
 router = APIRouter(prefix="/uploads", tags=["Upload File"])
@@ -101,12 +110,23 @@ async def upload_files(
             elif file_type == "excel":
                 if is_gabungan_excel(raw_bytes, filename):
                     eff_source = "rekam_medis"
+                elif is_laporan_tindakan_excel(raw_bytes, filename, password=excel_password):
+                    eff_source = "laporan_tindakan"
                 elif is_vclaim_meninggal_excel(raw_bytes, filename):
                     eff_source = "vclaim_meninggal"
+                elif is_sitb_excel(raw_bytes, filename, password=excel_password):
+                    eff_source = "sitb"
                 else:
                     eff_source = "vclaim"
             elif file_type == "csv":
-                eff_source = "vclaim_meninggal" if is_vclaim_meninggal_excel(raw_bytes, filename) else "vclaim"
+                if is_laporan_tindakan_excel(raw_bytes, filename, password=excel_password):
+                    eff_source = "laporan_tindakan"
+                elif is_vclaim_meninggal_excel(raw_bytes, filename):
+                    eff_source = "vclaim_meninggal"
+                elif is_sitb_excel(raw_bytes, filename, password=excel_password):
+                    eff_source = "sitb"
+                else:
+                    eff_source = "vclaim"
             else:
                 eff_source = "dokumen"
 
@@ -200,6 +220,9 @@ def clear_upload_history(
     )
     db.query(MedicalRecordCheck).filter(MedicalRecordCheck.upload_batch_id.in_(batch_ids)).update(
         {MedicalRecordCheck.upload_batch_id: None}, synchronize_session=False
+    )
+    db.query(LaporanTindakan).filter(LaporanTindakan.upload_batch_id.in_(batch_ids)).update(
+        {LaporanTindakan.upload_batch_id: None}, synchronize_session=False
     )
     db.query(DocumentMatch).filter(DocumentMatch.source_pdf_batch_id.in_(batch_ids)).update(
         {DocumentMatch.source_pdf_batch_id: None}, synchronize_session=False

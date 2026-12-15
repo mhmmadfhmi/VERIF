@@ -9,6 +9,7 @@ import { API_BASE_URL, CATEGORY_META, apiFetch, getStoredToken } from "@/lib/api
 import { useAuth } from "@/lib/auth-context";
 import { DateRangePicker } from "@/components/ui/DateRangePicker";
 import { Card, QueryErrorState, SeverityBadge, StatusBadge } from "@/components/ui/Primitives";
+import { UnderklaimTindakanPanel } from "@/components/UnderklaimTindakanPanel";
 
 const MAX_VALIDASI_PER_PAGE = 20;
 
@@ -77,9 +78,14 @@ export default function ValidasiKategoriPage() {
   const [exporting, setExporting] = useState(false);
   const [actionErr, setActionErr] = useState("");
   const canEdit = user?.role === "admin";
-  const hasFilter = Boolean(
-    tanggalAwal || tanggalAkhir || severity !== "all" || statusFilter !== "all" || search
+  const hasActiveFilter = Boolean(
+    tanggalAwal ||
+      tanggalAkhir ||
+      severity !== "all" ||
+      statusFilter !== "all" ||
+      debouncedSearch.trim()
   );
+  const hasFilter = Boolean(hasActiveFilter || search);
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedSearch(search), 250);
@@ -146,6 +152,7 @@ export default function ValidasiKategoriPage() {
       debouncedSearch,
       page,
     ],
+    enabled: hasActiveFilter,
     placeholderData: keepPreviousData,
     queryFn: () => {
       const qs = new URLSearchParams();
@@ -189,9 +196,11 @@ export default function ValidasiKategoriPage() {
             <h1 className="text-xl font-bold text-slate-900 sm:text-2xl">
               {meta?.label || data?.label || kategori}
             </h1>
-            <span className="rounded-full bg-slate-200 px-2.5 py-0.5 text-xs font-bold tabular-nums text-slate-800">
-              {data?.total ?? 0} temuan
-            </span>
+            {hasActiveFilter && (
+              <span className="rounded-full bg-slate-200 px-2.5 py-0.5 text-xs font-bold tabular-nums text-slate-800">
+                {data?.total ?? 0} temuan
+              </span>
+            )}
           </div>
           <p className="mt-1 text-sm text-slate-600">
             {meta?.shortDesc || "Daftar temuan validasi klaim BPJS."}
@@ -335,7 +344,29 @@ export default function ValidasiKategoriPage() {
         )}
       </Card>
 
-      {isLoading ? (
+      {kategori === "underklaim" && (
+        <UnderklaimTindakanPanel
+          tanggalAwal={tanggalAwal}
+          tanggalAkhir={tanggalAkhir}
+        />
+      )}
+
+      {!hasActiveFilter ? (
+        <Card className="p-8 text-center sm:p-10">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-bpjs-50 text-bpjs-700">
+            <Search className="h-6 w-6" aria-hidden="true" />
+          </div>
+          <h2 className="mt-3 text-base font-bold text-slate-900">
+            Cari atau Filter Temuan Validasi
+          </h2>
+          <p className="mx-auto mt-1 max-w-lg text-sm text-slate-600">
+            Data validasi tidak langsung dimuat di awal agar tampilan tetap ringan.
+            Masukkan No. SEP, pasien, atau kode aturan, pilih rentang{" "}
+            <strong>Periode</strong>, atau pilih filter{" "}
+            <strong>Keparahan</strong> / <strong>Status</strong> untuk menampilkan data.
+          </p>
+        </Card>
+      ) : isLoading ? (
         <Card className="p-8 text-center text-sm text-slate-600">
           Memuat temuan validasi...
         </Card>

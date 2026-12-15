@@ -10,6 +10,7 @@ from app.database import get_db
 from app.models import (
     DocumentMatch,
     EklaimClaim,
+    LaporanTindakan,
     MedicalRecordCheck,
     User,
     ValidationResult,
@@ -19,7 +20,7 @@ from app.models import (
 from app.schemas import RunValidationRequest, ValidationRuleIn, ValidationRuleToggle, ValidationStatusUpdate
 from app.security import get_current_user, require_roles, sanitize_excel_rows, sanitize_filename
 from app.services.audit_service import log_audit
-from app.services.coding_helper import _to_iso_date
+from app.services.coding_helper import _to_iso_date, classify_excluded_tindakan
 from app.services.validator import ensure_default_rules, run_all_validations
 
 router = APIRouter(prefix="/validations", tags=["Validasi Data"])
@@ -523,6 +524,299 @@ def _filter_validations_by_date_range(
             if p:
                 out.append(f)
     return out
+
+
+def _build_laporan_tindakan_matches(
+    db: Session,
+    facility_id: int,
+    periode: Optional[str] = None,
+    tanggal_awal: Optional[str] = None,
+    tanggal_akhir: Optional[str] = None,
+    status: Optional[str] = None,
+    search: Optional[str] = None,
+):
+    """Cocokkan data Laporan Tindakan (tanpa Biaya Obat & Konsul Dokter) terhadap ICD-9 E-Klaim."""
+    month_str, exact_date = _parse_periode_filter(periode)
+    t_start = _to_iso_date(tanggal_awal)
+    t_end = _to_iso_date(tanggal_akhir)
+    if t_start and t_end and t_start > t_end:
+        t_start, t_end = t_end, t_start
+
+    q_lt = db.query(LaporanTindakan).filter(LaporanTindakan.facility_id == facility_id)
+    if exact_date:
+        q_lt = q_lt.filter(LaporanTindakan.tgl_masuk == exact_date)
+    elif month_str:
+        q_lt = q_lt.filter(
+            or_(LaporanTindakan.tgl_masuk.like(f"{month_str}-%"), LaporanTindakan.periode == month_str)
+        )
+
+    lt_rows = q_lt.order_by(LaporanTindakan.tgl_masuk.asc(), LaporanTindakan.id.asc()).all()
+    if t_start or t_end:
+        filtered_lt = []
+        for lt in lt_rows:
+            dt = _to_iso_date(lt.tgl_masuk)
+            if dt:
+                if t_start and dt < t_start:
+                    continue
+                if t_end and dt > t_end:
+                    continue
+                filtered_lt.append(lt)
+            elif not t_start and not t_end:
+                filtered_lt.append(lt)
+        lt_rows = filtered_lt
+
+    seps = [lt.no_sep for lt in lt_rows if lt.no_sep]
+    claim_by_sep = {}
+    claim_by_sep_norm = {}
+    for i in range(0, len(seps), 500):
+        chunk = seps[i : i + 500]
+        for cl in (
+            db.query(EklaimClaim)
+            .filter(EklaimClaim.facility_id == facility_id, EklaimClaim.no_sep.in_(chunk))
+            .all()
+        ):
+            claim_by_sep[cl.no_sep] = cl
+            claim_by_sep_norm[(cl.no_sep or "").strip().upper()] = cl
+
+    matched_rows = []
+    summary = {
+        "total_sep": 0,
+        "total_tindakan": 0,
+        "excluded_obat": 0,
+        "excluded_konsul": 0,
+        "sudah_terkoding": 0,
+        "belum_terkoding": 0,
+        "belum_ada_eklaim": 0,
+    }
+
+    q_search = (search or "").strip().lower()
+    st_filter = (status or "all").strip().lower()
+
+    for lt in lt_rows:
+        claim = claim_by_sep.get(lt.no_sep) or claim_by_sep_norm.get((lt.no_sep or "").strip().upper())
+        eklaim_icd9 = (
+            [str(p).strip().upper() for p in (claim.icd9_prosedur or []) if str(p).strip()]
+            if claim
+            else []
+        )
+        eklaim_icd9_set = set(eklaim_icd9)
+
+        clean_items = []
+        missing_icd9 = []
+        missing_tindakan = []
+        has_missing = False
+
+        for it in lt.tindakan_items or []:
+            t_name = str(it.get("tindakan") or "").strip()
+            if not t_name or classify_excluded_tindakan(t_name):
+                continue
+            expected = [
+                str(c).strip().upper()
+                for c in (it.get("expected_icd9") or [])
+                if str(c).strip() and str(c).strip().upper() != "89.07"
+            ]
+            is_vital = "vital sign" in t_name.lower()
+            matched_codes = [c for c in expected if c in eklaim_icd9_set]
+
+            if not claim:
+                item_status = "belum_ada_eklaim"
+            elif is_vital:
+                item_status = "non_prosedur"
+            elif expected:
+                if matched_codes:
+                    item_status = "terkoding"
+                else:
+                    item_status = "belum_terkoding"
+                    has_missing = True
+                    missing_tindakan.append(f"{t_name} ({', '.join(expected)})")
+                    for c in expected:
+                        if c not in missing_icd9:
+                            missing_icd9.append(c)
+            else:
+                if eklaim_icd9_set:
+                    item_status = "terkoding"
+                else:
+                    item_status = "belum_terkoding"
+                    has_missing = True
+                    missing_tindakan.append(t_name)
+
+            clean_items.append({
+                "tindakan": t_name,
+                "tarif": float(it.get("tarif") or 0),
+                "unit_ruang": it.get("unit_ruang") or lt.unit_ruang or "",
+                "dokter": it.get("dokter") or lt.dokter or "",
+                "expected_icd9": expected,
+                "deskripsi_icd9": it.get("deskripsi_icd9") or "",
+                "matched_icd9": matched_codes,
+                "status": item_status,
+            })
+
+        if not clean_items:
+            continue
+
+        if not claim:
+            sep_status = "belum_ada_eklaim"
+        elif has_missing:
+            sep_status = "belum_terkoding"
+        else:
+            sep_status = "sudah_terkoding"
+
+        summary["total_sep"] += 1
+        summary["total_tindakan"] += len(clean_items)
+        summary["excluded_obat"] += int(lt.excluded_obat_count or 0)
+        summary["excluded_konsul"] += int(lt.excluded_konsul_count or 0)
+        summary[sep_status] += 1
+
+        if st_filter and st_filter != "all" and sep_status != st_filter:
+            continue
+
+        if q_search:
+            haystack = " ".join([
+                lt.no_sep or "",
+                lt.no_rm or "",
+                lt.nama_pasien or "",
+                lt.unit_ruang or "",
+                lt.dokter or "",
+                " ".join(x["tindakan"] for x in clean_items),
+                " ".join(eklaim_icd9),
+                " ".join(missing_icd9),
+            ]).lower()
+            if q_search not in haystack:
+                continue
+
+        matched_rows.append({
+            "id": lt.id,
+            "periode": lt.periode,
+            "no_sep": lt.no_sep,
+            "no_rm": lt.no_rm,
+            "nama_pasien": lt.nama_pasien,
+            "tgl_masuk": lt.tgl_masuk,
+            "tgl_keluar": lt.tgl_keluar,
+            "unit_ruang": lt.unit_ruang,
+            "dokter": lt.dokter,
+            "total_tarif": float(lt.total_tarif or 0),
+            "excluded_obat_count": int(lt.excluded_obat_count or 0),
+            "excluded_konsul_count": int(lt.excluded_konsul_count or 0),
+            "tindakan_count": len(clean_items),
+            "tindakan_items": clean_items,
+            "eklaim_found": bool(claim),
+            "eklaim_kode_inacbg": claim.kode_inacbg if claim else "",
+            "eklaim_tarif_inacbg": float(claim.tarif_inacbg or 0) if claim else 0.0,
+            "eklaim_icd9_prosedur": eklaim_icd9,
+            "missing_icd9": missing_icd9,
+            "missing_tindakan": missing_tindakan,
+            "status_icd9": sep_status,
+        })
+
+    return summary, matched_rows
+
+
+@router.get("/underklaim/tindakan-match")
+def get_underklaim_tindakan_match(
+    periode: Optional[str] = None,
+    tanggal_awal: Optional[str] = None,
+    tanggal_akhir: Optional[str] = None,
+    status: str = "all",
+    search: Optional[str] = None,
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = 0,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    summary, rows = _build_laporan_tindakan_matches(
+        db,
+        facility_id=current_user.facility_id,
+        periode=periode,
+        tanggal_awal=tanggal_awal,
+        tanggal_akhir=tanggal_akhir,
+        status=status,
+        search=search,
+    )
+    total = len(rows)
+    return {
+        "summary": summary,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "items": rows[offset : offset + limit],
+    }
+
+
+@router.get("/underklaim/tindakan-match/export")
+def export_underklaim_tindakan_match(
+    request: Request,
+    periode: Optional[str] = None,
+    tanggal_awal: Optional[str] = None,
+    tanggal_akhir: Optional[str] = None,
+    status: str = "all",
+    search: Optional[str] = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    _summary, items = _build_laporan_tindakan_matches(
+        db,
+        facility_id=current_user.facility_id,
+        periode=periode,
+        tanggal_awal=tanggal_awal,
+        tanggal_akhir=tanggal_akhir,
+        status=status,
+        search=search,
+    )
+    status_labels = {
+        "sudah_terkoding": "Sudah Terkoding ICD-9",
+        "belum_terkoding": "Belum Terkoding ICD-9",
+        "belum_ada_eklaim": "Belum Ada Data E-Klaim",
+    }
+    rows = []
+    for idx, r in enumerate(items, start=1):
+        tind_txt = "; ".join(
+            f"{it['tindakan']} [{', '.join(it['expected_icd9']) or '-'}]"
+            for it in r["tindakan_items"]
+        )
+        rows.append({
+            "No": idx,
+            "No. SEP": r["no_sep"],
+            "No. RM": r["no_rm"],
+            "Nama Pasien": r["nama_pasien"],
+            "Tgl Masuk": r["tgl_masuk"],
+            "Unit / Ruang": r["unit_ruang"],
+            "Dokter": r["dokter"],
+            "Tindakan (Non-Obat & Non-Konsul)": tind_txt,
+            "Tarif Tindakan": r["total_tarif"],
+            "ICD-9 di E-Klaim": ", ".join(r["eklaim_icd9_prosedur"]) or "-",
+            "ICD-9 Belum Terkoding": ", ".join(r["missing_icd9"]) or "-",
+            "Status Koding ICD-9": status_labels.get(r["status_icd9"], r["status_icd9"]),
+            "Kode INA-CBG": r["eklaim_kode_inacbg"] or "-",
+        })
+
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        df = pd.DataFrame(
+            sanitize_excel_rows(rows) or [{"Info": "Belum ada data Laporan Tindakan yang diunggah"}]
+        )
+        df.to_excel(writer, sheet_name="Underklaim Tindakan", index=False)
+        ws = writer.sheets["Underklaim Tindakan"]
+        for col_cells in ws.columns:
+            max_len = max(len(str(cell.value or "")) for cell in col_cells)
+            ws.column_dimensions[col_cells[0].column_letter].width = min(max(max_len + 3, 12), 55)
+
+    log_audit(
+        db,
+        facility_id=current_user.facility_id,
+        action="EXPORT_UNDERCLAIM_TINDAKAN_EXCEL",
+        resource_type="laporan_tindakan",
+        resource_id=periode or "semua",
+        detail=f"Ekspor pencocokan Laporan Tindakan vs E-Klaim ({len(items)} SEP)",
+        user_id=current_user.id,
+        username=current_user.username,
+        ip_address=request.client.host if request.client else "",
+    )
+    fname = sanitize_filename(f"underklaim_tindakan_icd9_{periode or 'semua'}.xlsx")
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
 
 
 @router.get("/{kategori}/export")

@@ -2,17 +2,28 @@
 
 import React, { useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, BookOpen, Check, Cpu, Download, KeyRound, Pencil, Search, Tag, Trash2, UploadCloud, X } from "lucide-react";
+import { AlertCircle, BookOpen, Check, Cpu, Download, KeyRound, Pencil, Search, ShieldCheck, Tag, Trash2, UploadCloud, X } from "lucide-react";
 import { API_BASE_URL, apiFetch, getStoredToken } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { DateRangePicker } from "@/components/ui/DateRangePicker";
 import { Card, QueryErrorState } from "@/components/ui/Primitives";
+import { Icd10DictionaryTab } from "@/components/koding/Icd10DictionaryTab";
+import { CaseInputRow, Icd10CaseValidatorTab } from "@/components/koding/Icd10CaseValidatorTab";
 
 interface DiagnosaRow {
   poli: string;
   diagnosa: string;
   icd10: string;
   deskripsi_icd10?: string;
+  icd10_valid_db?: boolean | null;
+  icd10_db_status?: "exact" | "parent" | "partial" | "not_found" | "upgrade_bab_xv" | null;
+  icd10_db_kode?: string;
+  icd10_db_deskripsi?: string;
+  icd10_db_is_im?: boolean;
+  icd10_db_saran?: string;
+  icd10_db_saran_deskripsi?: string;
+  icd10_ai_awal?: string;
+  icd10_replaced_by_db?: boolean;
 }
 
 interface TindakanRow {
@@ -20,6 +31,17 @@ interface TindakanRow {
   tindakan: string;
   icd9: string;
   deskripsi_icd9?: string;
+  sumber?: string;
+}
+
+interface DiagnosaBawaanRow {
+  poli: string;
+  diagnosa: string;
+}
+
+interface TindakanBawaanRow {
+  poli: string;
+  tindakan: string;
 }
 
 interface KodingItem {
@@ -29,8 +51,27 @@ interface KodingItem {
   no_sep: string;
   is_konsul: boolean;
   poliklinik: string[];
+  diagnosa_bawaan?: DiagnosaBawaanRow[];
+  tindakan_bawaan?: TindakanBawaanRow[];
+  diagnosa_sep?: string;
   diagnosa_rows: DiagnosaRow[];
   tindakan_rows: TindakanRow[];
+  no_sitb?: string;
+  tb_tanpa_sitb?: boolean;
+  umur_tahun?: number | null;
+  umur_hari?: number | null;
+  kategori_umur?: string;
+  kaidah_kasus_icd10?: {
+    status_kasus?: string;
+    saran_kode_gabungan?: Array<{ kode_gabungan: string; judul: string }>;
+    kode_gabungan_diterapkan?: Array<{
+      kode_gabungan: string;
+      judul: string;
+      dari_kode?: string[];
+    }>;
+    konflik_excludes?: Array<{ kode_sumber: string; kode_konflik: string }>;
+    isu_dagger_asterisk?: Array<{ kode: string; alasan: string }>;
+  } | null;
 }
 
 interface DictStats {
@@ -43,7 +84,7 @@ interface DictStats {
 }
 
 const MAX_SEP_PER_PAGE = 20;
-const AI_WAVE_SIZE = 4;
+const AI_WAVE_SIZE = 16;
 
 interface DictSearchItem {
   id: number;
@@ -58,6 +99,12 @@ export default function KodingPage() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const canEdit = user?.role === "admin";
+  const [activeTab, setActiveTab] = useState<"rekam-medis" | "kamus-who" | "uji-kaidah">(
+    "rekam-medis"
+  );
+  const [dictFocusCode, setDictFocusCode] = useState<string | null>(null);
+  const [caseSeedRows, setCaseSeedRows] = useState<CaseInputRow[] | null>(null);
+  const [caseSeedLabel, setCaseSeedLabel] = useState("");
   const [searchInput, setSearchInput] = useState("");
   const [appliedSearch, setAppliedSearch] = useState("");
   const [tanggalAwal, setTanggalAwal] = useState("");
@@ -90,7 +137,10 @@ export default function KodingPage() {
   const [aiApiKey, setAiApiKey] = useState("");
   const [aiBaseUrl, setAiBaseUrl] = useState("https://router.ariaseta.com/v1");
   const [aiModel, setAiModel] = useState("deepseek-v4.1-flash-1017");
-  const [runningTarget, setRunningTarget] = useState<number | "collective" | null>(null);
+  const [runningTarget, setRunningTarget] = useState<{
+    scope: number | "collective";
+    system: "ICD10" | "ICD9" | "ALL";
+  } | null>(null);
   const [collectiveProgress, setCollectiveProgress] = useState<{
     done: number;
     total: number;
@@ -154,6 +204,7 @@ export default function KodingPage() {
       check_id?: number;
       check_ids?: number[];
       overwrite_existing?: boolean;
+      target_system?: "ICD10" | "ICD9" | "ALL";
     }) => {
       type BatchRes = {
         patients_scanned: number;
@@ -162,6 +213,10 @@ export default function KodingPage() {
         icd9_filled: number;
         diagnosa_split?: number;
         tindakan_split?: number;
+        db_validated?: number;
+        db_replaced?: number;
+        db_unmatched?: number;
+        db_icd10_total?: number;
         unique_terms_sent: number;
         cache_hits: number;
         tokens_used: number;
@@ -177,6 +232,7 @@ export default function KodingPage() {
             check_id: opts?.check_id ?? null,
             check_ids: waveCheckIds ?? null,
             overwrite_existing: Boolean(opts?.overwrite_existing),
+            target_system: opts?.target_system || "ALL",
           }),
         });
 
@@ -192,6 +248,10 @@ export default function KodingPage() {
         icd9_filled: 0,
         diagnosa_split: 0,
         tindakan_split: 0,
+        db_validated: 0,
+        db_replaced: 0,
+        db_unmatched: 0,
+        db_icd10_total: 0,
         unique_terms_sent: 0,
         cache_hits: 0,
         tokens_used: 0,
@@ -206,6 +266,10 @@ export default function KodingPage() {
         agg.icd9_filled += w.icd9_filled || 0;
         agg.diagnosa_split = (agg.diagnosa_split || 0) + (w.diagnosa_split || 0);
         agg.tindakan_split = (agg.tindakan_split || 0) + (w.tindakan_split || 0);
+        agg.db_validated = (agg.db_validated || 0) + (w.db_validated || 0);
+        agg.db_replaced = (agg.db_replaced || 0) + (w.db_replaced || 0);
+        agg.db_unmatched = (agg.db_unmatched || 0) + (w.db_unmatched || 0);
+        agg.db_icd10_total = Math.max(agg.db_icd10_total || 0, w.db_icd10_total || 0);
         agg.unique_terms_sent += w.unique_terms_sent || 0;
         agg.cache_hits += w.cache_hits || 0;
         agg.tokens_used += w.tokens_used || 0;
@@ -218,7 +282,10 @@ export default function KodingPage() {
       return agg;
     },
     onMutate: (opts) => {
-      setRunningTarget(opts?.check_id ?? "collective");
+      setRunningTarget({
+        scope: opts?.check_id ?? "collective",
+        system: opts?.target_system || "ALL",
+      });
       if (opts?.check_ids && opts.check_ids.length > AI_WAVE_SIZE) {
         setCollectiveProgress({ done: 0, total: opts.check_ids.length });
       } else {
@@ -228,17 +295,30 @@ export default function KodingPage() {
     onSuccess: (res, opts) => {
       setSaveErr("");
       const scopeLabel = opts?.check_id ? "SEP" : "Kolektif";
+      const sysLabel =
+        opts?.target_system === "ICD10"
+          ? " ICD-10"
+          : opts?.target_system === "ICD9"
+          ? " ICD-9"
+          : "";
       const splitInfo =
         (res.diagnosa_split || 0) > 0 || (res.tindakan_split || 0) > 0
           ? `, pemisahan diagnosa +${res.diagnosa_split || 0}, tindakan +${res.tindakan_split || 0}`
+          : "";
+      const dbTotalChecked = (res.db_validated || 0) + (res.db_unmatched || 0);
+      const dbReplacePart = (res.db_replaced || 0) > 0 ? `, diganti DB ${res.db_replaced}` : "";
+      const dbInfo =
+        (res.db_icd10_total || 0) > 0 && dbTotalChecked > 0
+          ? `, valid DB ICD-10: ${res.db_validated || 0}/${dbTotalChecked}${dbReplacePart}` +
+            ((res.db_unmatched || 0) > 0 ? ` (${res.db_unmatched} perlu cek)` : "")
           : "";
       setSaveSuccess(
         res.patients_updated === 0 &&
           res.unique_terms_sent === 0 &&
           res.cache_hits === 0
-          ? `Semua diagnosa & kode ICD-10/ICD-9 CM+IM pada ${res.patients_scanned} pasien sudah terstandar dan terisi (0 token).`
-          : `Auto-Koding AI (${scopeLabel}) selesai: ${res.patients_updated}/${res.patients_scanned} pasien diperbarui ` +
-              `(ICD-10 +${res.icd10_filled}, ICD-9 +${res.icd9_filled}${splitInfo}, ` +
+          ? `Semua kode${sysLabel || " ICD-10/ICD-9 CM+IM"} pada ${res.patients_scanned} pasien sudah terstandar dan terisi (0 token).`
+          : `Auto-Koding AI${sysLabel} (${scopeLabel}) selesai: ${res.patients_updated}/${res.patients_scanned} pasien diperbarui ` +
+              `(ICD-10 +${res.icd10_filled}, ICD-9 +${res.icd9_filled}${splitInfo}${dbInfo}, ` +
               `cache ${res.cache_hits}, token ${res.tokens_used}).`
       );
       queryClient.invalidateQueries({ queryKey: ["koding-list"] });
@@ -389,6 +469,43 @@ export default function KodingPage() {
     );
   }
 
+  function openCodeInWhoDict(rawCode: string) {
+    const first = (rawCode || "")
+      .split(/[,+]/)[0]
+      .replace(/[†*]/g, "")
+      .trim()
+      .split(/\s+/)[0];
+    if (!first) return;
+    setDictFocusCode(first);
+    setActiveTab("kamus-who");
+  }
+
+  function openSepInCaseValidator(item: KodingItem) {
+    const built: CaseInputRow[] = [];
+    for (const d of item.diagnosa_rows) {
+      const text = (d.diagnosa || "").trim();
+      const rawCode = (d.icd10 || "").trim();
+      if (!rawCode && (!text || text === "-")) continue;
+      const codes = rawCode
+        ? rawCode.match(/[A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,2})?/gi) ??
+          rawCode
+            .split(/[,+\s]+/)
+            .map((c) => c.replace(/[†*]/g, "").trim())
+            .filter(Boolean)
+        : [""];
+      for (const c of codes) {
+        built.push({
+          diagnosis_text: text === "-" ? "" : text,
+          code: c,
+        });
+      }
+    }
+    if (built.length === 0) return;
+    setCaseSeedRows(built);
+    setCaseSeedLabel(`SEP ${item.no_sep}`);
+    setActiveTab("uji-kaidah");
+  }
+
   function applyDictCode(entry: DictSearchItem) {
     if (editingId === null) return;
     if (entry.sistem === "ICD10" && draftDiagnosa.length > 0) {
@@ -461,7 +578,6 @@ export default function KodingPage() {
           tanggal_awal: tanggalAwal || null,
           tanggal_akhir: tanggalAkhir || null,
           search: appliedSearch || null,
-          check_ids: filteredItems.map((it) => it.id),
         }),
       });
       if (!res.ok) {
@@ -489,6 +605,503 @@ export default function KodingPage() {
     }
   }
 
+  function renderDiagCards(item: KodingItem, diagList: DiagnosaRow[], isEditing: boolean) {
+    const bawaanList = (item.diagnosa_bawaan || []).filter(
+      (b) => b.diagnosa && b.diagnosa.trim() !== "-"
+    );
+    const sameAsBawaan =
+      bawaanList.length === diagList.length &&
+      bawaanList.every(
+        (b, idx) =>
+          b.diagnosa.trim().toLowerCase() ===
+          (diagList[idx]?.diagnosa || "").trim().toLowerCase()
+      );
+    const showBawaan = bawaanList.length > 0 && !sameAsBawaan;
+
+    return (
+      <div className="min-w-0 space-y-2">
+        {showBawaan && (
+          <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px] leading-relaxed text-slate-700">
+            <div className="font-bold uppercase tracking-wide text-slate-600">
+              Diagnosa Bawaan (Asli Dokter)
+            </div>
+            {bawaanList.map((b, bIdx) => (
+              <div
+                key={bIdx}
+                className="mt-0.5 break-words [overflow-wrap:anywhere]"
+              >
+                {bawaanList.length > 1 ? (
+                  <span className="font-semibold text-slate-800">{b.poli}: </span>
+                ) : null}
+                <span>{b.diagnosa}</span>
+              </div>
+            ))}
+          </div>
+        )}
+        {diagList.map((d, dIdx) => (
+          <div
+            key={dIdx}
+            className="flex min-w-0 w-full flex-col gap-2 rounded-lg border border-slate-200 bg-white p-2.5"
+          >
+            <div className="min-w-0 w-full space-y-0.5">
+              {diagList.length > 1 && (
+                <div className="break-words text-[11px] font-bold uppercase tracking-wide text-bpjs-700">
+                  {d.poli}
+                </div>
+              )}
+              <div className="break-words [overflow-wrap:anywhere] text-xs font-medium leading-relaxed text-slate-900">
+                {d.diagnosa}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-1.5">
+              <span className="text-[11px] font-medium text-slate-600">
+                Kode ICD-10 CM+IM
+              </span>
+              {isEditing ? (
+                <input
+                  type="text"
+                  aria-label={`Kode ICD-10 untuk ${d.diagnosa}`}
+                  value={d.icd10}
+                  placeholder="ICD-10"
+                  onFocus={() => setActiveField({ type: "icd10", index: dIdx })}
+                  onChange={(e) => {
+                    const next = [...draftDiagnosa];
+                    next[dIdx] = {
+                      ...next[dIdx],
+                      icd10: e.target.value.toUpperCase(),
+                    };
+                    setDraftDiagnosa(next);
+                  }}
+                  className="w-full max-w-[132px] rounded-md border border-bpjs-500 px-2 py-1 font-mono text-xs font-bold uppercase tabular-nums text-bpjs-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600"
+                />
+              ) : (
+                <span
+                  title={d.icd10_db_deskripsi || d.deskripsi_icd10 || ""}
+                  className={`inline-flex max-w-full flex-wrap items-center break-words rounded-md px-2 py-0.5 font-mono text-xs font-bold tabular-nums ${
+                    d.icd10_db_status === "not_found"
+                      ? "border border-rose-300 bg-rose-50 text-rose-800"
+                      : d.icd10_db_status === "partial" || d.icd10_db_status === "upgrade_bab_xv"
+                      ? "border border-amber-300 bg-amber-50 text-amber-900"
+                      : d.icd10
+                      ? "border border-bpjs-500/30 bg-bpjs-100 text-bpjs-900"
+                      : "border border-slate-200 bg-slate-100 text-slate-700"
+                  }`}
+                >
+                  ICD-10: {d.icd10 || "-"}
+                </span>
+              )}
+            </div>
+            {!isEditing && d.icd10 && d.icd10_db_status && (
+              <div
+                className={`rounded-md border px-2 py-1 text-[11px] leading-snug ${
+                  d.icd10_db_status === "not_found"
+                    ? "border-rose-200 bg-rose-50/70 text-rose-900"
+                    : d.icd10_db_status === "partial" || d.icd10_db_status === "upgrade_bab_xv"
+                    ? "border-amber-200 bg-amber-50/70 text-amber-900"
+                    : "border-emerald-200 bg-emerald-50/70 text-emerald-900"
+                }`}
+              >
+                <div className="flex flex-wrap items-center gap-1.5 font-semibold">
+                  <span>
+                    {d.icd10_db_status === "exact"
+                      ? "Valid DB ICD-10"
+                      : d.icd10_db_status === "parent"
+                      ? `Valid DB (Kat. ${d.icd10_db_kode || d.icd10})`
+                      : d.icd10_db_status === "partial"
+                      ? `Sebagian di DB (${d.icd10_db_kode || "-"})`
+                      : d.icd10_db_status === "upgrade_bab_xv"
+                      ? "Perlu kode kombinasi Bab XV"
+                      : "Tidak ditemukan di DB ICD-10"}
+                  </span>
+                  {d.icd10_db_is_im && (
+                    <span className="rounded bg-emerald-700 px-1 py-0.2 text-[10px] font-bold text-white">
+                      IM
+                    </span>
+                  )}
+                  {d.icd10_replaced_by_db && d.icd10_ai_awal && (
+                    <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-900">
+                      Diganti DB (AI: {d.icd10_ai_awal})
+                    </span>
+                  )}
+                </div>
+                {d.icd10_db_deskripsi ? (
+                  <p className="mt-0.5 break-words text-slate-700">
+                    {d.icd10_db_deskripsi}
+                  </p>
+                ) : null}
+                {(d.icd10_db_status === "not_found" || d.icd10_db_status === "upgrade_bab_xv") && d.icd10_db_saran ? (
+                  <div className="mt-1.5 flex flex-col items-start gap-1.5 border-t border-amber-200/70 pt-1.5">
+                    <p className="w-full break-words [overflow-wrap:anywhere] font-medium text-amber-900">
+                      Saran DB: <span className="font-mono font-bold">{d.icd10_db_saran}</span>
+                      {d.icd10_db_saran_deskripsi ? `: ${d.icd10_db_saran_deskripsi}` : ""}
+                    </p>
+                    {canEdit && (
+                      <button
+                        type="button"
+                        disabled={saveMutation.isPending}
+                        onClick={() => {
+                          const nextDiags = item.diagnosa_rows.map((row, idx) =>
+                            idx === dIdx
+                              ? {
+                                  ...row,
+                                  icd10: d.icd10_db_saran || row.icd10,
+                                  deskripsi_icd10:
+                                    d.icd10_db_saran_deskripsi || row.deskripsi_icd10,
+                                  icd10_ai_awal: row.icd10,
+                                  icd10_replaced_by_db: true,
+                                }
+                              : row
+                          );
+                          saveMutation.mutate({
+                            id: item.id,
+                            diagnosa_rows: nextDiags,
+                            tindakan_rows: item.tindakan_rows,
+                          });
+                        }}
+                        className="rounded-md border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                      >
+                        Ganti ke {d.icd10_db_saran}
+                      </button>
+                    )}
+                  </div>
+                ) : null}
+              </div>
+            )}
+            {!isEditing && d.icd10 && (
+              <div className="flex flex-wrap justify-end gap-1.5 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => openCodeInWhoDict(d.icd10)}
+                  className="rounded border border-slate-300 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-bpjs-50 hover:text-bpjs-700"
+                >
+                  Lihat Vol. 1
+                </button>
+              </div>
+            )}
+          </div>
+        ))}
+        {!isEditing && item.kaidah_kasus_icd10?.status_kasus && (
+          <div
+            className={`rounded-lg border px-2.5 py-1.5 text-[11px] leading-snug ${
+              item.kaidah_kasus_icd10.status_kasus === "VALID"
+                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                : item.kaidah_kasus_icd10.status_kasus === "PERLU_REVIEW"
+                ? "border-amber-300 bg-amber-50 text-amber-800"
+                : "border-rose-300 bg-rose-50 text-rose-800"
+            }`}
+          >
+            <div className="font-semibold">
+              Uji Kaidah Kasus ICD-10: {item.kaidah_kasus_icd10.status_kasus}
+            </div>
+            {(item.kaidah_kasus_icd10.kode_gabungan_diterapkan?.length ?? 0) > 0 && (
+              <div className="mt-0.5">
+                Kode Gabungan Diterapkan:{" "}
+                <span className="font-mono font-bold">
+                  {item.kaidah_kasus_icd10.kode_gabungan_diterapkan
+                    ?.map(
+                      (g) =>
+                        `${g.kode_gabungan}${
+                          g.dari_kode?.length ? ` (${g.dari_kode.join(" + ")})` : ""
+                        }`
+                    )
+                    .join(", ")}
+                </span>
+              </div>
+            )}
+            {(item.kaidah_kasus_icd10.saran_kode_gabungan?.length ?? 0) > 0 && (
+              <div className="mt-0.5">
+                Saran Gabungan:{" "}
+                <span className="font-mono font-bold">
+                  {item.kaidah_kasus_icd10.saran_kode_gabungan
+                    ?.map((g) => g.kode_gabungan)
+                    .join(", ")}
+                </span>
+              </div>
+            )}
+            {(item.kaidah_kasus_icd10.konflik_excludes?.length ?? 0) > 0 && (
+              <div className="mt-0.5">
+                Konflik Excludes:{" "}
+                <span className="font-mono font-bold">
+                  {item.kaidah_kasus_icd10.konflik_excludes
+                    ?.map((e) => `${e.kode_sumber} vs ${e.kode_konflik}`)
+                    .join(", ")}
+                </span>
+              </div>
+            )}
+            {(item.kaidah_kasus_icd10.isu_dagger_asterisk?.length ?? 0) > 0 && (
+              <div className="mt-0.5 space-y-0.5">
+                {item.kaidah_kasus_icd10.isu_dagger_asterisk?.map((da, idx) => (
+                  <div key={idx}>{da.alasan}</div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+        {!isEditing &&
+          diagList.some((d) => d.icd10 || (d.diagnosa && d.diagnosa !== "-")) && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => openSepInCaseValidator(item)}
+                className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-bpjs-500/40 bg-bpjs-50 px-2.5 py-1 text-[11px] font-semibold text-bpjs-700 hover:bg-bpjs-100"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                Cek Kaidah Vol. 1 SEP Ini
+              </button>
+            </div>
+          )}
+      </div>
+    );
+  }
+
+  function renderTindCards(item: KodingItem, tindList: TindakanRow[], isEditing: boolean) {
+    const tindBawaanList = (item.tindakan_bawaan || []).filter(
+      (b) => b.tindakan && b.tindakan.trim() !== "-"
+    );
+    const sameAsBawaan =
+      tindBawaanList.length === tindList.length &&
+      tindBawaanList.every(
+        (b, idx) =>
+          b.tindakan.trim().toLowerCase() ===
+          (tindList[idx]?.tindakan || "").trim().toLowerCase()
+      );
+    const showTindBawaan = tindBawaanList.length > 0 && !sameAsBawaan;
+
+    if (tindList.length === 0 && !showTindBawaan) {
+      return <span className="text-slate-600">-</span>;
+    }
+    return (
+      <div className="min-w-0 space-y-2">
+        {showTindBawaan && (
+          <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-[11px] leading-relaxed text-slate-700">
+            <div className="font-bold uppercase tracking-wide text-slate-600">
+              Tindakan Bawaan (Asli Dokter)
+            </div>
+            {tindBawaanList.map((b, bIdx) => (
+              <div
+                key={bIdx}
+                className="mt-0.5 break-words [overflow-wrap:anywhere]"
+              >
+                {tindBawaanList.length > 1 ? (
+                  <span className="font-semibold text-slate-800">{b.poli}: </span>
+                ) : null}
+                <span>{b.tindakan}</span>
+              </div>
+            ))}
+          </div>
+        )}
+        {tindList.map((t, tIdx) => (
+          <div
+            key={tIdx}
+            className="flex min-w-0 w-full flex-col gap-2 rounded-lg border border-slate-200 bg-white p-2.5"
+          >
+            <div className="min-w-0 w-full space-y-0.5">
+              {item.poliklinik.length > 1 && t.poli && (
+                <div className="break-words text-[11px] font-semibold text-slate-600">
+                  {t.poli}
+                </div>
+              )}
+              <div className="break-words [overflow-wrap:anywhere] text-xs font-medium leading-relaxed text-slate-800">
+                {t.tindakan}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-1.5">
+              <span className="text-[11px] font-medium text-slate-600">
+                Kode ICD-9 CM+IM
+              </span>
+              {isEditing ? (
+                <input
+                  type="text"
+                  aria-label={`Kode ICD-9 untuk ${t.tindakan}`}
+                  value={t.icd9}
+                  placeholder="ICD-9"
+                  onFocus={() => setActiveField({ type: "icd9", index: tIdx })}
+                  onChange={(e) => {
+                    const next = [...draftTindakan];
+                    next[tIdx] = { ...next[tIdx], icd9: e.target.value };
+                    setDraftTindakan(next);
+                  }}
+                  className="w-full max-w-[132px] rounded-md border border-emerald-500 px-2 py-1 font-mono text-xs font-bold tabular-nums text-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600"
+                />
+              ) : (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {t.sumber === "teks_dokter" && t.icd9 && (
+                    <span className="inline-flex items-center rounded-md border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800">
+                      Asli Dokter
+                    </span>
+                  )}
+                  <span
+                    title={t.deskripsi_icd9 || ""}
+                    className={`inline-flex max-w-full flex-wrap items-center break-words rounded-md px-2 py-0.5 font-mono text-xs font-bold tabular-nums ${
+                      t.icd9
+                        ? "border border-emerald-200 bg-emerald-50 text-emerald-800"
+                        : "border border-slate-200 bg-slate-100 text-slate-700"
+                    }`}
+                  >
+                    ICD-9: {t.icd9 || "-"}
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  function renderRowActions(item: KodingItem, isEditing: boolean, stackDesktop = false) {
+    const touchCls = stackDesktop ? "min-h-[36px]" : "min-h-[44px]";
+    if (isEditing) {
+      return (
+        <div
+          className={
+            stackDesktop
+              ? "flex flex-wrap justify-end gap-1.5"
+              : "flex shrink-0 flex-wrap gap-1.5"
+          }
+        >
+          <button
+            type="button"
+            disabled={saveMutation.isPending}
+            onClick={() =>
+              saveMutation.mutate({
+                id: item.id,
+                diagnosa_rows: draftDiagnosa,
+                tindakan_rows: draftTindakan,
+              })
+            }
+            className={`inline-flex ${touchCls} items-center gap-1 rounded-lg bg-bpjs-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-bpjs-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600 focus-visible:ring-offset-1`}
+          >
+            <Check className="h-3.5 w-3.5" aria-hidden="true" />
+            Simpan
+          </button>
+          <button
+            type="button"
+            aria-label="Batalkan edit kode"
+            onClick={() => setEditingId(null)}
+            className={`inline-flex ${touchCls} ${stackDesktop ? "min-w-[36px]" : "min-w-[44px]"} items-center justify-center rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600 focus-visible:ring-offset-1`}
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      );
+    }
+
+    const hasDiagPending = item.diagnosa_rows.some(
+      (d) =>
+        d.diagnosa &&
+        d.diagnosa.trim() !== "-" &&
+        (!d.icd10.trim() ||
+          d.diagnosa.includes(";") ||
+          d.diagnosa.includes(" + ") ||
+          (d.diagnosa.includes(",") &&
+            !/^[A-TV-Z][0-9]{2}/.test(d.diagnosa.trim().toUpperCase())))
+    );
+    const hasTindPending = item.tindakan_rows.some(
+      (t) =>
+        t.tindakan &&
+        t.tindakan.trim() !== "-" &&
+        (!t.icd9.trim() || t.tindakan.includes(";"))
+    );
+    const isRowIcd10Running =
+      runningTarget?.scope === item.id && runningTarget.system === "ICD10";
+    const isRowIcd9Running =
+      runningTarget?.scope === item.id && runningTarget.system === "ICD9";
+    return (
+      <div
+        className={
+          stackDesktop
+            ? "flex flex-col items-end gap-1.5"
+            : "flex shrink-0 flex-wrap gap-1.5"
+        }
+      >
+        <div className="flex flex-wrap justify-end gap-1.5">
+          <button
+            type="button"
+            disabled={!aiStatus?.configured || aiBatchMutation.isPending}
+            onClick={() =>
+              aiBatchMutation.mutate({
+                check_id: item.id,
+                overwrite_existing: !hasDiagPending,
+                target_system: "ICD10",
+              })
+            }
+            title={`Auto-Koding khusus ICD-10 untuk SEP ${item.no_sep}`}
+            className={`inline-flex ${touchCls} items-center gap-1 rounded-lg border border-bpjs-500/40 bg-bpjs-50 px-2 py-1 text-xs font-semibold text-bpjs-700 hover:bg-bpjs-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600 focus-visible:ring-offset-1 disabled:opacity-50`}
+          >
+            <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
+            {isRowIcd10Running ? "Proses..." : "AI ICD-10"}
+          </button>
+          <button
+            type="button"
+            disabled={!aiStatus?.configured || aiBatchMutation.isPending}
+            onClick={() =>
+              aiBatchMutation.mutate({
+                check_id: item.id,
+                overwrite_existing: !hasTindPending,
+                target_system: "ICD9",
+              })
+            }
+            title={`Auto-Koding khusus ICD-9-CM untuk SEP ${item.no_sep}`}
+            className={`inline-flex ${touchCls} items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600 focus-visible:ring-offset-1 disabled:opacity-50`}
+          >
+            <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
+            {isRowIcd9Running ? "Proses..." : "AI ICD-9"}
+          </button>
+        </div>
+        <button
+          type="button"
+          onClick={() => startEdit(item)}
+          className={`inline-flex ${touchCls} items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600 focus-visible:ring-offset-1`}
+        >
+          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+          Edit Kode
+        </button>
+      </div>
+    );
+  }
+
+  function renderSepBadges(item: KodingItem) {
+    if (!item.is_konsul && !item.no_sitb && !item.tb_tanpa_sitb && !item.kategori_umur) {
+      return null;
+    }
+    return (
+      <div className="mt-1.5 flex flex-wrap items-center gap-1">
+        {item.is_konsul && (
+          <span className="inline-block rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-semibold text-sky-800">
+            Konsul ({item.poliklinik.length} Poli)
+          </span>
+        )}
+        {item.no_sitb && (
+          <span className="inline-block break-all rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-800">
+            No. SITB: {item.no_sitb}
+          </span>
+        )}
+        {!item.no_sitb && item.tb_tanpa_sitb && (
+          <span className="inline-block rounded-md border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+            TB tanpa SITB -&gt; Z03.0
+          </span>
+        )}
+        {item.kategori_umur === "BAYI_NEONATUS" && (
+          <span className="inline-block rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-800">
+            Bayi &lt; 28 hari
+          </span>
+        )}
+        {item.kategori_umur === "ANAK" && (
+          <span className="inline-block rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+            {typeof item.umur_tahun === "number" ? `Anak (${item.umur_tahun} th)` : "Pasien Anak"}
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  const tabList: Array<{ id: "rekam-medis" | "kamus-who" | "uji-kaidah"; label: string }> = [
+    { id: "rekam-medis", label: "Data Koding Rekam Medis" },
+    { id: "kamus-who", label: "Kamus ICD-10 (Vol. 1 & Vol. 3)" },
+    { id: "uji-kaidah", label: "Uji Kaidah Kasus ICD-10" },
+  ];
+
   return (
     <div className="min-w-0 w-full space-y-5">
       <div className="flex min-w-0 flex-col gap-3 2xl:flex-row 2xl:items-center 2xl:justify-between">
@@ -496,47 +1109,85 @@ export default function KodingPage() {
           <Tag className="mt-0.5 h-6 w-6 shrink-0 text-bpjs-700" aria-hidden="true" />
           <div className="min-w-0 flex-1">
             <h1 className="break-words text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
-              Koding
+              Koding &amp; Kamus ICD-10
             </h1>
             <p className="break-words text-sm text-slate-600">
-              Pengambilan data langsung dari Kelengkapan Rekam Medis: No. SEP,
-              Poliklinik, Diagnosa (+ Kode ICD-10 CM+IM), dan Tindakan (+ Kode ICD-9 CM+IM).
+              Pengambilan data Rekam Medis (No. SEP, Poliklinik, Diagnosa ICD-10 CM+IM, Tindakan ICD-9 CM+IM)
+              serta kamus rujukan WHO ICD-10 Volume 1 &amp; Volume 3.
             </p>
           </div>
         </div>
+        {activeTab === "rekam-medis" && (
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           {canEdit && (
-            <button
-              type="button"
-              disabled={
-                !aiStatus?.configured ||
-                aiBatchMutation.isPending ||
-                !hasActiveFilter ||
-                filteredItems.length === 0
-              }
-              onClick={() =>
-                aiBatchMutation.mutate({
-                  check_ids: filteredItems.map((it) => it.id),
-                })
-              }
-              title={
-                !aiStatus?.configured
-                  ? "AI_API_KEY belum dikonfigurasi di backend"
-                  : !hasActiveFilter
-                  ? "Filter atau cari data koding terlebih dahulu"
-                  : `Jalankan Auto-Koding kolektif pada ${filteredItems.length} SEP yang tampil memakai ${aiStatus.model}`
-              }
-              className="inline-flex min-h-[44px] max-w-full items-center gap-1.5 whitespace-normal rounded-lg bg-bpjs-600 px-3.5 py-2 text-left text-xs font-semibold text-white shadow-sm hover:bg-bpjs-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600 focus-visible:ring-offset-1 disabled:opacity-50 sm:min-h-[36px] sm:whitespace-nowrap sm:py-1.5"
-            >
-              <Cpu className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="break-words">
-                {runningTarget === "collective"
-                  ? collectiveProgress
-                    ? `Memproses Kolektif (${collectiveProgress.done}/${collectiveProgress.total} SEP)...`
-                    : `Memproses Kolektif (${filteredItems.length} SEP)...`
-                  : `Auto-Koding AI Kolektif (${aiStatus?.model || "DeepSeek"})`}
-              </span>
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={
+                  !aiStatus?.configured ||
+                  aiBatchMutation.isPending ||
+                  !hasActiveFilter ||
+                  filteredItems.length === 0
+                }
+                onClick={() =>
+                  aiBatchMutation.mutate({
+                    check_ids: filteredItems.map((it) => it.id),
+                    target_system: "ICD10",
+                  })
+                }
+                title={
+                  !aiStatus?.configured
+                    ? "AI_API_KEY belum dikonfigurasi di backend"
+                    : !hasActiveFilter
+                    ? "Filter atau cari data koding terlebih dahulu"
+                    : `Auto-Koding khusus ICD-10 pada ${filteredItems.length} SEP yang tampil`
+                }
+                className="inline-flex min-h-[44px] max-w-full items-center gap-1.5 whitespace-normal rounded-lg bg-bpjs-600 px-3.5 py-2 text-left text-xs font-semibold text-white shadow-sm hover:bg-bpjs-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600 focus-visible:ring-offset-1 disabled:opacity-50 sm:min-h-[36px] sm:whitespace-nowrap sm:py-1.5"
+              >
+                <Cpu className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="break-words">
+                  {runningTarget?.scope === "collective" &&
+                  runningTarget.system === "ICD10"
+                    ? collectiveProgress
+                      ? `Proses ICD-10 (${collectiveProgress.done}/${collectiveProgress.total})...`
+                      : `Proses ICD-10 (${filteredItems.length} SEP)...`
+                    : "Auto-Koding AI ICD-10"}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={
+                  !aiStatus?.configured ||
+                  aiBatchMutation.isPending ||
+                  !hasActiveFilter ||
+                  filteredItems.length === 0
+                }
+                onClick={() =>
+                  aiBatchMutation.mutate({
+                    check_ids: filteredItems.map((it) => it.id),
+                    target_system: "ICD9",
+                  })
+                }
+                title={
+                  !aiStatus?.configured
+                    ? "AI_API_KEY belum dikonfigurasi di backend"
+                    : !hasActiveFilter
+                    ? "Filter atau cari data koding terlebih dahulu"
+                    : `Auto-Koding khusus ICD-9-CM pada ${filteredItems.length} SEP yang tampil`
+                }
+                className="inline-flex min-h-[44px] max-w-full items-center gap-1.5 whitespace-normal rounded-lg border border-bpjs-600 bg-white px-3.5 py-2 text-left text-xs font-semibold text-bpjs-700 shadow-sm hover:bg-bpjs-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600 focus-visible:ring-offset-1 disabled:opacity-50 sm:min-h-[36px] sm:whitespace-nowrap sm:py-1.5"
+              >
+                <Cpu className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="break-words">
+                  {runningTarget?.scope === "collective" &&
+                  runningTarget.system === "ICD9"
+                    ? collectiveProgress
+                      ? `Proses ICD-9 (${collectiveProgress.done}/${collectiveProgress.total})...`
+                      : `Proses ICD-9 (${filteredItems.length} SEP)...`
+                    : "Auto-Koding AI ICD-9"}
+                </span>
+              </button>
+            </>
           )}
           {canEdit && (
             <button
@@ -555,15 +1206,15 @@ export default function KodingPage() {
           )}
           <button
             type="button"
-            disabled={isLoading || exporting || filteredItems.length === 0}
+            disabled={isLoading || exporting || totalMatching === 0}
             onClick={handleExportExcel}
-            title="Unduh Excel sesuai data koding yang tampil saat ini"
+            title="Unduh Excel semua data koding sesuai filter (bukan hanya halaman ini)"
             className="inline-flex min-h-[44px] max-w-full items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-sm hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600 focus-visible:ring-offset-1 disabled:opacity-50 sm:min-h-[36px] sm:py-1.5"
           >
             <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             {exporting
               ? "Mengekspor..."
-              : `Export Excel (${filteredItems.length})`}
+              : `Export Excel (${totalMatching})`}
           </button>
           <button
             type="button"
@@ -579,7 +1230,96 @@ export default function KodingPage() {
             {showDictPanel ? "Tutup Kamus ICD" : "Impor / Cari Kamus ICD"}
           </button>
         </div>
+        )}
       </div>
+
+      <div
+        role="tablist"
+        aria-label="Mode kerja koding dan kamus ICD-10"
+        className="flex flex-wrap gap-2 border-b border-slate-200 pb-2"
+      >
+        {tabList.map((tab, idx) => {
+          const isSelected = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              id={`koding-tab-${tab.id}`}
+              aria-selected={isSelected}
+              aria-controls={`koding-panel-${tab.id}`}
+              tabIndex={isSelected ? 0 : -1}
+              onClick={() => setActiveTab(tab.id)}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+                  e.preventDefault();
+                  const delta = e.key === "ArrowRight" ? 1 : -1;
+                  const nextIdx = (idx + delta + tabList.length) % tabList.length;
+                  const nextTab = tabList[nextIdx];
+                  setActiveTab(nextTab.id);
+                  document.getElementById(`koding-tab-${nextTab.id}`)?.focus();
+                }
+              }}
+              className={`min-h-[44px] rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors sm:min-h-[36px] sm:py-1.5 ${
+                isSelected
+                  ? "border-bpjs-600 bg-bpjs-600 text-white shadow-sm"
+                  : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {activeTab === "kamus-who" && (
+        <section
+          role="tabpanel"
+          id="koding-panel-kamus-who"
+          aria-labelledby="koding-tab-kamus-who"
+        >
+          <Icd10DictionaryTab
+            canEdit={canEdit}
+            initialCode={dictFocusCode}
+            onClearInitialCode={() => setDictFocusCode(null)}
+            isEditingSep={editingId !== null}
+            onUseCodeInEditor={(kode, deskripsi) => {
+              applyDictCode({
+                id: 0,
+                sistem: "ICD10",
+                kode,
+                deskripsi,
+                is_im: false,
+                sumber_file: "ICD-10 2010",
+              });
+              setActiveTab("rekam-medis");
+            }}
+          />
+        </section>
+      )}
+
+      {activeTab === "uji-kaidah" && (
+        <section
+          role="tabpanel"
+          id="koding-panel-uji-kaidah"
+          aria-labelledby="koding-tab-uji-kaidah"
+        >
+          <Icd10CaseValidatorTab
+            seedRows={caseSeedRows}
+            seedLabel={caseSeedLabel}
+            onClearSeed={() => setCaseSeedRows(null)}
+            onOpenCodeInDict={(kode) => openCodeInWhoDict(kode)}
+          />
+        </section>
+      )}
+
+      {activeTab === "rekam-medis" && (
+      <section
+        role="tabpanel"
+        id="koding-panel-rekam-medis"
+        aria-labelledby="koding-tab-rekam-medis"
+        className="space-y-5"
+      >
 
       {canEdit && aiStatus && !aiStatus.configured && !showAiConfig && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
@@ -689,15 +1429,25 @@ export default function KodingPage() {
             {canEdit &&
               ((dictStats?.total_icd10 ?? 0) > 0 ||
                 (dictStats?.total_icd9 ?? 0) > 0) && (
-                <button
-                  type="button"
-                  onClick={() => clearDictMutation.mutate()}
-                  disabled={clearDictMutation.isPending}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  Hapus Kamus
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("kamus-who")}
+                    className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border border-bpjs-600 bg-white px-2.5 py-1.5 text-xs font-semibold text-bpjs-700 hover:bg-bpjs-50"
+                  >
+                    <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                    Buka Kamus Vol. 1 &amp; Vol. 3
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => clearDictMutation.mutate()}
+                    disabled={clearDictMutation.isPending}
+                    className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    Hapus Kamus
+                  </button>
+                </div>
               )}
           </div>
 
@@ -1006,314 +1756,153 @@ export default function KodingPage() {
             </div>
           )}
         <Card className="min-w-0 w-full overflow-hidden">
-          <div className="w-full min-w-0 overflow-x-auto">
-            <table className="w-full min-w-[1040px] border-collapse text-left text-sm">
-              <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-600">
-                <tr>
-                  <th className="min-w-[168px] px-4 py-3">No. SEP</th>
-                  <th className="min-w-[140px] px-4 py-3">Poliklinik</th>
-                  <th className="min-w-[260px] px-4 py-3">
-                    Diagnosa &amp; Kode ICD-10 (CM+IM)
-                  </th>
-                  <th className="min-w-[320px] px-4 py-3">
-                    Tindakan &amp; Kode ICD-9 (CM+IM)
-                  </th>
-                  {canEdit && (
-                    <th className="sticky right-0 z-10 min-w-[152px] border-l border-slate-200 bg-slate-50 px-4 py-3 text-right shadow-[-4px_0_8px_-4px_rgba(15,23,42,0.08)]">
-                      Aksi
-                    </th>
-                  )}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 bg-white">
-                {isLoading ? (
-                  <tr>
-                    <td
-                      colSpan={canEdit ? 5 : 4}
-                      className="px-4 py-8 text-center text-slate-600"
-                    >
-                      Memuat data koding dari rekam medis...
-                    </td>
-                  </tr>
-                ) : filteredItems.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={canEdit ? 5 : 4}
-                      className="px-4 py-8 text-center text-slate-600"
-                    >
-                      Belum ada data rekam medis yang cocok.
-                    </td>
-                  </tr>
-                ) : (
-                  filteredItems.map((item) => {
-                    const isEditing = editingId === item.id;
-                    const diagList = isEditing
-                      ? draftDiagnosa
-                      : item.diagnosa_rows;
-                    const tindList = isEditing
-                      ? draftTindakan
-                      : item.tindakan_rows;
+          {isLoading ? (
+            <div className="px-4 py-8 text-center text-sm text-slate-600">
+              Memuat data koding dari rekam medis...
+            </div>
+          ) : filteredItems.length === 0 ? (
+            <div className="px-4 py-8 text-center text-sm text-slate-600">
+              Belum ada data rekam medis yang cocok.
+            </div>
+          ) : (
+            <>
+              {/* Mobile / narrow viewport stacked cards (< 768px) */}
+              <div className="divide-y divide-slate-200 md:hidden">
+                {filteredItems.map((item) => {
+                  const isEditing = editingId === item.id;
+                  const diagList = isEditing ? draftDiagnosa : item.diagnosa_rows;
+                  const tindList = isEditing ? draftTindakan : item.tindakan_rows;
 
-                    return (
-                      <tr
-                        key={item.id}
-                        className="group align-top bg-white hover:bg-slate-50"
-                      >
-                        <td className="min-w-[168px] px-4 py-3">
+                  return (
+                    <div key={`m-${item.id}`} className="space-y-3 bg-white p-3.5 text-xs">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1 space-y-1">
                           <div className="break-all font-mono text-xs font-bold tabular-nums text-slate-900">
                             {item.no_sep}
                           </div>
-                          {item.tgl_sep && (
-                            <div className="mt-1 text-xs tabular-nums text-slate-600">
-                              Tgl SEP: {item.tgl_sep}
+                          <div className="flex flex-wrap items-center gap-1.5 text-slate-600">
+                            {item.tgl_sep && (
+                              <span className="tabular-nums">Tgl SEP: {item.tgl_sep}</span>
+                            )}
+                          </div>
+                          {renderSepBadges(item)}
+                          <div className="font-semibold text-slate-800">
+                            {item.poliklinik.join(" • ")}
+                          </div>
+                        </div>
+                        {canEdit && renderRowActions(item, isEditing, false)}
+                      </div>
+
+                      <div className="space-y-2">
+                        <div className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
+                          Diagnosa &amp; Kode ICD-10 (CM+IM)
+                        </div>
+                        {renderDiagCards(item, diagList, isEditing)}
+                      </div>
+
+                      <div className="space-y-2">
+                        <div className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
+                          Tindakan &amp; Kode ICD-9 (CM+IM)
+                        </div>
+                        {renderTindCards(item, tindList, isEditing)}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Fluid proportional desktop/tablet table (>= 768px) */}
+              <div className="hidden w-full min-w-0 overflow-x-auto md:block">
+                <table className="w-full table-fixed border-collapse text-left text-sm">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-600">
+                    <tr>
+                      <th className={`${canEdit ? "w-[15%]" : "w-[16%]"} px-3 py-3 xl:px-4`}>
+                        No. SEP
+                      </th>
+                      <th className={`${canEdit ? "w-[12%]" : "w-[13%]"} px-3 py-3 xl:px-4`}>
+                        Poliklinik
+                      </th>
+                      <th className={`${canEdit ? "w-[27%]" : "w-[34%]"} px-3 py-3 xl:px-4`}>
+                        Diagnosa &amp; Kode ICD-10 (CM+IM)
+                      </th>
+                      <th className={`${canEdit ? "w-[31%]" : "w-[37%]"} px-3 py-3 xl:px-4`}>
+                        Tindakan &amp; Kode ICD-9 (CM+IM)
+                      </th>
+                      {canEdit && (
+                        <th className="w-[15%] border-l border-slate-200 bg-slate-50 px-3 py-3 text-right xl:px-4">
+                          Aksi
+                        </th>
+                      )}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 bg-white">
+                    {filteredItems.map((item) => {
+                      const isEditing = editingId === item.id;
+                      const diagList = isEditing
+                        ? draftDiagnosa
+                        : item.diagnosa_rows;
+                      const tindList = isEditing
+                        ? draftTindakan
+                        : item.tindakan_rows;
+
+                      return (
+                        <tr
+                          key={item.id}
+                          className="group align-top bg-white hover:bg-slate-50"
+                        >
+                          <td className="px-3 py-3 xl:px-4">
+                            <div className="break-all font-mono text-xs font-bold tabular-nums text-slate-900">
+                              {item.no_sep}
                             </div>
-                          )}
-                          {item.is_konsul && (
-                            <span className="mt-1.5 inline-block rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-semibold text-sky-800">
-                              Konsul ({item.poliklinik.length} Poli)
-                            </span>
-                          )}
-                        </td>
-
-                        <td className="min-w-[140px] px-4 py-3 text-xs">
-                          <div className="min-w-0 space-y-1.5">
-                            {item.poliklinik.map((p, idx) => (
-                              <div
-                                key={idx}
-                                className="break-words [overflow-wrap:anywhere] font-semibold leading-relaxed text-slate-800"
-                              >
-                                {item.poliklinik.length > 1
-                                  ? `${idx + 1}. `
-                                  : ""}
-                                {p}
+                            {item.tgl_sep && (
+                              <div className="mt-1 text-xs tabular-nums text-slate-600">
+                                Tgl SEP: {item.tgl_sep}
                               </div>
-                            ))}
-                          </div>
-                        </td>
+                            )}
+                            {renderSepBadges(item)}
+                          </td>
 
-                        <td className="min-w-[260px] px-4 py-3 text-xs">
-                          <div className="min-w-0 space-y-2">
-                            {diagList.map((d, dIdx) => (
-                              <div
-                                key={dIdx}
-                                className="flex min-w-0 w-full flex-col gap-2 rounded-lg border border-slate-200 bg-white p-2.5"
-                              >
-                                <div className="min-w-0 w-full space-y-0.5">
-                                  {diagList.length > 1 && (
-                                    <div className="break-words text-[11px] font-bold uppercase tracking-wide text-bpjs-700">
-                                      {d.poli}
-                                    </div>
-                                  )}
-                                  <div className="break-words [overflow-wrap:anywhere] text-xs font-medium leading-relaxed text-slate-900">
-                                    {d.diagnosa}
-                                  </div>
-                                </div>
-                                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-1.5">
-                                  <span className="text-[11px] font-medium text-slate-600">
-                                    Kode ICD-10 CM+IM
-                                  </span>
-                                  {isEditing ? (
-                                    <input
-                                      type="text"
-                                      aria-label={`Kode ICD-10 untuk ${d.diagnosa}`}
-                                      value={d.icd10}
-                                      placeholder="ICD-10"
-                                      onFocus={() =>
-                                        setActiveField({
-                                          type: "icd10",
-                                          index: dIdx,
-                                        })
-                                      }
-                                      onChange={(e) => {
-                                        const next = [...draftDiagnosa];
-                                        next[dIdx] = {
-                                          ...next[dIdx],
-                                          icd10: e.target.value.toUpperCase(),
-                                        };
-                                        setDraftDiagnosa(next);
-                                      }}
-                                      className="w-full max-w-[132px] rounded-md border border-bpjs-500 px-2 py-1 font-mono text-xs font-bold uppercase tabular-nums text-bpjs-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600"
-                                    />
-                                  ) : (
-                                    <span
-                                      title={d.deskripsi_icd10 || ""}
-                                      className={`inline-flex max-w-full flex-wrap items-center break-words rounded-md px-2 py-0.5 font-mono text-xs font-bold tabular-nums ${
-                                        d.icd10
-                                          ? "border border-bpjs-500/30 bg-bpjs-100 text-bpjs-900"
-                                          : "border border-slate-200 bg-slate-100 text-slate-700"
-                                      }`}
-                                    >
-                                      ICD-10: {d.icd10 || "-"}
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        </td>
-
-                        <td className="min-w-[320px] px-4 py-3 text-xs">
-                          {tindList.length === 0 ? (
-                            <span className="text-slate-600">-</span>
-                          ) : (
-                            <div className="min-w-0 space-y-2">
-                              {tindList.map((t, tIdx) => (
+                          <td className="px-3 py-3 text-xs xl:px-4">
+                            <div className="min-w-0 space-y-1.5">
+                              {item.poliklinik.map((p, idx) => (
                                 <div
-                                  key={tIdx}
-                                  className="flex min-w-0 w-full flex-col gap-2 rounded-lg border border-slate-200 bg-white p-2.5"
+                                  key={idx}
+                                  className="break-words [overflow-wrap:anywhere] font-semibold leading-relaxed text-slate-800"
                                 >
-                                  <div className="min-w-0 w-full space-y-0.5">
-                                    {item.poliklinik.length > 1 && t.poli && (
-                                      <div className="break-words text-[11px] font-semibold text-slate-600">
-                                        {t.poli}
-                                      </div>
-                                    )}
-                                    <div className="break-words [overflow-wrap:anywhere] text-xs font-medium leading-relaxed text-slate-800">
-                                      {t.tindakan}
-                                    </div>
-                                  </div>
-                                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-1.5">
-                                    <span className="text-[11px] font-medium text-slate-600">
-                                      Kode ICD-9 CM+IM
-                                    </span>
-                                    {isEditing ? (
-                                      <input
-                                        type="text"
-                                        aria-label={`Kode ICD-9 untuk ${t.tindakan}`}
-                                        value={t.icd9}
-                                        placeholder="ICD-9"
-                                        onFocus={() =>
-                                          setActiveField({
-                                            type: "icd9",
-                                            index: tIdx,
-                                          })
-                                        }
-                                        onChange={(e) => {
-                                          const next = [...draftTindakan];
-                                          next[tIdx] = {
-                                            ...next[tIdx],
-                                            icd9: e.target.value,
-                                          };
-                                          setDraftTindakan(next);
-                                        }}
-                                        className="w-full max-w-[132px] rounded-md border border-emerald-500 px-2 py-1 font-mono text-xs font-bold tabular-nums text-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600"
-                                      />
-                                    ) : (
-                                      <span
-                                        title={t.deskripsi_icd9 || ""}
-                                        className={`inline-flex max-w-full flex-wrap items-center break-words rounded-md px-2 py-0.5 font-mono text-xs font-bold tabular-nums ${
-                                          t.icd9
-                                            ? "border border-emerald-200 bg-emerald-50 text-emerald-800"
-                                            : "border border-slate-200 bg-slate-100 text-slate-700"
-                                        }`}
-                                      >
-                                        ICD-9: {t.icd9 || "-"}
-                                      </span>
-                                    )}
-                                  </div>
+                                  {item.poliklinik.length > 1
+                                    ? `${idx + 1}. `
+                                    : ""}
+                                  {p}
                                 </div>
                               ))}
                             </div>
-                          )}
-                        </td>
-
-                        {canEdit && (
-                          <td className="sticky right-0 z-10 min-w-[152px] whitespace-nowrap border-l border-slate-200 bg-white px-4 py-3 text-right shadow-[-4px_0_8px_-4px_rgba(15,23,42,0.08)] group-hover:bg-slate-50">
-                            {isEditing ? (
-                              <div className="inline-flex gap-1.5">
-                                <button
-                                  type="button"
-                                  disabled={saveMutation.isPending}
-                                  onClick={() =>
-                                    saveMutation.mutate({
-                                      id: item.id,
-                                      diagnosa_rows: draftDiagnosa,
-                                      tindakan_rows: draftTindakan,
-                                    })
-                                  }
-                                  className="inline-flex min-h-[44px] items-center gap-1 rounded-lg bg-bpjs-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-bpjs-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600 focus-visible:ring-offset-1 sm:min-h-[36px]"
-                                >
-                                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                                  Simpan
-                                </button>
-                                <button
-                                  type="button"
-                                  aria-label="Batalkan edit kode"
-                                  onClick={() => setEditingId(null)}
-                                  className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600 focus-visible:ring-offset-1 sm:min-h-[36px] sm:min-w-[36px]"
-                                >
-                                  <X className="h-3.5 w-3.5" aria-hidden="true" />
-                                </button>
-                              </div>
-                            ) : (
-                              (() => {
-                                const hasMergedOrEmpty =
-                                  item.diagnosa_rows.some(
-                                    (d) =>
-                                      d.diagnosa &&
-                                      d.diagnosa.trim() !== "-" &&
-                                      (!d.icd10.trim() ||
-                                        d.diagnosa.includes(";") ||
-                                        d.diagnosa.includes(" + ") ||
-                                        (d.diagnosa.includes(",") &&
-                                          !/^[A-TV-Z][0-9]{2}/.test(
-                                            d.diagnosa.trim().toUpperCase()
-                                          )))
-                                  ) ||
-                                  item.tindakan_rows.some(
-                                    (t) =>
-                                      t.tindakan &&
-                                      t.tindakan.trim() !== "-" &&
-                                      (!t.icd9.trim() || t.tindakan.includes(";"))
-                                  );
-                                const isRowRunning = runningTarget === item.id;
-                                return (
-                                  <div className="inline-flex gap-1.5">
-                                    <button
-                                      type="button"
-                                      disabled={
-                                        !aiStatus?.configured ||
-                                        aiBatchMutation.isPending
-                                      }
-                                      onClick={() =>
-                                        aiBatchMutation.mutate({
-                                          check_id: item.id,
-                                          overwrite_existing: !hasMergedOrEmpty,
-                                        })
-                                      }
-                                      title={
-                                        hasMergedOrEmpty
-                                          ? `Perbaiki SEP ${item.no_sep} saja: pisahkan diagnosa tergabung, standardisasi istilah & isi kode ICD-10/9`
-                                          : `Perbaiki SEP ${item.no_sep} saja: rapikan diagnosa standar serta kode ICD-10/9 dengan AI`
-                                      }
-                                      className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-bpjs-500/40 bg-bpjs-50 px-2.5 py-1 text-xs font-semibold text-bpjs-700 hover:bg-bpjs-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600 focus-visible:ring-offset-1 disabled:opacity-50 sm:min-h-[36px]"
-                                    >
-                                      <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
-                                      {isRowRunning ? "Memproses..." : "AI"}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => startEdit(item)}
-                                      className="inline-flex min-h-[44px] items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600 focus-visible:ring-offset-1 sm:min-h-[36px]"
-                                    >
-                                      <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                                      Edit Kode
-                                    </button>
-                                  </div>
-                                );
-                              })()
-                            )}
                           </td>
-                        )}
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
+
+                          <td className="px-3 py-3 text-xs xl:px-4">
+                            {renderDiagCards(item, diagList, isEditing)}
+                          </td>
+
+                          <td className="px-3 py-3 text-xs xl:px-4">
+                            {renderTindCards(item, tindList, isEditing)}
+                          </td>
+
+                          {canEdit && (
+                            <td className="border-l border-slate-200 bg-white px-3 py-3 text-right group-hover:bg-slate-50 xl:px-4">
+                              {renderRowActions(item, isEditing, true)}
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
         </Card>
         </div>
+      )}
+      </section>
       )}
     </div>
   );

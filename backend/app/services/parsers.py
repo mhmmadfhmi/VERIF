@@ -1454,6 +1454,158 @@ def _parse_gabungan_resep_items(text: str) -> List[str]:
     return out
 
 
+_SITB_NEGATIVES = {
+    "",
+    "-",
+    "--",
+    "0",
+    "tidak",
+    "tidak ada",
+    "belum",
+    "belum ada",
+    "kosong",
+    "none",
+    "null",
+    "n/a",
+    "na",
+    "nan",
+    "tidak terlampir",
+    "tidak ditemukan",
+}
+
+
+def _clean_sitb_value(raw_val: Any) -> str:
+    txt = str(raw_val or "").strip()
+    if not txt:
+        return ""
+    low = re.sub(r"\s+", " ", txt.lower()).strip()
+    if low in _SITB_NEGATIVES:
+        return ""
+    if any(neg in low for neg in ("tidak ada", "belum ada", "tidak terlampir", "tanpa sitb")):
+        return ""
+    return txt
+
+
+def _extract_gabungan_sitb(
+    rows: List[Dict[str, str]],
+    vsum: Dict[str, str],
+    extra_texts: Optional[List[str]] = None,
+) -> str:
+    sitb_norms = {
+        "sitb",
+        "no_sitb",
+        "nomor_sitb",
+        "no_reg_sitb",
+        "no_register_sitb",
+        "nomor_register_sitb",
+        "register_sitb",
+        "kode_sitb",
+        "id_sitb",
+        "id_tb_03",
+        "no_tb_03",
+    }
+    for container in [*rows, vsum]:
+        if not isinstance(container, dict):
+            continue
+        for k, v in container.items():
+            nk = _normalize_header(str(k))
+            if nk in sitb_norms or ("sitb" in nk and "status" not in nk):
+                cleaned = _clean_sitb_value(v)
+                if cleaned:
+                    return cleaned
+    for txt in extra_texts or []:
+        if not txt:
+            continue
+        m = re.search(
+            r"\b(?:no\.?\s*(?:reg(?:ister)?\.?\s*)?sitb|register\s+sitb)\s*[:=]\s*([A-Z0-9./-]{4,})",
+            str(txt),
+            re.IGNORECASE,
+        )
+        if m:
+            cleaned = _clean_sitb_value(m.group(1))
+            if cleaned:
+                return cleaned
+    return ""
+
+
+def _parse_age_text(raw_age: str) -> Tuple[Optional[int], Optional[int]]:
+    """Parse Indonesian age text such as '14 hari', '2 bulan', '5 tahun' -> (umur_tahun, umur_hari)."""
+    s = re.sub(r"\s+", " ", (raw_age or "").strip().lower())
+    if not s:
+        return None, None
+    m_day = re.search(r"(\d+)\s*(?:hari|hr|days?)\b", s)
+    if m_day:
+        days = int(m_day.group(1))
+        return (days // 365), days
+    m_mo = re.search(r"(\d+)\s*(?:bulan|bln|months?)\b", s)
+    if m_mo:
+        months = int(m_mo.group(1))
+        return (months // 12), (months * 30)
+    m_yr = re.search(r"(\d+)\s*(?:tahun|thn|th|years?|y)\b", s)
+    if m_yr:
+        yrs = int(m_yr.group(1))
+        return yrs, (yrs * 365)
+    if s.isdigit():
+        yrs = int(s)
+        return yrs, (yrs * 365)
+    return None, None
+
+
+def _extract_gabungan_age(
+    rows: List[Dict[str, str]],
+    vsum: Dict[str, str],
+    tgl_sep_iso: str,
+) -> Tuple[str, Optional[int], Optional[int]]:
+    """Extract (tgl_lahir_iso, umur_tahun, umur_hari) from GABUNGAN Excel columns when present."""
+    tgl_lahir_iso = ""
+    umur_tahun: Optional[int] = None
+    umur_hari: Optional[int] = None
+
+    for container in [*rows, vsum]:
+        if not isinstance(container, dict):
+            continue
+        for k, v in container.items():
+            val = str(v or "").strip()
+            if not val:
+                continue
+            nk = _normalize_header(str(k))
+            if nk in {"tgl_lahir", "tanggal_lahir", "birth_date"} and not tgl_lahir_iso:
+                tgl_lahir_iso = _normalize_date(val)
+            elif nk in {"umur_hari", "usia_hari"} and umur_hari is None:
+                d_val = _parse_int(val, -1)
+                if d_val >= 0:
+                    umur_hari = d_val
+                    if umur_tahun is None:
+                        umur_tahun = d_val // 365
+            elif nk in {"umur_tahun", "usia_tahun"} and umur_tahun is None:
+                y_val = _parse_int(val, -1)
+                if y_val >= 0:
+                    umur_tahun = y_val
+                    if umur_hari is None:
+                        umur_hari = y_val * 365
+            elif nk in {"umur", "usia"} and (umur_tahun is None or umur_hari is None):
+                y_parsed, d_parsed = _parse_age_text(val)
+                if umur_tahun is None and y_parsed is not None:
+                    umur_tahun = y_parsed
+                if umur_hari is None and d_parsed is not None:
+                    umur_hari = d_parsed
+
+    if tgl_lahir_iso and tgl_sep_iso:
+        try:
+            d_birth = datetime.strptime(tgl_lahir_iso[:10], "%Y-%m-%d")
+            d_sep = datetime.strptime(tgl_sep_iso[:10], "%Y-%m-%d")
+            diff_days = (d_sep - d_birth).days
+            if diff_days >= 0:
+                if umur_hari is None:
+                    umur_hari = diff_days
+                if umur_tahun is None:
+                    umur_tahun = diff_days // 365
+        except Exception:
+            pass
+
+    return tgl_lahir_iso, umur_tahun, umur_hari
+
+
 def parse_gabungan_excel(
     raw_bytes: bytes,
     filename: str = "GABUNGAN.xlsx",
@@ -1556,7 +1708,12 @@ def parse_gabungan_excel(
         echo_str = (first.get("Echo") or "").strip()
         spiro_str = (first.get("Spirometri") or "").strip()
         uji_fungsi_str = (first.get("Uji Fungsi") or "").strip()
-        sitb_str = (first.get("SITB") or "").strip()
+        sitb_str = _extract_gabungan_sitb(
+            rows,
+            vsum,
+            [hasil_penunjang_str, detail_verif, keterangan_str],
+        )
+        tgl_lahir_iso, umur_tahun, umur_hari = _extract_gabungan_age(rows, vsum, tgl_sep_iso)
 
         rincian_items, rincian_summary, parsed_total_rs = _parse_gabungan_rincian_billing(rincian_billing_str)
         total_biaya_pdf = _parse_float(vsum.get("Total Billing RS")) or parsed_total_rs
@@ -1725,6 +1882,10 @@ def parse_gabungan_excel(
             "no_kartu": "",
             "no_rm": no_rm,
             "nama_pasien": nama_pasien,
+            "tgl_lahir": tgl_lahir_iso,
+            "umur_tahun": umur_tahun,
+            "umur_hari": umur_hari,
+            "no_sitb": sitb_str,
             "tgl_sep_pdf": tgl_sep_iso,
             "poli_pdf": poli_pdf,
             "dokter_pdf": dokter_pdf,
@@ -1947,5 +2108,495 @@ def parse_vclaim_meninggal_excel(
         })
 
     return parsed, errors, mapping
+
+
+def _cell_to_str(val: Any) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, bool):
+        return str(val)
+    if isinstance(val, int):
+        return str(val)
+    if isinstance(val, float):
+        if pd.isna(val):
+            return ""
+        return str(int(val)) if val.is_integer() else str(val)
+    if isinstance(val, datetime):
+        return val.strftime("%Y-%m-%d %H:%M:%S")
+    s = str(val).strip()
+    return "" if s.lower() in {"nan", "none", "null"} else s
+
+
+def _iter_spreadsheet_raw_rows(
+    raw_bytes: bytes,
+    filename: str = "",
+    password: str = "",
+    max_sheets: int = 1,
+    max_rows: Optional[int] = None,
+) -> List[List[Any]]:
+    """
+    Read raw 2D cell rows from OOXML (.xlsx/.xls-ZIP), legacy .xls, or CSV
+    without dropping banner/header rows.
+    """
+    ext = filename.lower().split(".")[-1] if "." in filename else ""
+    if ext == "csv" or (
+        b"\x00" not in raw_bytes[:512]
+        and raw_bytes[:4] != b"PK\x03\x04"
+        and raw_bytes[:8] != b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+        and (b"," in raw_bytes[:512] or b";" in raw_bytes[:512])
+    ):
+        try:
+            text = raw_bytes.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw_bytes.decode("latin-1", errors="replace")
+        sample = "\n".join(text.splitlines()[:15])
+        try:
+            dialect = csv.Sniffer().sniff(sample, delimiters=",;\t")
+            reader = csv.reader(io.StringIO(text), dialect)
+        except Exception:
+            reader = csv.reader(io.StringIO(text))
+        out_csv: List[List[Any]] = []
+        for idx, r in enumerate(reader):
+            out_csv.append(list(r))
+            if max_rows is not None and idx + 1 >= max_rows:
+                break
+        return out_csv
+
+    raw_bytes = _decrypt_excel_if_needed(raw_bytes, password=password)
+    if raw_bytes[:4] == b"PK\x03\x04":
+        import openpyxl
+
+        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
+        try:
+            rows_out: List[List[Any]] = []
+            for sname in wb.sheetnames[:max_sheets]:
+                ws = wb[sname]
+                ws.reset_dimensions()
+                for idx, row in enumerate(ws.iter_rows(values_only=True)):
+                    rows_out.append(list(row))
+                    if max_rows is not None and len(rows_out) >= max_rows:
+                        break
+            return rows_out
+        finally:
+            wb.close()
+
+    # Legacy BIFF .xls via xlrd / pandas
+    try:
+        df = pd.read_excel(io.BytesIO(raw_bytes), engine="xlrd", header=None, dtype=str, nrows=max_rows)
+    except Exception:
+        df = pd.read_excel(io.BytesIO(raw_bytes), header=None, dtype=str, nrows=max_rows)
+    return df.where(pd.notna(df), None).values.tolist()
+
+
+def is_laporan_tindakan_excel(
+    raw_bytes: bytes,
+    filename: str = "",
+    password: str = "",
+) -> bool:
+    """Detect RSUD 'LAPORAN TINDAKAN PER PASIEN' exports (.xls OOXML/legacy, .xlsx, .csv)."""
+    try:
+        rows = _iter_spreadsheet_raw_rows(
+            raw_bytes, filename=filename, password=password, max_sheets=1, max_rows=30
+        )
+    except Exception:
+        return False
+
+    has_laporan_title = False
+    for row in rows[:30]:
+        row_strs = [_cell_to_str(c) for c in row]
+        joined = " ".join(s for s in row_strs if s).lower()
+        if "laporan tindakan" in joined:
+            has_laporan_title = True
+        norms = {_normalize_header(s) for s in row_strs if s}
+        has_sep = bool({"no_sep", "nosep", "nomor_sep"} & norms)
+        has_tindakan = "tindakan" in norms
+        is_gabungan_cols = bool(
+            {"diagnosa_awal_sep", "verifikasi_berkas_billing", "status_verifikasi"} & norms
+        )
+        if has_sep and has_tindakan and not is_gabungan_cols:
+            return True
+    return has_laporan_title
+
+
+def parse_laporan_tindakan_excel(
+    raw_bytes: bytes,
+    filename: str = "laporan_tindakan.xls",
+    password: str = "",
+    icd9_refs: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, Any]]:
+    """
+    Parse SIMRS 'LAPORAN TINDAKAN PER PASIEN' into per-SEP records for Underklaim ICD-9 audit.
+    Excludes drug costs ('BIAYA OBAT') and doctor consultations ('Konsul/Konsultasi Dokter').
+    Returns (records, errors, stats).
+    """
+    from app.services.coding_helper import classify_excluded_tindakan, suggest_icd9_for_text
+
+    rows = _iter_spreadsheet_raw_rows(raw_bytes, filename=filename, password=password, max_sheets=1)
+    if not rows:
+        return [], [{"row": 0, "raw": filename, "reason": "File Laporan Tindakan kosong."}], {
+            "total_input_rows": 0,
+            "excluded_obat_count": 0,
+            "excluded_konsul_count": 0,
+            "kept_tindakan_count": 0,
+            "unique_seps_in_file": 0,
+            "seps_with_tindakan": 0,
+        }
+
+    header_idx: Optional[int] = None
+    col_map: Dict[str, int] = {}
+    HEADER_ALIASES = {
+        "no": ["no", "no_"],
+        "no_rm": ["norm", "no_rm", "mrn", "rekam_medis"],
+        "nama_pasien": ["nama_pasien", "nama", "pasien"],
+        "no_transaksi": ["no_transaksi", "notransaksi"],
+        "no_pendaftaran": ["no_pendaftaran", "nopendaftaran"],
+        "asal_order": ["asal_order"],
+        "no_sep": ["no_sep", "nosep", "nomor_sep"],
+        "tgl_transaksi": ["tgl_transaksi", "tanggal_transaksi"],
+        "tindakan": ["tindakan", "nama_tindakan", "layanan"],
+        "tarif": ["tarif", "biaya", "nominal"],
+        "cara_bayar": ["carabayar", "cara_bayar"],
+        "unit_ruang": ["unit_ruang", "unit", "ruang", "poli", "poliklinik"],
+        "dokter": ["dokter", "dpjp", "nama_dokter"],
+        "tgl_masuk": ["tgl_masuk", "tanggal_masuk"],
+        "tgl_keluar": ["tgl_keluar", "tanggal_keluar", "tgl_pulang"],
+    }
+
+    for r_idx, row in enumerate(rows[:35]):
+        norm_to_idx: Dict[str, int] = {}
+        for c_idx, cell in enumerate(row):
+            s = _cell_to_str(cell)
+            if s:
+                norm_to_idx[_normalize_header(s)] = c_idx
+        if ({"no_sep", "nosep", "nomor_sep"} & set(norm_to_idx)) and ("tindakan" in norm_to_idx):
+            header_idx = r_idx
+            for canonical, aliases in HEADER_ALIASES.items():
+                for al in aliases:
+                    if al in norm_to_idx:
+                        col_map[canonical] = norm_to_idx[al]
+                        break
+            break
+
+    if header_idx is None:
+        return [], [{
+            "row": 0,
+            "raw": filename,
+            "reason": "Header kolom 'No. SEP' dan 'Tindakan' tidak ditemukan pada Laporan Tindakan.",
+        }], {
+            "total_input_rows": 0,
+            "excluded_obat_count": 0,
+            "excluded_konsul_count": 0,
+            "kept_tindakan_count": 0,
+            "unique_seps_in_file": 0,
+            "seps_with_tindakan": 0,
+        }
+
+    def _get(row: List[Any], key: str) -> str:
+        c_idx = col_map.get(key)
+        if c_idx is None or c_idx >= len(row):
+            return ""
+        return _cell_to_str(row[c_idx])
+
+    grouped: Dict[str, Dict[str, Any]] = {}
+    sep_order: List[str] = []
+    all_seps_seen = set()
+    sep_excl_counts: Dict[str, Dict[str, int]] = {}
+    icd9_cache: Dict[str, Tuple[List[str], str]] = {}
+    errors: List[Dict[str, Any]] = []
+    total_input_rows = 0
+    excluded_obat_count = 0
+    excluded_konsul_count = 0
+    kept_tindakan_count = 0
+
+    for offset, row in enumerate(rows[header_idx + 1 :], start=header_idx + 2):
+        no_sep = _get(row, "no_sep")
+        tindakan_name = _get(row, "tindakan")
+        nama_pasien = _get(row, "nama_pasien")
+        no_rm = _get(row, "no_rm")
+        if not any([no_sep, tindakan_name, nama_pasien, no_rm]):
+            continue
+
+        total_input_rows += 1
+        if not no_sep:
+            errors.append({
+                "row": offset,
+                "raw": f"{no_rm} | {nama_pasien} | {tindakan_name}"[:200],
+                "reason": "Baris tindakan tidak memiliki No. SEP.",
+            })
+            continue
+
+        all_seps_seen.add(no_sep)
+        counts = sep_excl_counts.setdefault(no_sep, {"obat": 0, "konsul": 0})
+        if not tindakan_name or tindakan_name in {"-", "--"}:
+            continue
+
+        excl_kind = classify_excluded_tindakan(tindakan_name)
+        if excl_kind == "biaya_obat":
+            excluded_obat_count += 1
+            counts["obat"] += 1
+            continue
+        if excl_kind == "konsul_dokter":
+            excluded_konsul_count += 1
+            counts["konsul"] += 1
+            continue
+
+        tarif_val = _parse_float(_get(row, "tarif"))
+        unit_ruang = _get(row, "unit_ruang")
+        dokter = _get(row, "dokter")
+        tgl_masuk = _normalize_date(_get(row, "tgl_masuk"))
+        tgl_keluar = _normalize_date(_get(row, "tgl_keluar"))
+        tgl_transaksi = _normalize_date(_get(row, "tgl_transaksi"))
+        no_transaksi = _get(row, "no_transaksi")
+        no_pendaftaran = _get(row, "no_pendaftaran")
+        asal_order = _get(row, "asal_order")
+
+        # Suggest expected ICD-9 from procedure text (cached per unique tindakan name)
+        if tindakan_name in icd9_cache:
+            expected_codes, expected_desc = icd9_cache[tindakan_name]
+        else:
+            clean_proc = re.sub(
+                r"\s*\((?![0-9]{2}\.[0-9]{1,3}(?:\.[0-9A-Z]{1,2})?\))[^()]*\)",
+                " ",
+                tindakan_name,
+            ).strip() or tindakan_name
+            s9 = suggest_icd9_for_text(clean_proc, extra_refs=icd9_refs)
+            if not s9 and clean_proc != tindakan_name:
+                s9 = suggest_icd9_for_text(tindakan_name, extra_refs=icd9_refs)
+            expected_codes = list(
+                dict.fromkeys(
+                    s["kode"].strip().upper()
+                    for s in s9
+                    if s.get("kode") and s["kode"].strip().upper() != "89.07"
+                )
+            )
+            expected_desc = s9[0]["deskripsi"] if (s9 and expected_codes) else ""
+            icd9_cache[tindakan_name] = (expected_codes, expected_desc)
+
+        if no_sep not in grouped:
+            grouped[no_sep] = {
+                "no_sep": no_sep,
+                "no_rm": no_rm,
+                "nama_pasien": nama_pasien,
+                "no_pendaftaran": no_pendaftaran,
+                "asal_order": asal_order,
+                "unit_ruang": unit_ruang,
+                "dokter": dokter,
+                "tgl_masuk": tgl_masuk or tgl_transaksi,
+                "tgl_keluar": tgl_keluar or tgl_masuk or tgl_transaksi,
+                "tindakan_items": [],
+                "total_tarif": 0.0,
+                "_unit_set": [],
+                "_dokter_set": [],
+            }
+            sep_order.append(no_sep)
+
+        rec = grouped[no_sep]
+        if unit_ruang and unit_ruang not in rec["_unit_set"]:
+            rec["_unit_set"].append(unit_ruang)
+        if dokter and dokter not in rec["_dokter_set"]:
+            rec["_dokter_set"].append(dokter)
+        if not rec["tgl_masuk"] and (tgl_masuk or tgl_transaksi):
+            rec["tgl_masuk"] = tgl_masuk or tgl_transaksi
+        if not rec["tgl_keluar"] and (tgl_keluar or tgl_masuk or tgl_transaksi):
+            rec["tgl_keluar"] = tgl_keluar or tgl_masuk or tgl_transaksi
+
+        rec["tindakan_items"].append({
+            "no_transaksi": no_transaksi,
+            "tgl_transaksi": tgl_transaksi,
+            "tindakan": tindakan_name,
+            "tarif": tarif_val,
+            "unit_ruang": unit_ruang,
+            "dokter": dokter,
+            "expected_icd9": expected_codes,
+            "deskripsi_icd9": expected_desc,
+        })
+        rec["total_tarif"] += tarif_val
+        kept_tindakan_count += 1
+
+    records: List[Dict[str, Any]] = []
+    for sep in sep_order:
+        rec = grouped[sep]
+        units = rec.pop("_unit_set")
+        dokters = rec.pop("_dokter_set")
+        rec["unit_ruang"] = ", ".join(units)[:150]
+        rec["dokter"] = ", ".join(dokters)[:150]
+        counts = sep_excl_counts.get(sep, {"obat": 0, "konsul": 0})
+        rec["excluded_obat_count"] = counts["obat"]
+        rec["excluded_konsul_count"] = counts["konsul"]
+        records.append(rec)
+
+    stats = {
+        "total_input_rows": total_input_rows,
+        "excluded_obat_count": excluded_obat_count,
+        "excluded_konsul_count": excluded_konsul_count,
+        "kept_tindakan_count": kept_tindakan_count,
+        "unique_seps_in_file": len(all_seps_seen),
+        "seps_with_tindakan": len(records),
+    }
+    return records, errors, stats
+
+
+def is_sitb_excel(raw_bytes: bytes, filename: str = "", password: str = "") -> bool:
+    """Detect whether an uploaded Excel/CSV file is a standalone TB SITB register export."""
+    ext = filename.lower().split(".")[-1] if "." in filename else ""
+    if ext not in {"xls", "xlsx", "xlsm", "csv"}:
+        return False
+    rows = _iter_spreadsheet_raw_rows(raw_bytes, filename=filename, password=password, max_sheets=1)
+    if not rows:
+        return False
+
+    sitb_cols = {
+        "no_sitb",
+        "nomor_sitb",
+        "no_reg_sitb",
+        "no_register_sitb",
+        "nomor_register_sitb",
+        "register_sitb",
+        "kode_sitb",
+        "sitb",
+        "id_sitb",
+        "id_tb_03",
+        "no_tb_03",
+        "no_register_tb_03",
+    }
+    id_cols = {"no_sep", "nosep", "no_rm", "norm", "nama", "nama_pasien", "nik", "no_kartu", "noka"}
+    for row in rows[:25]:
+        norms = {_normalize_header(str(c)) for c in row if c is not None and str(c).strip()}
+        if {"diagnosa_awal_sep", "verifikasi_berkas_billing", "status_verifikasi"} & norms:
+            return False
+        has_sitb_col = bool(sitb_cols & norms) or any("sitb" in c for c in norms)
+        has_id_col = bool(id_cols & norms)
+        if has_sitb_col and has_id_col:
+            return True
+    return "sitb" in filename.lower()
+
+
+def parse_sitb_excel(
+    raw_bytes: bytes,
+    filename: str = "sitb.xlsx",
+    password: str = "",
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """
+    Parse an uploaded SITB Excel/CSV file into SitbRecord-compatible dicts.
+    Supports matching by no_sep, no_rm, no_kartu, nik, or nama_pasien.
+    Returns (records, errors).
+    """
+    rows = _iter_spreadsheet_raw_rows(raw_bytes, filename=filename, password=password, max_sheets=1)
+    if not rows:
+        return [], [{"row": 0, "raw": filename, "reason": "File SITB Excel kosong atau tidak terbaca."}]
+
+    HEADER_ALIASES = {
+        "no_sitb": [
+            "no_sitb",
+            "nomor_sitb",
+            "no_reg_sitb",
+            "no_register_sitb",
+            "nomor_register_sitb",
+            "register_sitb",
+            "kode_sitb",
+            "sitb",
+            "id_sitb",
+            "id_tb_03",
+            "no_tb_03",
+            "no_register_tb_03",
+        ],
+        "no_sep": ["no_sep", "nosep", "nomor_sep", "sep"],
+        "no_rm": ["no_rm", "norm", "mrn", "rekam_medis", "no_rekam_medis"],
+        "no_kartu": ["no_kartu", "nokartu", "no_bpjs", "noka", "kartu_bpjs"],
+        "nik": ["nik", "no_ktp", "no_identitas"],
+        "nama_pasien": ["nama_pasien", "nama", "nama_lengkap", "pasien", "nama_terduga"],
+        "tgl_lahir": ["tgl_lahir", "tanggal_lahir", "birth_date"],
+        "diagnosis_tb": ["diagnosis_tb", "diagnosa_tb", "diagnosa", "diagnosis", "klasifikasi", "tipe_diagnosis"],
+        "status_pengobatan": ["status_pengobatan", "hasil_akhir", "status", "keterangan"],
+    }
+
+    header_idx: Optional[int] = None
+    col_map: Dict[str, int] = {}
+    headers_raw: List[str] = []
+
+    for r_idx, row in enumerate(rows[:35]):
+        norm_to_idx: Dict[str, int] = {}
+        for c_idx, cell in enumerate(row):
+            nh = _normalize_header(str(cell) if cell is not None else "")
+            if nh and nh not in norm_to_idx:
+                norm_to_idx[nh] = c_idx
+        found_map: Dict[str, int] = {}
+        for canonical, aliases in HEADER_ALIASES.items():
+            for a in aliases:
+                if a in norm_to_idx:
+                    found_map[canonical] = norm_to_idx[a]
+                    break
+        if "no_sitb" not in found_map:
+            for nh, c_idx in norm_to_idx.items():
+                if "sitb" in nh and "status" not in nh and "tgl" not in nh:
+                    found_map["no_sitb"] = c_idx
+                    break
+        if "no_sitb" in found_map and any(k in found_map for k in ("no_sep", "no_rm", "nama_pasien", "nik", "no_kartu")):
+            header_idx = r_idx
+            col_map = found_map
+            headers_raw = [str(c).strip() if c is not None else f"col_{i}" for i, c in enumerate(row)]
+            break
+
+    if header_idx is None:
+        return [], [
+            {
+                "row": 0,
+                "raw": filename,
+                "reason": "Kolom No. SITB dan identitas pasien (No SEP / No RM / Nama / NIK) tidak ditemukan di file Excel.",
+            }
+        ]
+
+    records: List[Dict[str, Any]] = []
+    errors: List[Dict[str, Any]] = []
+
+    def _cell(row: List[Any], key: str) -> str:
+        c_idx = col_map.get(key)
+        if c_idx is None or c_idx >= len(row) or row[c_idx] is None:
+            return ""
+        return str(row[c_idx]).strip()
+
+    for excel_row_num, row in enumerate(rows[header_idx + 1 :], start=header_idx + 2):
+        vals = [str(c).strip() if c is not None else "" for c in row]
+        if not any(vals):
+            continue
+        no_sitb = _clean_sitb_value(_cell(row, "no_sitb"))
+        no_sep = _cell(row, "no_sep")
+        no_rm = _cell(row, "no_rm")
+        no_kartu = _cell(row, "no_kartu")
+        nik = _cell(row, "nik")
+        nama = _cell(row, "nama_pasien")
+        if not no_sitb:
+            if no_sep or no_rm or nama:
+                errors.append(
+                    {
+                        "row": excel_row_num,
+                        "raw": f"{no_sep or no_rm or nama}",
+                        "reason": "Baris tidak memiliki No. SITB yang valid (kosong / tidak ada).",
+                    }
+                )
+            continue
+        raw_dict = {
+            headers_raw[i]: (vals[i] if i < len(vals) else "")
+            for i in range(min(len(headers_raw), 25))
+            if headers_raw[i]
+        }
+        records.append(
+            {
+                "no_sitb": no_sitb,
+                "no_sep": no_sep,
+                "no_rm": no_rm,
+                "no_kartu": no_kartu,
+                "nik": nik,
+                "nama_pasien": nama,
+                "tgl_lahir": _normalize_date(_cell(row, "tgl_lahir")),
+                "diagnosis_tb": _cell(row, "diagnosis_tb")[:255],
+                "status_pengobatan": _cell(row, "status_pengobatan")[:100],
+                "raw_data": raw_dict,
+            }
+        )
+
+    return records, errors
+
+
 
 

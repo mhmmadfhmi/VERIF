@@ -1,18 +1,25 @@
+import calendar
 import re
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy.orm import Session
 
 from app.models import (
     DocumentMatch,
     EklaimClaim,
+    LaporanTindakan,
     MedicalRecordCheck,
     ValidationResult,
     ValidationRule,
     VclaimDeathRecord,
     VclaimVisit,
 )
-from app.services.coding_helper import build_koding_entry, suggest_icd9_for_text
+from app.services.coding_helper import (
+    build_koding_entry,
+    classify_excluded_tindakan,
+    is_konsultasi_dokter_text,
+    suggest_icd9_for_text,
+)
 from app.services.icd_dictionary import get_cached_icd_refs
 
 DEFAULT_RULES = [
@@ -249,6 +256,14 @@ DEFAULT_RULES = [
         "saran_perbaikan": "Pastikan tindakan terapi rehabilitasi medik (misal 93.xx) yang dilakukan telah dikoding di ICD-9-CM E-Klaim, bukan hanya konsultasi 89.01/89.07.",
     },
     {
+        "kategori": "indikasi-pending",
+        "kode_aturan": "PND-007",
+        "nama_aturan": "Prosedur 95.01 + 89.11 Kurang dari 3 Bulan",
+        "deskripsi": "Pasien menggunakan kombinasi prosedur ICD-9-CM 95.01 dan 89.11 (Tonometri) dalam rentang waktu kurang dari 3 bulan sejak penggunaan sebelumnya.",
+        "tingkat_keparahan": "tinggi",
+        "saran_perbaikan": "Periksa indikasi medis pengulangan pemeriksaan 95.01 + 89.11 kurang dari 3 bulan dan lampirkan keterangan klinis pada berkas klaim.",
+    },
+    {
         "kategori": "kunjungan-berulang",
         "kode_aturan": "KB-001",
         "nama_aturan": "Potensi Readmisi Rawat Inap <= 30 Hari",
@@ -369,6 +384,7 @@ DEFAULT_REG_REFS = {
     "PND-004": "BA Kesepakatan & Manual Verifikasi BPJS (88.78)",
     "PND-005": "Juknis E-Klaim / ICD-10-IM & Manual Verifikasi BPJS",
     "PND-006": "PMK 26/2021 & BA Kesepakatan KFR",
+    "PND-007": "BA Kesepakatan & Manual Verifikasi BPJS (95.01 + 89.11)",
     "KB-001": "PMK 26/2021 Bab III (Episode Pelayanan)",
     "KB-002": "PMK 26/2021 Bab III",
     "UK-001": "PMK 26/2021 & PMK 3/2023",
@@ -438,6 +454,14 @@ def _date_diff_days(d_a: str, d_b: str) -> Optional[int]:
     if dt_a and dt_b:
         return abs((dt_a.date() - dt_b.date()).days)
     return None
+
+
+def _add_months(d: date, months: int) -> date:
+    month = d.month - 1 + months
+    year = d.year + month // 12
+    month = month % 12 + 1
+    day = min(d.day, calendar.monthrange(year, month)[1])
+    return date(year, month, day)
 
 
 def _extract_vclaim_rujukan_kontrol(visit: VclaimVisit) -> str:
@@ -795,18 +819,7 @@ def _is_empty_tindakan(text: str) -> bool:
 
 def _is_konsultasi_dokter(text: str) -> bool:
     """Deteksi tindakan konsultasi/visite dokter agar dikecualikan dari validasi ICD-9."""
-    low = re.sub(r"\s+", " ", (text or "").strip().lower())
-    if not low:
-        return False
-    if low in {"konsul", "konsultasi"}:
-        return True
-    return bool(
-        re.search(
-            r"\b(?:konsul(?:tasi)?\s*(?:dokter|spesialis|rawat\s*jalan|poli|medis)|visite\s*dokter|pemeriksaan\s*dokter)\b",
-            low,
-        )
-        or re.search(r"\bkonsul(?:tasi)?\s*(?:\(|dr\.?|sp\.?)", low)
-    )
+    return is_konsultasi_dokter_text(text)
 
 
 def _has_special_procedure(claim: EklaimClaim) -> bool:
@@ -863,11 +876,17 @@ def _collect_claim_tindakan_texts(
     claim: EklaimClaim,
     mr: Optional[MedicalRecordCheck],
     koding: Optional[Dict[str, Any]],
+    lt: Optional[LaporanTindakan] = None,
 ) -> List[str]:
-    """Kumpulkan seluruh teks nama tindakan/penunjang dari Rekam Medis & E-Klaim."""
+    """Kumpulkan seluruh teks nama tindakan/penunjang dari Rekam Medis, Laporan Tindakan & E-Klaim."""
     texts: List[str] = []
     if koding:
         texts.extend(str(tr.get("tindakan") or "") for tr in koding.get("tindakan_rows", []))
+    if lt:
+        for it in lt.tindakan_items or []:
+            t_name = str(it.get("tindakan") or "").strip()
+            if t_name and not classify_excluded_tindakan(t_name):
+                texts.append(t_name)
     if mr:
         meta = mr.extracted_metadata or {}
         texts.append(str(meta.get("tindakan_pdf") or ""))
@@ -1230,11 +1249,13 @@ def run_all_validations(
     q_visits = db.query(VclaimVisit).filter(VclaimVisit.facility_id == facility_id)
     q_mr = db.query(MedicalRecordCheck).filter(MedicalRecordCheck.facility_id == facility_id)
     q_dm = db.query(DocumentMatch).filter(DocumentMatch.facility_id == facility_id)
+    q_lt = db.query(LaporanTindakan).filter(LaporanTindakan.facility_id == facility_id)
     if periode:
         q_claims = q_claims.filter(EklaimClaim.periode == periode)
         q_visits = q_visits.filter(VclaimVisit.periode == periode)
         q_mr = q_mr.filter(MedicalRecordCheck.periode == periode)
         q_dm = q_dm.filter(DocumentMatch.periode == periode)
+        q_lt = q_lt.filter(LaporanTindakan.periode == periode)
 
     claims = q_claims.all()
     visits = q_visits.all()
@@ -1245,6 +1266,12 @@ def run_all_validations(
     )
     mr_checks = {m.no_sep: m for m in q_mr.all()}
     doc_matches = {d.no_sep: d for d in q_dm.all()}
+    laporan_tindakan_by_sep = {lt.no_sep: lt for lt in q_lt.all()}
+    laporan_tindakan_by_sep_norm = {
+        (lt.no_sep or "").strip().upper(): lt
+        for lt in laporan_tindakan_by_sep.values()
+        if (lt.no_sep or "").strip()
+    }
     visit_by_sep = {v.no_sep: v for v in visits}
     visit_by_sep_norm = {(v.no_sep or "").strip().upper(): v for v in visits if (v.no_sep or "").strip()}
     claim_by_sep = {c.no_sep: c for c in claims}
@@ -1309,6 +1336,9 @@ def run_all_validations(
         v = visit_by_sep.get(c.no_sep) or visit_by_sep_norm.get((c.no_sep or "").strip().upper())
         mr = mr_checks.get(c.no_sep)
         dm = doc_matches.get(c.no_sep)
+        lt = laporan_tindakan_by_sep.get(c.no_sep) or laporan_tindakan_by_sep_norm.get(
+            (c.no_sep or "").strip().upper()
+        )
         diag_u = (c.icd10_utama or "").upper()
         sek = [s.upper() for s in (c.icd10_sekunder or [])]
         procs = [p.upper() for p in (c.icd9_prosedur or [])]
@@ -1891,7 +1921,7 @@ def run_all_validations(
                     claim=c, visit=v, metadata={"selisih": selisih},
                 )
 
-            if rule_on("UK-002") and (mr or dm):
+            if rule_on("UK-002") and (mr or dm or lt):
                 eklaim_icd10_all = [x for x in [diag_u] + sek if x]
                 eklaim_icd10_prefixes = {_icd_prefix(x) for x in eklaim_icd10_all}
                 eklaim_icd9_set = set(procs)
@@ -1922,7 +1952,7 @@ def run_all_validations(
                     has_tind_override = bool((mr_meta.get("koding_override") or {}).get("tindakan_rows"))
                     for tr in koding.get("tindakan_rows", []):
                         t_name = (tr.get("tindakan") or "").strip()
-                        if _is_empty_tindakan(t_name) or _is_konsultasi_dokter(t_name):
+                        if _is_empty_tindakan(t_name) or classify_excluded_tindakan(t_name):
                             continue
                         if has_tind_override:
                             t_codes = [
@@ -1970,13 +2000,53 @@ def run_all_validations(
                     if not mr:
                         for x in res_data.get("tindakan_resume", []):
                             xs = str(x).strip()
-                            if _is_empty_tindakan(xs) or _is_konsultasi_dokter(xs):
+                            if _is_empty_tindakan(xs) or classify_excluded_tindakan(xs):
                                 continue
                             x_up = xs.upper()
                             if x_up != "89.07" and x_up not in eklaim_icd9_set:
                                 if xs not in seen_tind_labels:
                                     seen_tind_labels.add(xs)
                                     missing_tindakan_labels.append(xs)
+
+                if lt:
+                    for it in lt.tindakan_items or []:
+                        t_name = (it.get("tindakan") or "").strip()
+                        if _is_empty_tindakan(t_name) or classify_excluded_tindakan(t_name):
+                            continue
+                        if "vital sign" in t_name.lower():
+                            continue
+                        t_codes = [
+                            str(code).strip().upper()
+                            for code in (it.get("expected_icd9") or [])
+                            if str(code).strip() and str(code).strip().upper() != "89.07"
+                        ]
+                        if not t_codes:
+                            clean_proc = re.sub(
+                                r"\s*\((?![0-9]{2}\.[0-9]{1,3}(?:\.[0-9A-Z]{1,2})?\))[^()]*\)",
+                                " ",
+                                t_name,
+                            ).strip() or t_name
+                            s9 = suggest_icd9_for_text(clean_proc, extra_refs=icd9_refs)
+                            if not s9 and clean_proc != t_name:
+                                s9 = suggest_icd9_for_text(t_name, extra_refs=icd9_refs)
+                            t_codes = [
+                                s["kode"].strip().upper()
+                                for s in s9
+                                if s.get("kode") and s["kode"].strip().upper() != "89.07"
+                            ]
+                        if t_codes:
+                            if not any(tc in eklaim_icd9_set for tc in t_codes):
+                                label = f"{t_name} ({', '.join(t_codes)})"
+                                if label not in seen_tind_labels:
+                                    seen_tind_labels.add(label)
+                                    missing_tindakan_labels.append(label)
+                                for tc in t_codes:
+                                    if tc not in missing_icd9_codes:
+                                        missing_icd9_codes.append(tc)
+                        elif not eklaim_icd9_set:
+                            if t_name not in seen_tind_labels:
+                                seen_tind_labels.add(t_name)
+                                missing_tindakan_labels.append(t_name)
 
                 missing_icd10_codes: List[str] = []
                 for code in dict.fromkeys(rm_icd10_candidates):
@@ -2046,7 +2116,7 @@ def run_all_validations(
                         },
                     )
 
-            tind_texts = _collect_claim_tindakan_texts(c, mr, koding_cache)
+            tind_texts = _collect_claim_tindakan_texts(c, mr, koding_cache, lt=lt)
             nilai_klaim = max(float(c.tarif_inacbg or 0), float(c.total_tarif or 0))
             for trule in TINDAKAN_MIN_TARIF_RULES:
                 kode_r = trule["kode_aturan"]
@@ -2098,8 +2168,8 @@ def run_all_validations(
                     visit=v,
                 )
 
-    # Cross-visit Indikasi Pending checks: PND-004 (88.78 same month) & PND-005 (ICD-10 IM > 5x visits)
-    if "indikasi-pending" in allowed_cats and (rule_on("PND-004") or rule_on("PND-005")):
+    # Cross-visit Indikasi Pending checks: PND-004 (88.78 same month), PND-005 (ICD-10 IM > 5x), PND-007 (95.01+89.11 < 3 months)
+    if "indikasi-pending" in allowed_cats and (rule_on("PND-004") or rule_on("PND-005") or rule_on("PND-007")):
         scope_claim_ids = {c.id for c in claims}
         all_fac_claims = (
             claims
@@ -2183,6 +2253,55 @@ def run_all_validations(
                         visit=visit_by_sep.get(curr_c.no_sep),
                         metadata={"kode_icd10_im": im_code, "visit_number": idx, "total_visits": len(grp_sorted)},
                     )
+
+        if rule_on("PND-007"):
+            eye_combo_by_patient: Dict[str, List[EklaimClaim]] = {}
+            for fc in all_fac_claims:
+                pkey = _patient_key(fc)
+                if not pkey:
+                    continue
+                fc_procs = {p.strip().upper() for p in (fc.icd9_prosedur or []) if p}
+                if {"95.01", "89.11"}.issubset(fc_procs):
+                    eye_combo_by_patient.setdefault(pkey, []).append(fc)
+
+            for pkey, grp in eye_combo_by_patient.items():
+                if len(grp) < 2:
+                    continue
+                grp_sorted = sorted(grp, key=lambda x: (x.tgl_masuk or x.periode or "", x.id))
+                for i in range(1, len(grp_sorted)):
+                    prev_c = grp_sorted[i - 1]
+                    curr_c = grp_sorted[i]
+                    if curr_c.id not in scope_claim_ids:
+                        continue
+                    d1 = _parse_dt(prev_c.tgl_masuk or prev_c.tgl_pulang or (f"{prev_c.periode}-01" if prev_c.periode else ""))
+                    d2 = _parse_dt(curr_c.tgl_masuk or curr_c.tgl_pulang or (f"{curr_c.periode}-01" if curr_c.periode else ""))
+                    if not d1 or not d2:
+                        continue
+                    if d2.date() < _add_months(d1.date(), 3):
+                        gap_days = (d2.date() - d1.date()).days
+                        _add_finding(
+                            findings,
+                            facility_id,
+                            curr_c.periode,
+                            "indikasi-pending",
+                            rule_sev("PND-007", "tinggi"),
+                            "PND-007",
+                            "Penggunaan prosedur 95.01 + 89.11 kurang dari 3 bulan",
+                            (
+                                f"Pasien {curr_c.nama_pasien} ({pkey}) menggunakan kombinasi prosedur 95.01 + 89.11 "
+                                f"pada SEP {curr_c.no_sep} ({curr_c.tgl_masuk or curr_c.periode}) berjarak {gap_days} hari "
+                                f"(< 3 bulan) dari SEP {prev_c.no_sep} ({prev_c.tgl_masuk or prev_c.periode})."
+                            ),
+                            active_rules["PND-007"].saran_perbaikan,
+                            claim=curr_c,
+                            visit=visit_by_sep.get(curr_c.no_sep),
+                            metadata={
+                                "prev_sep": prev_c.no_sep,
+                                "prev_tgl": prev_c.tgl_masuk or prev_c.periode,
+                                "gap_days": gap_days,
+                                "kode_prosedur": ["95.01", "89.11"],
+                            },
+                        )
 
     # 6. KUNJUNGAN BERULANG
     if "kunjungan-berulang" in allowed_cats:

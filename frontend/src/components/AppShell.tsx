@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   ChevronDown,
   ChevronRight,
@@ -28,9 +28,11 @@ import { LoginView } from "./LoginView";
 export function AppShell({ children }: { children: React.ReactNode }) {
   const { user, loading, logout, periode, setPeriode } = useAuth();
   const pathname = usePathname();
+  const router = useRouter();
   const [mobileOpen, setMobileOpen] = useState(false);
   const mobileMenuBtnRef = useRef<HTMLButtonElement>(null);
   const mobileCloseBtnRef = useRef<HTMLButtonElement>(null);
+  const checkedInitialPathRef = useRef(false);
 
   const [openMenus, setOpenMenus] = useState<Record<string, boolean>>({
     eklaim: true,
@@ -52,6 +54,58 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     return () => document.removeEventListener("keydown", handleEscape);
   }, [mobileOpen]);
 
+  const isAdmin = user?.role === "admin";
+  const viewerAllowedRoutes = new Set([
+    "/",
+    "/validasi/kaidah-koding",
+    "/validasi/ba-kesepakatan",
+    "/validasi/purifikasi",
+    "/validasi/indikasi-pending",
+    "/validasi/kunjungan-berulang",
+    "/validasi/underklaim",
+    "/validasi/aturan",
+    "/rekam-medis",
+    "/koding",
+    "/kesesuaian-dokumen",
+    "/laporan",
+  ]);
+  const adminAllowedRoutes = new Set([
+    ...viewerAllowedRoutes,
+    "/upload",
+    "/eklaim/import",
+    "/eklaim/claims",
+    "/vclaim/import",
+    "/vclaim/visits",
+    "/users",
+  ]);
+  const normalizedPath = pathname !== "/" && pathname.endsWith("/") ? pathname.slice(0, -1) : pathname;
+  const isRouteAllowed = isAdmin
+    ? adminAllowedRoutes.has(normalizedPath)
+    : viewerAllowedRoutes.has(normalizedPath);
+  const isDirectUrlEntry = Boolean(
+    !loading && user && !checkedInitialPathRef.current && normalizedPath !== "/"
+  );
+  const isRouteBlocked = Boolean(user && (!isRouteAllowed || isDirectUrlEntry));
+
+  useEffect(() => {
+    if (loading) return;
+    if (!user) {
+      checkedInitialPathRef.current = false;
+      return;
+    }
+    if (!checkedInitialPathRef.current) {
+      if (normalizedPath !== "/") {
+        router.replace("/");
+        return;
+      }
+      checkedInitialPathRef.current = true;
+      return;
+    }
+    if (!isRouteAllowed) {
+      router.replace("/");
+    }
+  }, [loading, user, normalizedPath, isRouteAllowed, router]);
+
   if (loading) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-600">
@@ -63,8 +117,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   if (!user) {
     return <LoginView />;
   }
-
-  const isAdmin = user.role === "admin";
 
   const toggleMenu = (key: string) =>
     setOpenMenus((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -93,6 +145,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       "/eklaim/claims",
       "/vclaim/import",
       "/vclaim/visits",
+      "/rekam-medis",
       "/koding",
     ].includes(pathname) && !pathname.startsWith("/validasi");
 
@@ -429,7 +482,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </header>
 
         <main id="main-content" tabIndex={-1} className="w-full min-w-0 flex-1 p-4 sm:p-6 focus:outline-none">
-          {children}
+          {isRouteBlocked ? (
+            <div className="rounded-xl border border-slate-200 bg-white p-8 text-center shadow-sm">
+              <h1 className="text-lg font-bold text-slate-900">Halaman Tidak Tersedia</h1>
+              <p className="mt-1 text-sm text-slate-600">
+                Rute tidak valid atau tidak sesuai hak akses. Mengalihkan ke Ringkasan Validasi...
+              </p>
+            </div>
+          ) : (
+            children
+          )}
         </main>
       </div>
     </div>

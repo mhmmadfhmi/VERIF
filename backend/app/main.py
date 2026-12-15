@@ -17,6 +17,7 @@ from app.routers import (
     vclaim,
 )
 from app.services.seed_service import ensure_initial_seed
+from app.services.batch_processor import resume_incomplete_upload_batches
 
 
 @asynccontextmanager
@@ -28,6 +29,12 @@ async def lifespan(app: FastAPI):
         ensure_initial_seed(db)
     finally:
         db.close()
+    # A backend restart while a file was being processed leaves batches at
+    # "diproses" forever. Resume them from their last saved stage.
+    try:
+        resume_incomplete_upload_batches()
+    except Exception:
+        pass
     yield
 
 

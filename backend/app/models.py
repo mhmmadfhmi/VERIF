@@ -342,3 +342,46 @@ class AiCodingCache(Base):
     deskripsi = Column(Text, default="")
     model = Column(String(64), default="")
     created_at = Column(DateTime(timezone=True), default=utcnow)
+
+
+class LaporanTindakan(Base):
+    __tablename__ = "laporan_tindakan"
+
+    id = Column(Integer, primary_key=True, index=True)
+    facility_id = Column(Integer, ForeignKey("facility.id"), nullable=False, index=True)
+    upload_batch_id = Column(Integer, ForeignKey("upload_batch.id"), nullable=True)
+    periode = Column(String(20), nullable=False, index=True)
+    no_sep = Column(String(64), nullable=False, index=True)
+    no_rm = Column(String(32), default="")
+    nama_pasien = Column(String(150), default="")
+    no_pendaftaran = Column(String(64), default="")
+    asal_order = Column(String(120), default="")
+    unit_ruang = Column(String(150), default="")
+    dokter = Column(String(150), default="")
+    tgl_masuk = Column(String(20), default="")
+    tgl_keluar = Column(String(20), default="")
+    tindakan_items = Column(JSON, default=list)
+    total_tarif = Column(Float, default=0.0)
+    excluded_obat_count = Column(Integer, default=0)
+    excluded_konsul_count = Column(Integer, default=0)
+    created_at = Column(DateTime(timezone=True), default=utcnow)
+
+
+class SitbRecord(Base):
+    __tablename__ = "sitb_record"
+
+    id = Column(Integer, primary_key=True, index=True)
+    facility_id = Column(Integer, ForeignKey("facility.id"), nullable=False, index=True)
+    upload_batch_id = Column(Integer, ForeignKey("upload_batch.id"), nullable=True, index=True)
+    periode = Column(String(20), nullable=False, index=True)
+    no_sitb = Column(String(80), nullable=False, index=True)
+    no_sep = Column(String(64), default="", index=True)
+    no_rm = Column(String(32), default="", index=True)
+    no_kartu = Column(String(32), default="", index=True)
+    nik = Column(String(32), default="", index=True)
+    nama_pasien = Column(String(150), default="", index=True)
+    tgl_lahir = Column(String(20), default="")
+    diagnosis_tb = Column(String(255), default="")
+    status_pengobatan = Column(String(100), default="")
+    raw_data = Column(JSON, default=dict)
+    created_at = Column(DateTime(timezone=True), default=utcnow)

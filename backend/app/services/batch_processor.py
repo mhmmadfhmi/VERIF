@@ -1,23 +1,34 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Dict, List, Optional, Tuple
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
+from app.config import settings
 from app.models import (
     EklaimClaim,
+    LaporanTindakan,
     MedicalRecordCheck,
+    SitbRecord,
     UploadBatch,
     ValidationResult,
     VclaimDeathRecord,
     VclaimVisit,
 )
 from app.security import decrypt_file
+from app.services.coding_helper import build_koding_entry
+from app.services.icd_dictionary import get_cached_icd_refs
 from app.services.parsers import (
     extract_pdf_text_and_analyze,
     is_gabungan_excel,
+    is_laporan_tindakan_excel,
+    is_sitb_excel,
     is_vclaim_meninggal_excel,
     parse_eklaim_txt,
     parse_gabungan_excel,
+    parse_laporan_tindakan_excel,
+    parse_sitb_excel,
     parse_vclaim_excel,
     parse_vclaim_meninggal_excel,
 )
@@ -81,6 +92,317 @@ def _delete_existing_by_seps(
     return deleted
 
 
+def _sync_koding_from_eklaim(
+    db: Session, facility_id: int, claims: List[dict]
+) -> int:
+    """Timpa koding pada MedicalRecordCheck yang cocok no_sep dengan kode ICD terbaru dari E-Klaim."""
+    claims_by_sep: Dict[str, dict] = {}
+    raw_seps: List[str] = []
+    for c in claims:
+        sep = (c.get("no_sep") or "").strip()
+        if sep:
+            claims_by_sep[sep.upper()] = c
+            raw_seps.append(sep)
+    if not claims_by_sep:
+        return 0
+
+    matched_mrs: List[MedicalRecordCheck] = []
+    seen_ids = set()
+    for i in range(0, len(raw_seps), 500):
+        chunk = raw_seps[i : i + 500]
+        for mr in (
+            db.query(MedicalRecordCheck)
+            .filter(
+                MedicalRecordCheck.facility_id == facility_id,
+                MedicalRecordCheck.no_sep.in_(chunk),
+            )
+            .all()
+        ):
+            if mr.id not in seen_ids:
+                seen_ids.add(mr.id)
+                matched_mrs.append(mr)
+
+    if not matched_mrs:
+        return 0
+
+    icd10_refs = get_cached_icd_refs(db, facility_id, "ICD10")
+    icd9_refs = get_cached_icd_refs(db, facility_id, "ICD9")
+    icd10_desc = {
+        (r.get("kode") or "").strip().upper(): (r.get("deskripsi") or "")
+        for r in icd10_refs
+        if r.get("kode")
+    }
+    icd9_desc = {
+        (r.get("kode") or "").strip().upper(): (r.get("deskripsi") or "")
+        for r in icd9_refs
+        if r.get("kode")
+    }
+
+    updated = 0
+    for mr in matched_mrs:
+        claim_row = claims_by_sep.get((mr.no_sep or "").strip().upper())
+        if not claim_row:
+            continue
+
+        raw_meta = dict(mr.extracted_metadata or {})
+        base_meta = {
+            k: v
+            for k, v in raw_meta.items()
+            if k not in {"koding_override", "koding_manual"}
+        }
+        mr_stub = SimpleNamespace(
+            id=mr.id,
+            periode=mr.periode,
+            no_sep=mr.no_sep,
+            no_rm=mr.no_rm,
+            nama_pasien=mr.nama_pasien,
+            extracted_metadata=base_meta,
+        )
+        base_entry = build_koding_entry(
+            mr_stub,
+            icd10_refs=icd10_refs,
+            icd9_refs=icd9_refs,
+            include_db_saran=False,
+        )
+
+        eklaim_icd10 = list(
+            dict.fromkeys(
+                code.strip()
+                for code in [claim_row.get("icd10_utama") or ""]
+                + list(claim_row.get("icd10_sekunder") or [])
+                if code and code.strip()
+            )
+        )
+        eklaim_icd9 = list(
+            dict.fromkeys(
+                code.strip()
+                for code in list(claim_row.get("icd9_prosedur") or [])
+                if code and code.strip()
+            )
+        )
+
+        base_diags = [dict(r) for r in (base_entry.get("diagnosa_rows") or [])]
+        default_poli = base_diags[0].get("poli", "-") if base_diags else "-"
+        new_diag_rows: List[Dict[str, str]] = []
+        for idx, row in enumerate(base_diags):
+            if idx < len(eklaim_icd10):
+                code = eklaim_icd10[idx]
+                row["icd10"] = code
+                row["deskripsi_icd10"] = icd10_desc.get(
+                    code.upper(), row.get("deskripsi_icd10", "")
+                )
+            else:
+                row["icd10"] = ""
+                row["deskripsi_icd10"] = ""
+            new_diag_rows.append(row)
+        for code in eklaim_icd10[len(base_diags) :]:
+            new_diag_rows.append(
+                {
+                    "poli": default_poli,
+                    "diagnosa": "Diagnosa Sekunder (E-Klaim)",
+                    "icd10": code,
+                    "deskripsi_icd10": icd10_desc.get(code.upper(), ""),
+                }
+            )
+
+        base_tinds = [dict(r) for r in (base_entry.get("tindakan_rows") or [])]
+        new_tind_rows: List[Dict[str, str]] = []
+        for idx, row in enumerate(base_tinds):
+            if idx < len(eklaim_icd9):
+                code = eklaim_icd9[idx]
+                row["icd9"] = code
+                row["deskripsi_icd9"] = icd9_desc.get(
+                    code.upper(), row.get("deskripsi_icd9", "")
+                )
+            else:
+                row["icd9"] = ""
+                row["deskripsi_icd9"] = ""
+            new_tind_rows.append(row)
+        for code in eklaim_icd9[len(base_tinds) :]:
+            new_tind_rows.append(
+                {
+                    "poli": default_poli,
+                    "tindakan": f"Prosedur E-Klaim ({code})",
+                    "icd9": code,
+                    "deskripsi_icd9": icd9_desc.get(code.upper(), ""),
+                }
+            )
+
+        raw_meta["koding_manual"] = True
+        raw_meta["koding_source"] = "eklaim_upload"
+        raw_meta["koding_override"] = {
+            "diagnosa_rows": new_diag_rows,
+            "tindakan_rows": new_tind_rows,
+        }
+        mr.extracted_metadata = raw_meta
+        flag_modified(mr, "extracted_metadata")
+        updated += 1
+
+    return updated
+
+
+def _finalize_upload_batch(
+    db: Session,
+    batch: UploadBatch,
+    auto_validate: bool = True,
+    run_ai: bool = True,
+) -> dict:
+    """Run post-import stages: AI coding, WHO validation, and document validation.
+
+    Kept separate so an interrupted batch can resume from its last saved stage
+    without re-importing the original file.
+    """
+    batch.progress = 82
+    db.commit()
+
+    if run_ai and (batch.source_system == "rekam_medis" or batch.file_type == "pdf"):
+        from app.services.ai_coder import (
+            run_ai_batch_coding,
+            validate_upload_batch_with_who,
+        )
+
+        ai_ran = False
+        if settings.AI_API_KEY:
+            batch.progress = 85
+            db.commit()
+            try:
+                ai_res = run_ai_batch_coding(
+                    db,
+                    facility_id=batch.facility_id,
+                    upload_batch_id=batch.id,
+                    overwrite_existing=True,
+                )
+                mapping_meta = dict(batch.column_mapping or {})
+                mapping_meta["ai_koding_stats"] = {
+                    "patients_updated": ai_res.get("patients_updated", 0),
+                    "icd10_filled": ai_res.get("icd10_filled", 0),
+                    "icd9_filled": ai_res.get("icd9_filled", 0),
+                    "tokens_used": ai_res.get("tokens_used", 0),
+                }
+                batch.column_mapping = mapping_meta
+                flag_modified(batch, "column_mapping")
+                ai_ran = True
+            except Exception as ai_exc:
+                mapping_meta = dict(batch.column_mapping or {})
+                mapping_meta["ai_warning"] = str(ai_exc)[:300]
+                batch.column_mapping = mapping_meta
+                flag_modified(batch, "column_mapping")
+        if not ai_ran:
+            validate_upload_batch_with_who(
+                db,
+                facility_id=batch.facility_id,
+                upload_batch_id=batch.id,
+            )
+
+    batch.progress = 90
+    db.commit()
+
+    if auto_validate:
+        if batch.source_system == "vclaim_meninggal":
+            death_months = {
+                r.tgl_meninggal[:7]
+                for r in db.query(VclaimDeathRecord.tgl_meninggal)
+                .filter(
+                    VclaimDeathRecord.upload_batch_id == batch.id,
+                    VclaimDeathRecord.tgl_meninggal != "",
+                )
+                .all()
+                if len(r.tgl_meninggal or "") >= 7
+            }
+            for per in sorted(death_months | {batch.periode}):
+                run_all_validations(db, batch.facility_id, periode=per)
+        elif batch.source_system == "laporan_tindakan":
+            lt_months = {
+                r.periode
+                for r in db.query(LaporanTindakan.periode)
+                .filter(LaporanTindakan.upload_batch_id == batch.id)
+                .all()
+                if (r.periode or "").strip()
+            }
+            for per in sorted(lt_months | {batch.periode}):
+                run_all_validations(db, batch.facility_id, periode=per)
+        else:
+            run_all_validations(db, batch.facility_id, periode=batch.periode)
+    else:
+        rebuild_document_matches(db, batch.facility_id, periode=batch.periode)
+
+    batch.status = "selesai"
+    batch.progress = 100
+    batch.completed_at = datetime.now(timezone.utc)
+    db.commit()
+    return {"status": "selesai", "batch_id": batch.id, "success_rows": batch.success_rows}
+
+
+def _resume_upload_batch(batch_id: int, auto_validate: bool = True) -> None:
+    """Resume one stale upload batch after a backend restart/crash."""
+    from app.database import SessionLocal
+
+    db = SessionLocal()
+    try:
+        batch = db.query(UploadBatch).filter(UploadBatch.id == batch_id).first()
+        if not batch or batch.status not in {"antrean", "diproses"}:
+            return
+        progress = int(batch.progress or 0)
+        try:
+            if progress >= 82:
+                # Imported rows are already committed at 82. Continue post-import
+                # stages; AI cache hits make this cheap when AI had partly run.
+                _finalize_upload_batch(
+                    db,
+                    batch,
+                    auto_validate=auto_validate,
+                    run_ai=progress < 90,
+                )
+            else:
+                process_upload_batch(db, batch_id, auto_validate=auto_validate)
+        except Exception as exc:
+            db.rollback()
+            batch = db.query(UploadBatch).filter(UploadBatch.id == batch_id).first()
+            if batch:
+                batch.status = "gagal"
+                batch.progress = 100
+                batch.error_report = [
+                    {"row": 0, "raw": batch.filename, "reason": f"Resume gagal: {exc}"}
+                ]
+                db.commit()
+    finally:
+        db.close()
+
+
+def resume_incomplete_upload_batches(older_than_seconds: int = 60) -> List[int]:
+    """Restart batches left in antrean/diproses by a previous backend process."""
+    import threading
+
+    from app.database import SessionLocal
+
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(
+        seconds=max(0, int(older_than_seconds or 0))
+    )
+    db = SessionLocal()
+    try:
+        rows = (
+            db.query(UploadBatch.id)
+            .filter(
+                UploadBatch.status.in_(["antrean", "diproses"]),
+                UploadBatch.created_at <= cutoff,
+            )
+            .all()
+        )
+        batch_ids = [r[0] for r in rows]
+    finally:
+        db.close()
+
+    for batch_id in batch_ids:
+        thread = threading.Thread(
+            target=_resume_upload_batch,
+            args=(batch_id, True),
+            daemon=True,
+            name=f"resume-upload-{batch_id}",
+        )
+        thread.start()
+    return batch_ids
+
+
 def process_upload_batch(
     db: Session,
     batch_id: int,
@@ -129,6 +451,7 @@ def process_upload_batch(
                             **c,
                         )
                     )
+                _sync_koding_from_eklaim(db, batch.facility_id, claims)
             batch.total_rows = len(claims) + dup_in_file + len(errors)
             batch.success_rows = len(claims)
             batch.error_rows = len(errors)
@@ -158,6 +481,52 @@ def process_upload_batch(
                             facility_id=batch.facility_id,
                             upload_batch_id=batch.id,
                             periode=batch.periode,
+                            **r,
+                        )
+                    )
+            batch.total_rows = len(records) + len(errors)
+            batch.success_rows = len(records)
+            batch.error_rows = len(errors)
+            batch.error_report = errors
+
+        elif batch.source_system == "laporan_tindakan" or (
+            batch.file_type in {"excel", "csv"}
+            and batch.source_system != "vclaim"
+            and is_laporan_tindakan_excel(raw_bytes, batch.filename, password=excel_password)
+        ):
+            batch.source_system = "laporan_tindakan"
+            icd9_refs = get_cached_icd_refs(db, batch.facility_id, "ICD9")
+            records, errors, lt_stats = parse_laporan_tindakan_excel(
+                raw_bytes,
+                batch.filename,
+                password=excel_password,
+                icd9_refs=icd9_refs,
+            )
+            batch.progress = 75
+            batch.column_mapping = lt_stats
+            db.commit()
+
+            if records:
+                db.query(LaporanTindakan).filter(
+                    LaporanTindakan.upload_batch_id == batch.id
+                ).delete(synchronize_session=False)
+                _delete_existing_by_seps(
+                    db,
+                    LaporanTindakan,
+                    batch.facility_id,
+                    [r["no_sep"] for r in records],
+                )
+                for r in records:
+                    eff_per = (
+                        r["tgl_masuk"][:7]
+                        if len((r.get("tgl_masuk") or "").strip()) >= 7
+                        else batch.periode
+                    )
+                    db.add(
+                        LaporanTindakan(
+                            facility_id=batch.facility_id,
+                            upload_batch_id=batch.id,
+                            periode=eff_per,
                             **r,
                         )
                     )
@@ -232,6 +601,51 @@ def process_upload_batch(
                     )
             batch.total_rows = len(deduped_death) + dup_in_file + len(errors)
             batch.success_rows = len(deduped_death)
+            batch.error_rows = len(errors)
+            batch.error_report = errors
+
+        elif batch.source_system == "sitb" or (
+            batch.file_type in {"excel", "csv"}
+            and batch.source_system != "vclaim"
+            and is_sitb_excel(raw_bytes, batch.filename, password=excel_password)
+        ):
+            batch.source_system = "sitb"
+            sitb_rows, errors = parse_sitb_excel(
+                raw_bytes,
+                batch.filename,
+                password=excel_password,
+            )
+            batch.progress = 70
+            db.commit()
+
+            if sitb_rows:
+                db.query(SitbRecord).filter(
+                    SitbRecord.upload_batch_id == batch.id
+                ).delete(synchronize_session=False)
+                for sr in sitb_rows:
+                    db.add(
+                        SitbRecord(
+                            facility_id=batch.facility_id,
+                            upload_batch_id=batch.id,
+                            periode=batch.periode,
+                            **sr,
+                        )
+                    )
+                db.flush()
+                from app.services.ai_coder import sync_sitb_to_medical_records
+
+                matched_count = sync_sitb_to_medical_records(db, batch.facility_id)
+                batch.column_mapping = {
+                    **(batch.column_mapping or {}),
+                    "sitb_stats": {
+                        "rows_imported": len(sitb_rows),
+                        "matched_seps": matched_count,
+                    },
+                }
+                flag_modified(batch, "column_mapping")
+
+            batch.total_rows = len(sitb_rows) + len(errors)
+            batch.success_rows = len(sitb_rows)
             batch.error_rows = len(errors)
             batch.error_report = errors
 
@@ -321,33 +735,7 @@ def process_upload_batch(
                 {"row": 1, "raw": batch.filename, "reason": "Teks PDF tidak terbaca"}
             ]
 
-        batch.progress = 90
-        db.commit()
-
-        if auto_validate:
-            if batch.source_system == "vclaim_meninggal":
-                death_months = {
-                    r.tgl_meninggal[:7]
-                    for r in db.query(VclaimDeathRecord.tgl_meninggal)
-                    .filter(
-                        VclaimDeathRecord.upload_batch_id == batch.id,
-                        VclaimDeathRecord.tgl_meninggal != "",
-                    )
-                    .all()
-                    if len(r.tgl_meninggal or "") >= 7
-                }
-                for per in sorted(death_months | {batch.periode}):
-                    run_all_validations(db, batch.facility_id, periode=per)
-            else:
-                run_all_validations(db, batch.facility_id, periode=batch.periode)
-        else:
-            rebuild_document_matches(db, batch.facility_id, periode=batch.periode)
-
-        batch.status = "selesai"
-        batch.progress = 100
-        batch.completed_at = datetime.now(timezone.utc)
-        db.commit()
-        return {"status": "selesai", "batch_id": batch.id, "success_rows": batch.success_rows}
+        return _finalize_upload_batch(db, batch, auto_validate=auto_validate)
 
     except Exception as exc:
         db.rollback()

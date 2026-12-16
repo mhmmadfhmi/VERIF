@@ -305,6 +305,7 @@ SINGKATAN_DIAGNOSA = sorted(
 
 _ABBR_BOUNDARY_RE = re.compile(
     r"(?<=[a-z])(?=(?:OA|DM|HT|TB|LBP|CHF|PPOK|CAD|CKD|HHD|DHF|OMSK|BPH|GERD|ISK|ISPA|ACS|CVD|HNP|CTS|SNH|ICH|STT|BPPV|GBRE|GBE|GDD|KME|KMD|KMP)(?![a-zA-Z]))"
+    r"|(?<=[A-Z]{2})(?=(?:obs|susp|dd)\b)"
     r"|(?<=[a-z]{3})(?=[A-Z][a-z]{3,})"
     r"|(?<=[a-zA-Z0-9])(?=G[0-9]+\s*P|P[0-9]{4}\b)"
     r"|(?<=[a-z]{3})(?=[A-Z]{2,})"

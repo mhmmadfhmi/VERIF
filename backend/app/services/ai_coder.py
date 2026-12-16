@@ -741,7 +741,6 @@ def validate_entry_with_who_case_rules(
                     dr["icd10_ai_awal"] = prev_tok
             first_tok = target_site_code
             raw_code = target_site_code
-            first_tok = target_age_code
 
         # Upgrade empty or invalid/unspecific codes with the highest-score Vol.1 candidate
         if diag_txt and diag_txt != "-" and not rule_override and not age_override:

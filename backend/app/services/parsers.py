@@ -1707,7 +1707,18 @@ def parse_gabungan_excel(
         resep_dan_riwayat = (first.get("Resep & Riwayat Obat") or "").strip()
         echo_str = (first.get("Echo") or "").strip()
         spiro_str = (first.get("Spirometri") or "").strip()
-        uji_fungsi_str = (first.get("Uji Fungsi") or "").strip()
+        uji_fungsi_str = next(
+            (str(r.get("Uji Fungsi") or "").strip() for r in [*rows, vsum] if str(r.get("Uji Fungsi") or "").strip()),
+            "",
+        )
+        if not uji_fungsi_str and hasil_penunjang_str:
+            m_uf = re.search(
+                r"\[Uji Fungsi[^\]]*?(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})",
+                hasil_penunjang_str,
+                re.IGNORECASE,
+            )
+            if m_uf:
+                uji_fungsi_str = m_uf.group(1).strip()
         sitb_str = _extract_gabungan_sitb(
             rows,
             vsum,

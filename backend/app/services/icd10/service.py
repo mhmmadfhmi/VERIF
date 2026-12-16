@@ -39,6 +39,42 @@ ABBREVIATION_MAP = [
     (r"\bapendisitis\b", "appendicitis"),
     (r"\bappendisitis\b", "appendicitis"),
     (r"\bbronkitis\b", "bronchitis"),
+    (r"\bfaringitis\b", "pharyngitis"),
+    (r"\bfaringotonsilitis\b", "pharyngotonsillitis"),
+    (r"\blaringitis\b", "laryngitis"),
+    (r"\brinitis\b", "rhinitis"),
+    (r"\bsinusitis\b", "sinusitis"),
+    (r"\btonsilitis\b", "tonsillitis"),
+    (r"\basfiksia\b", "asphyxia"),
+    (r"\bdisfagia\b", "dysphagia"),
+    (r"\bdispepsia\b", "dyspepsia"),
+    (r"\bsirosis\b", "cirrhosis"),
+    (r"\bserumen\b", "cerumen"),
+    (r"\bselulitis\b", "cellulitis"),
+    (r"\babses\b", "abscess"),
+    (r"\bulkus\b", "ulcer"),
+    (r"\bfraktur\b", "fracture"),
+    (r"\bnefritis\b", "nephritis"),
+    (r"\bnefropati\b", "nephropathy"),
+    (r"\bneuropati\b", "neuropathy"),
+    (r"\bsistitis\b", "cystitis"),
+    (r"\bkonjungtivitis\b", "conjunctivitis"),
+    (r"\bhipertrofi\b", "hypertrophy"),
+    (r"\bhiperplasia\b", "hyperplasia"),
+    (r"\bhipotiroid\b", "hypothyroidism"),
+    (r"\bhipertiroid\b", "hyperthyroidism"),
+    (r"\bhemoroid\b", "haemorrhoids"),
+    (r"\bkolesistitis\b", "cholecystitis"),
+    (r"\bkardiomiopati\b", "cardiomyopathy"),
+    (r"\befusi\b", "effusion"),
+    (r"\bpleura\b", "pleural"),
+    (r"\bsifilis\b", "syphilis"),
+    (r"\bmuntah\b", "vomiting"),
+    (r"\bmual\b", "nausea"),
+    (r"\bkejang\b", "convulsion"),
+    (r"\bsesak\b", "dyspnoea"),
+    (r"\bbatuk\b", "cough"),
+    (r"\bnyeri\b", "pain"),
     (r"\bpapiloma\b", "papilloma"),
     (r"\bkatarak\b", "cataract"),
     (r"\bdemam\b", "fever"),
@@ -124,6 +160,22 @@ def _code_in_range(target: str, rule_expr: str) -> bool:
     return t == expr or t_cat == expr
 
 
+DORSOPATHY_SITE_LABELS: Dict[str, str] = {
+    "0": "Multiple sites in spine",
+    "1": "Occipito-atlanto-axial region",
+    "2": "Cervical region",
+    "3": "Cervicothoracic region",
+    "4": "Thoracic region",
+    "5": "Thoracolumbar region",
+    "6": "Lumbar region",
+    "7": "Lumbosacral region",
+    "8": "Sacral and sacrococcygeal region",
+    "9": "Site unspecified",
+}
+
+_DORSOPATHY_SITE_CODE_RE = re.compile(r"^(M(?:4[0-9]|5[34])\.[0-9])([0-9])$")
+
+
 class ICD10Service:
     """Application service implementing PRD F4-F12."""
 
@@ -133,11 +185,29 @@ class ICD10Service:
     def get_meta(self) -> dict:
         return self.repo.get_meta()
 
+    def _resolve_dorsopathy_site_detail(self, norm: str) -> Optional[dict]:
+        """Support WHO ICD-10 'See site code before M40' (5th char 0-9 for M40-M49, M53-M54)."""
+        m = _DORSOPATHY_SITE_CODE_RE.match(norm or "")
+        if not m:
+            return None
+        parent_code, site_digit = m.group(1), m.group(2)
+        parent_detail = self.repo.lookup_code(parent_code)
+        if not parent_detail:
+            return None
+        site_label = DORSOPATHY_SITE_LABELS.get(site_digit, "")
+        detail = dict(parent_detail)
+        detail["kode"] = norm
+        detail["parent"] = parent_code
+        detail["judul"] = f"{parent_detail['judul']} ({site_label})" if site_label else parent_detail["judul"]
+        detail["children"] = []
+        return detail
+
     def lookup_code(self, kode: str) -> Optional[dict]:
         """F4: Return Vol 1 details for a code."""
         if not kode or not kode.strip():
             return None
-        return self.repo.lookup_code(kode)
+        norm = _normalize_code(kode)
+        return self.repo.lookup_code(norm) or self._resolve_dorsopathy_site_detail(norm)
 
     def search_dictionary(self, query: str) -> dict:
         """Search both Vol 1 Tabular codes and Vol 3 Index terms."""
@@ -152,7 +222,7 @@ class ICD10Service:
     def validate_code(self, kode: str) -> dict:
         """F5: Verify a code exists in Vol 1 and is sufficiently specific."""
         norm = _normalize_code(kode)
-        detail = self.repo.lookup_code(norm)
+        detail = self.repo.lookup_code(norm) or self._resolve_dorsopathy_site_detail(norm)
         if not detail:
             return {
                 "kode": norm,
@@ -189,6 +259,7 @@ class ICD10Service:
             "dagger": detail["dagger"],
             "asterisk": detail["asterisk"],
             "paired_code": detail["paired_code"],
+            "is_im": bool(detail.get("is_im")),
             "catatan": detail.get("catatan", ""),
         }
 
@@ -205,7 +276,7 @@ class ICD10Service:
                 "cached": False,
             }
 
-        text_hash = hashlib.sha256(f"v3:{raw.lower()}".encode("utf-8")).hexdigest()
+        text_hash = hashlib.sha256(f"v4:{raw.lower()}".encode("utf-8")).hexdigest()
         cached = self.repo.get_cache(text_hash)
         if cached:
             return cached
@@ -627,7 +698,16 @@ class ICD10Service:
 
     def suggest_code(self, teks: str, context_codes: Optional[List[str]] = None) -> dict:
         """F10: End-to-end auto-coding: extract lead term -> Vol 3 -> Vol 1 verification."""
-        extraction = self.extract_lead_term(teks)
+        from app.services.coding_helper import (
+            ICD10_RULES,
+            apply_clinical_im_decision_rules,
+            normalize_clinical_diagnosis_text,
+            split_dental_fdi_notation,
+        )
+
+        cleaned_dental, _ = split_dental_fdi_notation(teks or "")
+        norm_teks = normalize_clinical_diagnosis_text(teks or "") or (teks or "")
+        extraction = self.extract_lead_term(norm_teks)
         if not extraction["lead_term"]:
             return {
                 "teks_diagnosa": teks,
@@ -642,10 +722,39 @@ class ICD10Service:
 
         raw_candidates = self.search_index(extraction["lead_term"], extraction["modifiers"])
         verified_candidates = []
+        seen_vcodes = set()
+
+        # Pemicu D: prioritize official IM codes whose Includes text explicitly matches normalized diagnosis
+        norm_low = norm_teks.strip().lower()
+        if len(norm_low) >= 4:
+            for vh in self.repo.search_vol1(norm_teks, limit=15):
+                if not vh.get("is_im"):
+                    continue
+                inc_low = str(vh.get("includes_text") or "").lower()
+                if inc_low and norm_low in inc_low:
+                    vol1 = self.validate_code(vh["kode"])
+                    if vol1["status"] != "KODE_TIDAK_DITEMUKAN" and vol1["kode"] not in seen_vcodes:
+                        seen_vcodes.add(vol1["kode"])
+                        verified_candidates.append(
+                            {
+                                "kode": vol1["kode"],
+                                "judul": vol1.get("judul", ""),
+                                "skor": 1.0,
+                                "status_vol1": vol1["status"],
+                                "jalur_index": f"IM Includes ({vh['kode']})",
+                                "paired_asterisk": vol1.get("paired_code", ""),
+                                "is_im": True,
+                                "catatan": vol1.get("catatan", ""),
+                                "halaman_vol1_pdf": vol1.get("halaman_pdf"),
+                                "halaman_index_pdf": None,
+                            }
+                        )
+
         for cand in raw_candidates:
             vol1 = self.validate_code(cand["kode"])
-            if vol1["status"] == "KODE_TIDAK_DITEMUKAN":
+            if vol1["status"] == "KODE_TIDAK_DITEMUKAN" or vol1["kode"] in seen_vcodes:
                 continue
+            seen_vcodes.add(vol1["kode"])
             verified_candidates.append(
                 {
                     "kode": vol1["kode"],
@@ -654,11 +763,39 @@ class ICD10Service:
                     "status_vol1": vol1["status"],
                     "jalur_index": cand["jalur_index"],
                     "paired_asterisk": cand.get("paired_asterisk", "") or vol1.get("paired_code", ""),
+                    "is_im": bool(vol1.get("is_im")),
                     "catatan": vol1.get("catatan", ""),
                     "halaman_vol1_pdf": vol1.get("halaman_pdf"),
                     "halaman_index_pdf": cand.get("halaman_index_pdf"),
                 }
             )
+
+        # Fallback via clinical/Indonesian abbreviation & dental FDI dictionary when Vol 3 has no strong hit
+        rule_low = (cleaned_dental or norm_teks).lower()
+        if not verified_candidates or float(verified_candidates[0].get("skor") or 0.0) < 0.75:
+            for keywords, rule_code, _desc in ICD10_RULES:
+                if any(
+                    (re.search(rf"\b{re.escape(kw)}\b", rule_low) if len(kw) <= 4 else kw in rule_low)
+                    for kw in keywords
+                ):
+                    base_rule_code = rule_code.split()[0].rstrip("†+*")
+                    vol1 = self.validate_code(base_rule_code)
+                    if vol1["status"] != "KODE_TIDAK_DITEMUKAN":
+                        hit_cand = {
+                            "kode": vol1["kode"],
+                            "judul": vol1.get("judul", ""),
+                            "skor": 0.95,
+                            "status_vol1": vol1["status"],
+                            "jalur_index": f"Normalisasi Klinis ({rule_low[:40]})",
+                            "paired_asterisk": vol1.get("paired_code", ""),
+                            "is_im": bool(vol1.get("is_im")),
+                            "catatan": vol1.get("catatan", ""),
+                            "halaman_vol1_pdf": vol1.get("halaman_pdf"),
+                            "halaman_index_pdf": None,
+                        }
+                        verified_candidates = [hit_cand] + [c for c in verified_candidates if c["kode"] != vol1["kode"]]
+                        extraction["confidence"] = max(float(extraction.get("confidence") or 0.0), 0.92)
+                        break
 
         if not verified_candidates:
             guidance = self._find_index_guidance(extraction["lead_term"], extraction["modifiers"])
@@ -680,8 +817,26 @@ class ICD10Service:
                 "halaman_pdf": None,
             }
 
-        # When an unspecified diagnosis resolves to a 3-char category with subcodes, pick .9 if available in Vol 1.
-        if verified_candidates[0]["status_vol1"] == "KURANG_SPESIFIK":
+        # Unspecified rule (Standar vs IM): if ICD-10 IM defines an unspecified expansion for the category/code
+        # (e.g. A91 -> A91.9, B86 -> B86.9, B37.0 -> B37.09), prioritize it; otherwise use standard .9 when available.
+        im_unspec_map = self.repo.get_im_unspecified_map() if hasattr(self.repo, "get_im_unspecified_map") else {}
+        top0 = verified_candidates[0]
+        if top0["kode"] in im_unspec_map and not top0.get("is_im"):
+            im_item = im_unspec_map[top0["kode"]]
+            promoted_im = {
+                "kode": im_item["kode"],
+                "judul": im_item["judul"],
+                "skor": round(min(0.99, top0["skor"] + 0.05), 2),
+                "status_vol1": "VALID",
+                "jalur_index": f"{top0['jalur_index']} (perluasan unspecified ICD-10 IM)",
+                "paired_asterisk": "",
+                "is_im": True,
+                "catatan": im_item.get("catatan", ""),
+                "halaman_vol1_pdf": im_item.get("halaman_pdf"),
+                "halaman_index_pdf": top0.get("halaman_index_pdf"),
+            }
+            verified_candidates = [promoted_im] + [c for c in verified_candidates if c["kode"] != im_item["kode"]]
+        elif verified_candidates[0]["status_vol1"] == "KURANG_SPESIFIK":
             cat3_code = verified_candidates[0]["kode"]
             sub9 = self.validate_code(f"{cat3_code}.9")
             if sub9["status"] == "VALID":
@@ -693,6 +848,7 @@ class ICD10Service:
                     "status_vol1": "VALID",
                     "jalur_index": f"{top['jalur_index']} (karakter ke-4 .9 untuk kondisi tidak spesifik)",
                     "paired_asterisk": sub9.get("paired_code", ""),
+                    "is_im": bool(sub9.get("is_im")),
                     "catatan": sub9.get("catatan", ""),
                     "halaman_vol1_pdf": sub9.get("halaman_pdf"),
                     "halaman_index_pdf": top.get("halaman_index_pdf"),
@@ -700,6 +856,24 @@ class ICD10Service:
                 verified_candidates = [promoted] + [c for c in verified_candidates if c["kode"] != sub9["kode"]]
 
         best = verified_candidates[0]
+        im_decision = apply_clinical_im_decision_rules(best["kode"], teks)
+        if im_decision and im_decision[0] != best["kode"]:
+            vol1_im = self.validate_code(im_decision[0])
+            if vol1_im["status"] != "KODE_TIDAK_DITEMUKAN":
+                promoted_im = {
+                    "kode": vol1_im["kode"],
+                    "judul": vol1_im.get("judul") or im_decision[1],
+                    "skor": best["skor"],
+                    "status_vol1": vol1_im["status"],
+                    "jalur_index": f"{best['jalur_index']} -> Aturan IM ({vol1_im['kode']})",
+                    "paired_asterisk": vol1_im.get("paired_code", ""),
+                    "is_im": bool(vol1_im.get("is_im") or im_decision[2]),
+                    "catatan": vol1_im.get("catatan", ""),
+                    "halaman_vol1_pdf": vol1_im.get("halaman_pdf"),
+                    "halaman_index_pdf": best.get("halaman_index_pdf"),
+                }
+                verified_candidates = [promoted_im] + [c for c in verified_candidates if c["kode"] != vol1_im["kode"]]
+                best = promoted_im
         other_codes = [_normalize_code(c) for c in (context_codes or []) if c and c.strip()]
         case_codes = list(dict.fromkeys([best["kode"]] + other_codes))
 
@@ -739,6 +913,7 @@ class ICD10Service:
             "kode_otomatis": best["kode"],
             "judul_kode": best["judul"],
             "paired_asterisk": best.get("paired_asterisk", ""),
+            "is_im": bool(best.get("is_im")),
             "catatan_koder": best.get("catatan", ""),
             "status": status,
             "alasan": alasan,

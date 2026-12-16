@@ -18,9 +18,14 @@ _LOGIN_WINDOW_SECONDS = 300
 
 def _check_login_rate_limit(key: str) -> None:
     now = time.monotonic()
-    q = _FAILED_LOGINS[key]
+    q = _FAILED_LOGINS.get(key)
+    if not q:
+        return
     while q and now - q[0] > _LOGIN_WINDOW_SECONDS:
         q.popleft()
+    if not q:
+        _FAILED_LOGINS.pop(key, None)
+        return
     if len(q) >= _MAX_LOGIN_ATTEMPTS:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -31,10 +36,11 @@ def _check_login_rate_limit(key: str) -> None:
 @router.post("/login", response_model=TokenResponse)
 def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)):
     client_ip = request.client.host if request.client else "unknown"
-    rate_key = f"{client_ip}:{payload.username.strip().lower()}"
+    clean_username = (payload.username or "").strip()
+    rate_key = f"{client_ip}:{clean_username.lower()}"
     _check_login_rate_limit(rate_key)
 
-    user = db.query(User).filter(User.username == payload.username, User.is_active == True).first()
+    user = db.query(User).filter(User.username == clean_username, User.is_active == True).first()
     if not user or not verify_password(payload.password, user.hashed_password):
         _FAILED_LOGINS[rate_key].append(time.monotonic())
         raise HTTPException(

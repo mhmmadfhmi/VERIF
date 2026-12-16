@@ -16,12 +16,23 @@ celery_app.conf.update(
 
 
 @celery_app.task(name="process_upload_batch_task")
-def process_upload_batch_task(batch_id: int, custom_mapping: dict | None = None):
+def process_upload_batch_task(
+    batch_id: int,
+    custom_mapping: dict | None = None,
+    auto_validate: bool = True,
+    excel_password: str = "",
+):
     from app.database import SessionLocal
     from app.services.batch_processor import process_upload_batch
 
     db = SessionLocal()
     try:
-        return process_upload_batch(db, batch_id, custom_mapping=custom_mapping)
+        return process_upload_batch(
+            db,
+            batch_id,
+            custom_mapping=custom_mapping,
+            auto_validate=auto_validate,
+            excel_password=excel_password,
+        )
     finally:
         db.close()

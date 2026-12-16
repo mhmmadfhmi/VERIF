@@ -32,7 +32,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const mobileMenuBtnRef = useRef<HTMLButtonElement>(null);
   const mobileCloseBtnRef = useRef<HTMLButtonElement>(null);
-  const checkedInitialPathRef = useRef(false);
 
   const [openMenus, setOpenMenus] = useState<Record<string, boolean>>({
     eklaim: true,
@@ -82,29 +81,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const isRouteAllowed = isAdmin
     ? adminAllowedRoutes.has(normalizedPath)
     : viewerAllowedRoutes.has(normalizedPath);
-  const isDirectUrlEntry = Boolean(
-    !loading && user && !checkedInitialPathRef.current && normalizedPath !== "/"
-  );
-  const isRouteBlocked = Boolean(user && (!isRouteAllowed || isDirectUrlEntry));
+  const isRouteBlocked = Boolean(user && !isRouteAllowed);
 
   useEffect(() => {
-    if (loading) return;
-    if (!user) {
-      checkedInitialPathRef.current = false;
-      return;
-    }
-    if (!checkedInitialPathRef.current) {
-      if (normalizedPath !== "/") {
-        router.replace("/");
-        return;
-      }
-      checkedInitialPathRef.current = true;
+    if (loading || !user) {
       return;
     }
     if (!isRouteAllowed) {
       router.replace("/");
     }
-  }, [loading, user, normalizedPath, isRouteAllowed, router]);
+  }, [loading, user, isRouteAllowed, router]);
 
   if (loading) {
     return (

@@ -8,6 +8,7 @@ import { useAuth } from "@/lib/auth-context";
 import { DateRangePicker } from "@/components/ui/DateRangePicker";
 import { Card, QueryErrorState } from "@/components/ui/Primitives";
 import { Icd10DictionaryTab } from "@/components/koding/Icd10DictionaryTab";
+import { Icd9DictionaryTab } from "@/components/koding/Icd9DictionaryTab";
 import { CaseInputRow, Icd10CaseValidatorTab } from "@/components/koding/Icd10CaseValidatorTab";
 
 interface DiagnosaRow {
@@ -32,6 +33,12 @@ interface TindakanRow {
   icd9: string;
   deskripsi_icd9?: string;
   sumber?: string;
+  icd9_valid_db?: boolean | null;
+  icd9_db_status?: string | null;
+  icd9_db_kode?: string;
+  icd9_db_deskripsi?: string;
+  icd9_ai_awal?: string;
+  icd9_replaced_by_db?: boolean;
 }
 
 interface DiagnosaBawaanRow {
@@ -99,10 +106,11 @@ export default function KodingPage() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const canEdit = user?.role === "admin";
-  const [activeTab, setActiveTab] = useState<"rekam-medis" | "kamus-who" | "uji-kaidah">(
+  const [activeTab, setActiveTab] = useState<"rekam-medis" | "kamus-who" | "kamus-icd9" | "uji-kaidah">(
     "rekam-medis"
   );
   const [dictFocusCode, setDictFocusCode] = useState<string | null>(null);
+  const [dict9FocusCode, setDict9FocusCode] = useState<string | null>(null);
   const [caseSeedRows, setCaseSeedRows] = useState<CaseInputRow[] | null>(null);
   const [caseSeedLabel, setCaseSeedLabel] = useState("");
   const [searchInput, setSearchInput] = useState("");
@@ -480,6 +488,16 @@ export default function KodingPage() {
     setActiveTab("kamus-who");
   }
 
+  function openCodeInIcd9Dict(rawCode: string) {
+    const first = (rawCode || "")
+      .split(/[,+;]/)[0]
+      .trim()
+      .split(/\s+/)[0];
+    if (!first) return;
+    setDict9FocusCode(first);
+    setActiveTab("kamus-icd9");
+  }
+
   function openSepInCaseValidator(item: KodingItem) {
     const built: CaseInputRow[] = [];
     for (const d of item.diagnosa_rows) {
@@ -520,6 +538,7 @@ export default function KodingPage() {
         ...next[idx],
         icd10: parts.join(", "),
         deskripsi_icd10: entry.deskripsi,
+        icd10_db_is_im: parts.length > 1 ? Boolean(entry.is_im || next[idx]?.icd10_db_is_im) : Boolean(entry.is_im),
       };
       setDraftDiagnosa(next);
     } else if (entry.sistem === "ICD9" && draftTindakan.length > 0) {
@@ -677,17 +696,26 @@ export default function KodingPage() {
               ) : (
                 <span
                   title={d.icd10_db_deskripsi || d.deskripsi_icd10 || ""}
-                  className={`inline-flex max-w-full flex-wrap items-center break-words rounded-md px-2 py-0.5 font-mono text-xs font-bold tabular-nums ${
+                  className={`inline-flex max-w-full flex-wrap items-center gap-1.5 break-words rounded-md px-2 py-0.5 font-mono text-xs font-bold tabular-nums ${
                     d.icd10_db_status === "not_found"
                       ? "border border-rose-300 bg-rose-50 text-rose-800"
                       : d.icd10_db_status === "partial" || d.icd10_db_status === "upgrade_bab_xv"
                       ? "border border-amber-300 bg-amber-50 text-amber-900"
+                      : d.icd10 && d.icd10_db_is_im
+                      ? "border border-indigo-300 bg-indigo-50 text-indigo-900"
                       : d.icd10
                       ? "border border-bpjs-500/30 bg-bpjs-100 text-bpjs-900"
                       : "border border-slate-200 bg-slate-100 text-slate-700"
                   }`}
                 >
-                  ICD-10: {d.icd10 || "-"}
+                  <span>
+                    {d.icd10_db_is_im && d.icd10 ? `ICD-10 IM: ${d.icd10}` : `ICD-10: ${d.icd10 || "-"}`}
+                  </span>
+                  {d.icd10_db_is_im && d.icd10 && (
+                    <span className="rounded bg-indigo-600 px-1 py-0.2 text-[10px] font-bold text-white">
+                      IM
+                    </span>
+                  )}
                 </span>
               )}
             </div>
@@ -698,13 +726,17 @@ export default function KodingPage() {
                     ? "border-rose-200 bg-rose-50/70 text-rose-900"
                     : d.icd10_db_status === "partial" || d.icd10_db_status === "upgrade_bab_xv"
                     ? "border-amber-200 bg-amber-50/70 text-amber-900"
+                    : d.icd10_db_is_im
+                    ? "border-indigo-200 bg-indigo-50/70 text-indigo-950"
                     : "border-emerald-200 bg-emerald-50/70 text-emerald-900"
                 }`}
               >
                 <div className="flex flex-wrap items-center gap-1.5 font-semibold">
                   <span>
                     {d.icd10_db_status === "exact"
-                      ? "Valid DB ICD-10"
+                      ? d.icd10_db_is_im
+                        ? "Valid DB ICD-10 IM"
+                        : "Valid DB ICD-10"
                       : d.icd10_db_status === "parent"
                       ? `Valid DB (Kat. ${d.icd10_db_kode || d.icd10})`
                       : d.icd10_db_status === "partial"
@@ -714,7 +746,7 @@ export default function KodingPage() {
                       : "Tidak ditemukan di DB ICD-10"}
                   </span>
                   {d.icd10_db_is_im && (
-                    <span className="rounded bg-emerald-700 px-1 py-0.2 text-[10px] font-bold text-white">
+                    <span className="rounded bg-indigo-600 px-1 py-0.2 text-[10px] font-bold text-white">
                       IM
                     </span>
                   )}
@@ -943,6 +975,44 @@ export default function KodingPage() {
                 </div>
               )}
             </div>
+            {!isEditing && t.icd9_valid_db === true && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-200 bg-emerald-50/70 px-2 py-1 text-[11px] text-emerald-900">
+                <div className="min-w-0 flex-1">
+                  <span className="font-semibold">Valid DB ICD-9</span>
+                  {t.icd9_replaced_by_db && t.icd9_ai_awal ? (
+                    <span className="ml-1 text-emerald-700">
+                      (koreksi leadterm dari {t.icd9_ai_awal})
+                    </span>
+                  ) : null}
+                  {t.icd9_db_deskripsi ? (
+                    <div className="truncate text-[10px] text-emerald-800" title={t.icd9_db_deskripsi}>
+                      {t.icd9_db_deskripsi}
+                    </div>
+                  ) : null}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openCodeInIcd9Dict(t.icd9)}
+                  className="shrink-0 rounded border border-emerald-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-emerald-900 hover:bg-emerald-100"
+                >
+                  Lihat ICD-9
+                </button>
+              </div>
+            )}
+            {!isEditing && t.icd9_valid_db !== true && t.icd9 && (
+              <div className="flex items-center justify-between gap-2 rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] text-amber-900">
+                <span className="font-semibold">
+                  {t.icd9_valid_db === false ? "Perlu Cek DB ICD-9" : "Cek Kamus ICD-9-CM"}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => openCodeInIcd9Dict(t.icd9)}
+                  className="shrink-0 rounded border border-amber-300 bg-white px-2 py-0.5 text-[10px] font-semibold text-amber-900 hover:bg-amber-100"
+                >
+                  Lihat ICD-9
+                </button>
+              </div>
+            )}
           </div>
         ))}
       </div>
@@ -1096,9 +1166,10 @@ export default function KodingPage() {
     );
   }
 
-  const tabList: Array<{ id: "rekam-medis" | "kamus-who" | "uji-kaidah"; label: string }> = [
+  const tabList: Array<{ id: "rekam-medis" | "kamus-who" | "kamus-icd9" | "uji-kaidah"; label: string }> = [
     { id: "rekam-medis", label: "Data Koding Rekam Medis" },
     { id: "kamus-who", label: "Kamus ICD-10 (Vol. 1 & Vol. 3)" },
+    { id: "kamus-icd9", label: "Kamus ICD-9-CM (Index & Tabular)" },
     { id: "uji-kaidah", label: "Uji Kaidah Kasus ICD-10" },
   ];
 
@@ -1109,11 +1180,11 @@ export default function KodingPage() {
           <Tag className="mt-0.5 h-6 w-6 shrink-0 text-bpjs-700" aria-hidden="true" />
           <div className="min-w-0 flex-1">
             <h1 className="break-words text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
-              Koding &amp; Kamus ICD-10
+              Koding &amp; Kamus ICD-10 / ICD-9-CM
             </h1>
             <p className="break-words text-sm text-slate-600">
               Pengambilan data Rekam Medis (No. SEP, Poliklinik, Diagnosa ICD-10 CM+IM, Tindakan ICD-9 CM+IM)
-              serta kamus rujukan WHO ICD-10 Volume 1 &amp; Volume 3.
+              serta kamus rujukan WHO ICD-10 (Vol. 1 &amp; Vol. 3) dan ICD-9-CM (Index &amp; Tabular).
             </p>
           </div>
         </div>
@@ -1283,14 +1354,40 @@ export default function KodingPage() {
             initialCode={dictFocusCode}
             onClearInitialCode={() => setDictFocusCode(null)}
             isEditingSep={editingId !== null}
-            onUseCodeInEditor={(kode, deskripsi) => {
+            onUseCodeInEditor={(kode, deskripsi, isIm) => {
               applyDictCode({
                 id: 0,
                 sistem: "ICD10",
                 kode,
                 deskripsi,
+                is_im: Boolean(isIm),
+                sumber_file: isIm ? "ICD 10 2010 IM.pdf" : "ICD-10 2010",
+              });
+              setActiveTab("rekam-medis");
+            }}
+          />
+        </section>
+      )}
+
+      {activeTab === "kamus-icd9" && (
+        <section
+          role="tabpanel"
+          id="koding-panel-kamus-icd9"
+          aria-labelledby="koding-tab-kamus-icd9"
+        >
+          <Icd9DictionaryTab
+            canEdit={canEdit}
+            initialCode={dict9FocusCode}
+            onClearInitialCode={() => setDict9FocusCode(null)}
+            isEditingSep={editingId !== null}
+            onUseCodeInEditor={(kode, deskripsi) => {
+              applyDictCode({
+                id: 0,
+                sistem: "ICD9",
+                kode,
+                deskripsi,
                 is_im: false,
-                sumber_file: "ICD-10 2010",
+                sumber_file: "ICD-9-CM",
               });
               setActiveTab("rekam-medis");
             }}
@@ -1563,13 +1660,15 @@ export default function KodingPage() {
                 ) : (
                   dictSearchRes?.items.map((entry) => (
                     <div
-                      key={entry.id}
+                      key={`${entry.sistem}-${entry.kode}-${entry.id}`}
                       className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 hover:bg-slate-50"
                     >
                       <div className="min-w-0 flex-1 break-words">
                         <span
                           className={`mr-2 inline-block rounded px-1.5 py-0.5 font-mono text-[11px] font-bold ${
-                            entry.sistem === "ICD10"
+                            entry.sistem === "ICD10" && entry.is_im
+                              ? "border border-indigo-200 bg-indigo-50 text-indigo-900"
+                              : entry.sistem === "ICD10"
                               ? "bg-bpjs-100 text-bpjs-900"
                               : "bg-emerald-100 text-emerald-800"
                           }`}
@@ -1577,7 +1676,7 @@ export default function KodingPage() {
                           {entry.kode}
                         </span>
                         {entry.is_im && (
-                          <span className="mr-1.5 rounded bg-amber-100 px-1 py-0.5 text-[10px] font-semibold text-amber-800">
+                          <span className="mr-1.5 rounded bg-indigo-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
                             IM
                           </span>
                         )}

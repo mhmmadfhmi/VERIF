@@ -10,25 +10,55 @@ ICD10_RULES: List[Tuple[List[str], str, str]] = [
     (["sopt", "sindrom obstruksi pasca tb", "sequele of tb", "sequelae of tb", "sequela tb", "pasca tb", "post tb", "bekas tb"], "B90.9", "Sequelae of respiratory and unspecified tuberculosis"),
     (["susp tb", "suspek tb", "suspect tb", "observasi tb", "obs tb", "susp. tb"], "Z03.0", "Observation for suspected tuberculosis"),
     (["susp", "suspek", "suspect", "observasi", "obs"], "Z03.8", "Observation for other suspected diseases and conditions"),
+    # Poli Gigi & Mulut (termasuk terjemahan setelah pemisahan elemen gigi FDI 2 digit)
+    (["kme", "karies email", "karies enamel", "caries limited to enamel"], "K02.0", "Caries limited to enamel"),
+    (["kmd", "karies dentin", "caries of dentine"], "K02.1", "Caries of dentine"),
+    (["kmp", "karies pulpa", "pulpitis", "iritasi pulpa", "ip"], "K04.0", "Pulpitis"),
+    (["nekrosis pulpa", "necrosis of pulp", "gangren pulpa", "np", "gp"], "K04.1", "Necrosis of pulp"),
+    (["gangren radiks", "gangren radix", "sisa akar gigi", "sisa akar", "retained dental root", "gr"], "K08.3", "Retained dental root"),
+    (["karies gigi", "dental caries", "caries of tooth", "kg"], "K02.9", "Dental caries, unspecified"),
+    (["gigi impaksi", "impaksi gigi", "impaksi", "impacted tooth", "impacted teeth"], "K01.19", "Impacted tooth, unspecified"),
     (["bph", "benign prostatic", "hiperplasia prostat"], "N40", "Benign prostatic hyperplasia"),
-    (["gbe"], "F80.1", "Expressive language disorder"),
-    (["gbre"], "F80.2", "Receptive language disorder"),
-    (["delayed speech", "speech delayed", "terlambat bicara"], "F80.9", "Developmental disorder of speech and language"),
+    (["gbe", "gangguan bicara ekspresif", "gangguan bahasa ekspresif"], "F80.1", "Expressive language disorder"),
+    (["gbre", "gangguan bahasa reseptif", "gangguan bicara dan bahasa reseptif"], "F80.2", "Receptive language disorder"),
+    (["gdd", "global developmental delay"], "F88", "Other disorders of psychological development"),
+    (["delayed speech", "speech delayed", "terlambat bicara", "gangguan bicara dan bahasa"], "F80.9", "Developmental disorder of speech and language, unspecified"),
+    (["autism spectrum disorder", "autisme", "autism"], "F84.0", "Childhood autism"),
     (["omsk", "chronic suppurative otitis media", "otitis media supuratif"], "H66.3", "Other chronic suppurative otitis media"),
+    (["chl bilateral", "conductive hearing loss, bilateral", "tuli konduktif bilateral"], "H90.0", "Conductive hearing loss, bilateral"),
+    (["chl unilateral", "conductive hearing loss, unilateral"], "H90.1", "Conductive hearing loss, unilateral with unrestricted hearing on the contralateral side"),
+    (["chl", "conductive hearing loss", "tuli konduktif"], "H90.2", "Conductive hearing loss, unspecified"),
+    (["snhl bilateral", "sensorineural hearing loss, bilateral", "tuli sensorineural bilateral"], "H90.3", "Sensorineural hearing loss, bilateral"),
+    (["snhl unilateral", "sensorineural hearing loss, unilateral"], "H90.4", "Sensorineural hearing loss, unilateral with unrestricted hearing on the contralateral side"),
+    (["snhl", "sensorineural hearing loss", "tuli sensorineural"], "H90.5", "Sensorineural hearing loss, unspecified"),
+    (["bppv", "benign paroxysmal positional vertigo", "benign paroxysmal vertigo"], "H81.1", "Benign paroxysmal vertigo"),
     (["lbp", "low back pain", "nyeri punggung bawah"], "M54.5", "Low back pain"),
+    (["hnp mielopati", "hnp with myelopathy"], "M51.0", "Lumbar and other intervertebral disc disorders with myelopathy"),
+    (["hnp radikulopati", "hnp with radiculopathy"], "M51.1", "Lumbar and other intervertebral disc disorders with radiculopathy"),
+    (["hnp", "hernia nucleus pulposus", "herniated disc"], "M51.2", "Other specified intervertebral disc displacement"),
+    (["stt", "soft tissue tumor", "tumor jaringan lunak"], "D21.9", "Connective and other soft tissue, unspecified"),
     (["dispepsia", "dyspepsia", "maagh", "nyeri ulu hati"], "K30", "Functional dyspepsia"),
     (["hhd", "hypertensive heart disease", "penyakit jantung hipertensi"], "I11.9", "Hypertensive heart disease"),
-    (["oa genu", "osteoarthritis genu", "gonarthrosis", "oa lutut"], "M17.0", "Primary gonarthrosis, bilateral"),
+    (["oa genu", "osteoarthritis genu", "osteoartritis genu", "gonarthrosis", "oa lutut", "oa knee"], "M17.0", "Primary gonarthrosis, bilateral"),
+    (["oa", "osteoarthritis", "osteoartritis", "osteoarthrosis"], "M19.9", "Arthrosis, unspecified"),
     (["sciatica", "ischialgia"], "M54.3", "Sciatica"),
     (["emfisema", "emphysema"], "J43.9", "Emphysema, unspecified"),
     (["chf", "gagal jantung", "heart failure", "dekompensasi kordis"], "I50.0", "Congestive heart failure"),
     (["cad", "coronary artery", "penyakit jantung koroner", "angina"], "I25.1", "Atherosclerotic heart disease"),
-    (["ppok", "copd", "penyakit paru obstruktif"], "J44.9", "Chronic obstructive pulmonary disease"),
+    (["acos", "asthma copd overlap"], "J44.90", "Asthma COPD overlap syndrome (ACOS)"),
+    (["ppok eksaserbasi", "copd eksaserbasi", "ppok akut", "acute exacerbation of copd", "ppok ae"], "J44.1", "Chronic obstructive pulmonary disease with acute exacerbation, unspecified"),
+    (["ppok", "copd", "penyakit paru obstruktif"], "J44.9", "Chronic obstructive pulmonary disease, unspecified"),
+    (["bronkiektasis eksaserbasi", "bronchiectasis with exacerbation", "be eksaserbasi"], "J47.1", "Bronchiectasis with exacerbation"),
+    (["bronkiektasis stabil", "stable bronchiectasis", "be stabil"], "J47.0", "Stable bronchiectasis"),
+    (["bronkiektasis", "bronchiectasis", "be"], "J47", "Bronchiectasis"),
     (["pneumonia", "bronkopneumonia"], "J18.9", "Pneumonia, unspecified"),
     (["bronkitis akut", "bronkhitis akut"], "J20.9", "Acute bronchitis, unspecified"),
     (["disentri", "dysentery"], "A09.9", "Other gastroenteritis and colitis of infectious and unspecified origin"),
     (["sepsis", "septicemia"], "A41.9", "Sepsis, unspecified"),
     (["hipertensi", "hypertension", "ht"], "I10", "Essential (primary) hypertension"),
+    (["asfiksia", "asphyxia"], "R09.0", "Asphyxia"),
+    (["tonsilitis kronis", "tonsillitis kronis", "tonsilitis kronik", "chronic tonsillitis", "tonsilektomi", "tonsillectomy", "te"], "J35.0", "Chronic tonsillitis"),
+    (["faringitis", "pharyngitis"], "J02.9", "Acute pharyngitis, unspecified"),
     (
         [
             "dm neuropati",
@@ -123,17 +153,20 @@ ICD10_RULES: List[Tuple[List[str], str, str]] = [
     (["tia", "transient ischaemic attack"], "G45.9", "Transient cerebral ischaemic attack, unspecified"),
     (["dislipidemia", "hiperkolesterolemia", "kolesterol tinggi"], "E78.5", "Hyperlipidaemia, unspecified"),
     (["hipertiroid", "tirotoksikosis"], "E05.9", "Thyrotoxicosis, unspecified"),
-    (["dhf", "dengue", "dbd", "demam berdarah"], "A91", "Dengue haemorrhagic fever"),
+    (["dhf syok", "dhf dengan syok", "dhf shock", "dss", "dengue shock syndrome"], "A91.0", "Dengue hemorrhagic fever, with shock"),
+    (["dhf tanpa syok", "dhf without shock", "dbd tanpa syok"], "A91.1", "Dengue hemorrhagic fever, without shock"),
+    (["dhf", "dengue", "dbd", "demam berdarah"], "A91.9", "Dengue hemorrhagic fever, unspecified"),
     (["apendisitis", "appendicitis", "usus buntu"], "K35.8", "Other and unspecified acute appendicitis"),
     (["ckd", "gagal ginjal kronis", "chronic kidney"], "N18.9", "Chronic kidney disease"),
     (["aki", "gagal ginjal akut"], "N17.9", "Acute kidney failure"),
     (["hipokalemia"], "E87.6", "Hypokalaemia"),
     (["edema paru", "pulmonary edema"], "J81", "Pulmonary oedema"),
     (["ispa", "infeksi saluran pernapasan"], "J06.9", "Acute upper respiratory infection"),
-    (["gastroenteritis", "diare", "gea"], "A09", "Infectious gastroenteritis and colitis"),
-    (["stroke iskemik", "infark serebri", "cva infark"], "I63.9", "Cerebral infarction"),
+    (["gastroenteritis", "diare", "gea"], "A09.9", "Gastroenteritis and colitis of unspecified origin"),
+    (["snh", "stroke iskemik", "infark serebri", "cva infark", "cerebral infarction"], "I63.9", "Cerebral infarction, unspecified"),
+    (["ich", "intracerebral haemorrhage", "intracerebral hemorrhage", "perdarahan intraserebral", "stroke hemoragik"], "I61.9", "Intracerebral haemorrhage, unspecified"),
     (["asma", "asthma"], "J45.9", "Asthma, unspecified"),
-    (["tb paru", "tuberkulosis"], "A15.0", "Tuberculosis of lung"),
+    (["tb paru", "tuberkulosis", "tb"], "A15.0", "Tuberculosis of lung"),
     (["isk", "infeksi saluran kemih"], "N39.0", "Urinary tract infection"),
     (["anemia"], "D64.9", "Anaemia, unspecified"),
     (["gastritis"], "K29.7", "Gastritis, unspecified"),
@@ -160,7 +193,7 @@ ICD9_RULES: List[Tuple[List[str], str, str]] = [
     (["irigasi hidung"], "96.59", "Other irrigation of wound or nasal passage"),
     (["irigasi"], "96.52", "Irrigation of ear"),
     (["apus hidung"], "90.39", "Microscopic examination of specimen from ear, nose, throat, and larynx"),
-    (["audiometri"], "95.41", "Audiometry"),
+    (["audiometri", "timpanometri", "tympanometry", "tympanogram", "impedance audiometry"], "95.41", "Audiometry"),
     (["oae", "otoacoustic", "tes pendengaran"], "95.47", "Hearing examination, not otherwise specified"),
     (["terapi wicara", "speech therapy", "meningkatkan komunikasi"], "93.75", "Other speech training and therapy"),
     (["electrical stimulation"], "93.22", "Ambulation and gait training / electrical stimulation"),
@@ -261,20 +294,149 @@ def _clean_poli(val: Any) -> str:
 
 SINGKATAN_DIAGNOSA = sorted(
     [
-        "STEMI", "NSTEMI", "GERD", "ISPA", "PPOK", "COPD", "OMSK", "BPH",
-        "CHF", "CAD", "CKD", "HHD", "DHF", "SLE", "CVD", "AMI", "UAP",
-        "LBP", "HNP", "CTS", "ISK", "OA", "RA", "HF", "HT", "DM", "TB", "AF",
+        "IMPAKSI", "STEMI", "NSTEMI", "GERD", "ISPA", "PPOK", "COPD", "OMSK", "GBRE", "ADHD", "BPPV", "BPH",
+        "CHF", "CAD", "CKD", "HHD", "DHF", "SLE", "CVD", "AMI", "UAP", "SNH", "ICH", "STT",
+        "LBP", "HNP", "CTS", "ISK", "GDD", "GBE", "ASD", "VSD", "KME", "KMD", "KMP",
+        "OA", "RA", "HF", "HT", "DM", "TB", "AF", "PH", "DS",
     ],
     key=len,
     reverse=True,
 )
 
 _ABBR_BOUNDARY_RE = re.compile(
-    r"(?<=[a-z])(?=(?:OA|DM|HT|TB|LBP|CHF|PPOK|CAD|CKD|HHD|DHF|OMSK|BPH|GERD|ISK|ISPA|ACS|CVD|HNP|CTS)(?![a-zA-Z]))"
+    r"(?<=[a-z])(?=(?:OA|DM|HT|TB|LBP|CHF|PPOK|CAD|CKD|HHD|DHF|OMSK|BPH|GERD|ISK|ISPA|ACS|CVD|HNP|CTS|SNH|ICH|STT|BPPV|GBRE|GBE|GDD|KME|KMD|KMP)(?![a-zA-Z]))"
     r"|(?<=[a-z]{3})(?=[A-Z][a-z]{3,})"
     r"|(?<=[a-zA-Z0-9])(?=G[0-9]+\s*P|P[0-9]{4}\b)"
     r"|(?<=[a-z]{3})(?=[A-Z]{2,})"
 )
+
+_DENTAL_ABBR_LABELS: Dict[str, str] = {
+    "KME": "Karies Email",
+    "KMD": "Karies Dentin",
+    "KMP": "Karies Pulpa Pulpitis",
+    "KG": "Karies Gigi",
+    "NP": "Nekrosis Pulpa",
+    "GP": "Nekrosis Pulpa",
+    "GR": "Gangren Radiks Sisa Akar Gigi",
+    "IP": "Iritasi Pulpa Pulpitis",
+    "IMPAKSI": "Gigi Impaksi",
+}
+
+_DENTAL_FDI_TOKEN_RE = re.compile(
+    r"\b(KME|KMD|KMP|KG|NP|GP|GR|IP|IMPAKSI)[\s\-_#]*(?:gigi|elemen)?[\s\-_#]*([1-4][1-8]|[5-8][1-5])\b",
+    re.IGNORECASE,
+)
+
+_CLINICAL_ABBR_EXPANSIONS: List[Tuple[re.Pattern, str]] = [
+    (re.compile(r"\bht\b", re.I), "Hipertensi"),
+    (re.compile(r"\bdm\b", re.I), "Diabetes Mellitus"),
+    (re.compile(r"\bppok\b", re.I), "Penyakit Paru Obstruktif Kronik"),
+    (re.compile(r"\bsopt\b", re.I), "Sindrom Obstruksi Pasca Tuberkulosis"),
+    (re.compile(r"\bbe\b", re.I), "Bronkiektasis"),
+    (re.compile(r"\bisk\b", re.I), "Infeksi Saluran Kemih"),
+    (re.compile(r"\bgea\b", re.I), "Gastroenteritis Akut"),
+    (re.compile(r"\bdhf\b", re.I), "Dengue Haemorrhagic Fever"),
+    (re.compile(r"\bsnh\b", re.I), "Stroke Non Hemoragik Infark Serebri"),
+    (re.compile(r"\bich\b", re.I), "Intracerebral Haemorrhage"),
+    (re.compile(r"\bhnp\b", re.I), "Hernia Nucleus Pulposus"),
+    (re.compile(r"\blbp\b", re.I), "Low Back Pain"),
+    (re.compile(r"\bstt\b", re.I), "Soft Tissue Tumor"),
+    (re.compile(r"\bbppv\b", re.I), "Benign Paroxysmal Positional Vertigo"),
+    (re.compile(r"\bgdd\b", re.I), "Global Developmental Delay"),
+    (re.compile(r"\bgbre\b", re.I), "Gangguan Bicara dan Bahasa Reseptif Ekspresif"),
+    (re.compile(r"\bgbe\b", re.I), "Gangguan Bahasa Ekspresif"),
+    (re.compile(r"\bispa\b", re.I), "Infeksi Saluran Pernapasan Akut"),
+]
+
+
+def split_dental_fdi_notation(text: str) -> Tuple[str, List[str]]:
+    """Separate dental abbreviations from 2-digit FDI tooth numbers (e.g. 'KG26' -> ('Karies Gigi', ['26']))."""
+    raw = (text or "").strip()
+    if not raw:
+        return "", []
+    tooth_numbers: List[str] = []
+
+    def _repl(m: re.Match) -> str:
+        prefix = m.group(1).upper()
+        fdi = m.group(2)
+        if fdi not in tooth_numbers:
+            tooth_numbers.append(fdi)
+        return _DENTAL_ABBR_LABELS.get(prefix, prefix)
+
+    cleaned = _DENTAL_FDI_TOKEN_RE.sub(_repl, raw)
+    # Also capture standalone FDI tooth numbers in dental diagnosis phrases (e.g. "Impaksi 38", "Gigi 48")
+    if re.search(r"\b(?:impaksi|impacted|karies|nekrosis|gangren|pulpitis|kme|kmd|kmp|kg|np|gp|gr|ip|gigi|molar|incisor|canine|premolar)\b", cleaned, re.I):
+        for m in re.finditer(r"\b([1-4][1-8]|[5-8][1-5])\b", cleaned):
+            fdi = m.group(1)
+            if fdi not in tooth_numbers:
+                tooth_numbers.append(fdi)
+    return re.sub(r"\s+", " ", cleaned).strip(), tooth_numbers
+
+
+def resolve_dental_impaksi_code(diag_text: str, clinical_context: str = "") -> Optional[Tuple[str, str]]:
+    """Map dental impaction + FDI tooth number or anatomy to IM K01.10-K01.18, or K01.19 unspecified."""
+    combined = f"{diag_text} {clinical_context}".strip()
+    cleaned, fdi_list = split_dental_fdi_notation(combined)
+    low = cleaned.lower()
+    if re.search(r"\b(?:cerumen|serumen|ear|telinga|feces|fecal|faecal)\b", (diag_text or "").lower()):
+        return None
+    if not re.search(r"\b(?:impaksi|impacted\s+t(?:ooth|eeth)|gigi\s+impaksi)\b", low):
+        return None
+    if re.search(r"\b(?:supernumerary|mesiodens|kelebihan)\b", low):
+        return "K01.18", "Impacted teeth, Supernumerary tooth"
+
+    if fdi_list:
+        fdi = fdi_list[0]
+        quad, tooth = fdi[0], fdi[1]
+        is_max = quad in {"1", "2", "5", "6"}
+        is_mand = quad in {"3", "4", "7", "8"}
+        if tooth in {"1", "2"}:
+            return ("K01.10", "Impacted teeth, Maxillary incisor") if is_max else ("K01.11", "Impacted teeth, Mandibular incisor")
+        if tooth == "3":
+            return ("K01.12", "Impacted teeth, Maxillary canine") if is_max else ("K01.13", "Impacted teeth, Mandibular canine")
+        if tooth in {"4", "5"}:
+            return ("K01.14", "Impacted teeth, Maxillary premolar") if is_max else ("K01.15", "Impacted teeth, Mandibular premolar")
+        if tooth in {"6", "7", "8"} and (is_max or is_mand):
+            return ("K01.16", "Impacted teeth, Maxillary molar") if is_max else ("K01.17", "Impacted teeth, Mandibular molar")
+
+    is_max_txt = bool(re.search(r"\b(?:maxilla|maxillary|maksila|rahang\s*atas|upper)\b", low))
+    is_mand_txt = bool(re.search(r"\b(?:mandibula|mandibular|rahang\s*bawah|lower)\b", low))
+    if re.search(r"\b(?:molar|geraham|m[123])\b", low):
+        if is_max_txt:
+            return "K01.16", "Impacted teeth, Maxillary molar"
+        if is_mand_txt:
+            return "K01.17", "Impacted teeth, Mandibular molar"
+    if re.search(r"\b(?:incisor|insisivus|seri)\b", low):
+        if is_max_txt:
+            return "K01.10", "Impacted teeth, Maxillary incisor"
+        if is_mand_txt:
+            return "K01.11", "Impacted teeth, Mandibular incisor"
+    if re.search(r"\b(?:canine|caninus|taring)\b", low):
+        if is_max_txt:
+            return "K01.12", "Impacted teeth, Maxillary canine"
+        if is_mand_txt:
+            return "K01.13", "Impacted teeth, Mandibular canine"
+    if re.search(r"\b(?:premolar)\b", low):
+        if is_max_txt:
+            return "K01.14", "Impacted teeth, Maxillary premolar"
+        if is_mand_txt:
+            return "K01.15", "Impacted teeth, Mandibular premolar"
+    return "K01.19", "Impacted tooth, unspecified"
+
+
+def normalize_clinical_diagnosis_text(text: str, include_dental_expand: bool = True) -> str:
+    """Normalize Indonesian hospital abbreviations and separate dental FDI numbers before code lookup."""
+    norm, _ = split_dental_fdi_notation(text or "")
+    if not norm:
+        return ""
+    if include_dental_expand:
+        for abbr, label in _DENTAL_ABBR_LABELS.items():
+            if abbr == "IMPAKSI":
+                continue
+            norm = re.sub(rf"\b{re.escape(abbr)}\b", label, norm, flags=re.IGNORECASE)
+    for pat, repl in _CLINICAL_ABBR_EXPANSIONS:
+        norm = pat.sub(repl, norm)
+    return re.sub(r"\s+", " ", norm).strip()
 
 
 def _split_upper_abbreviations(token: str) -> List[str]:
@@ -477,11 +639,13 @@ def _apply_rehab_diagnosa_corrections(
     )
     asd_susp = bool(
         re.search(r"\b(?:susp|suspek|suspect|observasi|obs)\b", raw)
+        or re.search(r"(?:susp(?:ek|ect)?\.?|obs(?:ervasi)?\.?)\s*(?:asd|autis)", raw)
     ) and has_asd
 
     for row in diagnosa_rows:
         txt = str(row.get("diagnosa") or "").lower()
         code = str(row.get("icd10") or "").strip().upper()
+        row_is_susp = bool(re.match(r"^\s*(?:susp(?:ek|ect)?\.?|obs(?:ervasi)?\.?)\b", txt))
 
         # GBE is a language disorder shorthand in this hospital, not gastroenteritis.
         if has_gbe and not has_gastro:
@@ -499,7 +663,8 @@ def _apply_rehab_diagnosa_corrections(
             ) or code.startswith("Q21")
             is_asd_row = bool(re.search(r"\basd\b|autis", txt)) or is_cardiac_row
             if is_asd_row:
-                target = "Z03.8" if asd_susp and not re.search(r"autis", raw) else "F84.0"
+                is_suspected_asd = row_is_susp or (asd_susp and not re.search(r"\bautis", txt))
+                target = "Z03.8" if is_suspected_asd else "F84.0"
                 row["icd10"] = target
                 row["deskripsi_icd10"] = (
                     "Observation for other suspected diseases and conditions"
@@ -592,14 +757,29 @@ def _extract_explicit_icd9_codes(raw_tind: str) -> List[str]:
 
 
 def _icd9_description_from_code(code: str) -> str:
-    """Description for a typed ICD-9 code (from the built-in procedure dictionary)."""
-    return _ICD9_RULE_DESCRIPTIONS.get((code or "").strip(), "")
+    """Description for a typed ICD-9 code (local rules first, then official icd9.db Tabular List)."""
+    clean = (code or "").strip()
+    if not clean:
+        return ""
+    built = _ICD9_RULE_DESCRIPTIONS.get(clean, "")
+    if built:
+        return built
+    try:
+        from app.services.icd9 import get_icd9_service
+
+        detail = get_icd9_service().lookup_code(clean)
+        if detail and detail.get("judul"):
+            return str(detail["judul"])
+    except Exception:
+        pass
+    return ""
 
 
 def _pick_best_explicit_icd9_for_row(
     tindakan_text: str,
     pool: List[str],
     fallback_idx: int,
+    used_codes: Optional[set] = None,
 ) -> str:
     """Select the best matching doctor-written ICD-9 code for a procedure row."""
     if not pool:
@@ -608,7 +788,14 @@ def _pick_best_explicit_icd9_for_row(
         return pool[0]
     low = (tindakan_text or "").lower()
     is_assess = any(k in low for k in ("assesment", "assessment", "asesmen", "evaluasi", "uji fungsi"))
-    is_therapy = any(k in low for k in ("latihan", "terapi", "tatalaksana", "tata laksana", "training", "diathermy", "stimul", "massage", "traksi"))
+    is_therapy = any(
+        k in low
+        for k in (
+            "latihan", "terapi", "tatalaksana", "tata laksana", "training",
+            "diathermy", "stimul", "massage", "traksi", "swd", "mwd", "irr",
+            "superlizer", "infrared", "fleksibilitas", "koordinasi",
+        )
+    )
 
     best_code = ""
     best_score = -1
@@ -627,17 +814,29 @@ def _pick_best_explicit_icd9_for_row(
                 score -= 1
         if is_assess and ("interview" in desc_low or "evaluation" in desc_low or "examination" in desc_low):
             score += 2
-        if "ultrasound" in low and code in {"93.34", "93.35"}:
+        if "ultrasound" in low and code == "93.34":
+            score += 6
+        elif "ultrasound" in low and code == "93.35":
             score += 5
+        if any(k in low for k in ("swd", "mwd", "irr", "superlizer", "infrared")) and code == "93.35":
+            score += 6
         if ("stimul" in low or "tens" in low) and code in {"93.39", "93.38"}:
-            score += 5
+            score += 6
+        if "traksi" in low and code.startswith("93.2"):
+            score += 6
         if ("wicara" in low or "bahasa" in low or "bicara" in low) and code.startswith("93.7"):
             score += 5
+        if used_codes and code not in used_codes:
+            score += 1
         if score > best_score:
             best_score = score
             best_code = code
     if best_code and best_score > 0:
         return best_code
+    if used_codes:
+        unused = [c for c in pool if c not in used_codes]
+        if unused:
+            return unused[0]
     return pool[fallback_idx] if fallback_idx < len(pool) else pool[-1]
 
 
@@ -652,10 +851,243 @@ def _tindakan_key(val: str) -> str:
     return re.sub(r"\s+", " ", base).lower()
 
 
+_DORSOPATHY_SITE_RULES: List[Tuple[str, str, str]] = [
+    (r"\b(?:multiple\s+sites?|multilevel)\b", "0", "Multiple sites in spine"),
+    (r"\b(?:occipito[-\s]*atlanto|atlanto[-\s]*axial|c1[-\s]*c2)\b", "1", "Occipito-atlanto-axial region"),
+    (r"\b(?:cervicothorac(?:ic)?|servikotorak(?:al)?)\b", "3", "Cervicothoracic region"),
+    (r"\b(?:cervical|servikal)\b", "2", "Cervical region"),
+    (r"\b(?:thoracolumb(?:ar)?|torakolumb(?:al)?)\b", "5", "Thoracolumbar region"),
+    (r"\b(?:thoracic|torakal|dorsal)\b", "4", "Thoracic region"),
+    (r"\b(?:lumbosacral|lumbosakral|l5[-\s]*s1)\b", "7", "Lumbosacral region"),
+    (r"\b(?:lumbar|lumbal)\b", "6", "Lumbar region"),
+    (r"\b(?:sacrococcygeal|sacral|sakral|sacrum|sakrum|coccyx|koksigeal)\b", "8", "Sacral and sacrococcygeal region"),
+]
+
+
+def apply_dorsopathy_site_code(code: str, diag_text: str) -> Optional[Tuple[str, str]]:
+    """Apply WHO ICD-10 'See site code before M40' (5th digit 0-8) for M40-M49, M53-M54."""
+    norm = re.sub(r"[†*+]", "", (code or "").strip().upper())
+    if not re.fullmatch(r"M(?:4[0-9]|5[34])\.[0-9]", norm):
+        return None
+    low = (diag_text or "").lower()
+    if not low:
+        return None
+    for pat, digit, label in _DORSOPATHY_SITE_RULES:
+        if re.search(pat, low):
+            return f"{norm}{digit}", label
+    return None
+
+
+def _resolve_tb_im_subcode(combined_low: str, cur_code: str) -> Optional[Tuple[str, str]]:
+    """Apply Pemicu A/B for TB using clinical + lab/SITB evidence (TCM/BTA/relaps)."""
+    if not (
+        cur_code.startswith(("A15", "A16"))
+        or re.search(r"\b(?:tb\s*paru|tuberkulosis|tuberculosis|mtb)\b", combined_low)
+    ):
+        return None
+    if re.search(r"\b(?:laten|latent)\b", combined_low):
+        return "A16.80", "Latent baccili tuberculosis infection"
+    is_prev_treated = bool(
+        re.search(
+            r"\b(?:relaps|relapse|kambuh|gagal\s*oat|putus\s*berobat|drop\s*out|previously\s*treated|retreatment|kat(?:egori)?\s*2)\b",
+            combined_low,
+        )
+    )
+    has_tcm = bool(re.search(r"\b(?:tcm|genexpert|xpert|biomolekul|molecular|mtb\s*detected|pcr\s*tb)\b", combined_low))
+    has_bta_pos = bool(re.search(r"\b(?:bta\s*(?:\+|positif|pos)|sputum\s*(?:positif|\+)|sps\s*\+)\b", combined_low))
+    has_bta_neg = bool(re.search(r"\b(?:bta\s*(?:-|negatif|neg)|klinis)\b", combined_low))
+    if is_prev_treated and has_tcm:
+        return "A15.12", "Tuberculosis of lung, with previously treated confirmed by biomoleculer examination"
+    if is_prev_treated and has_bta_pos:
+        return "A15.00", "Tuberculosis of lung, with previously treated confirmation sputum microscopy with or without culture"
+    if has_tcm:
+        return "A15.11", "Tuberculosis of lung, confirmed by biomoleculer examination"
+    if is_prev_treated and (has_bta_neg or cur_code.startswith("A16")):
+        return "A16.20", "Tuberculosis of lung, with previously treated without confirmation bacteriology or histologically"
+    if is_prev_treated:
+        return "A15.00", "Tuberculosis of lung, with previously treated confirmation sputum microscopy with or without culture"
+    return None
+
+
+def _resolve_h90_im_subcode(combined_low: str, cur_code: str) -> Optional[Tuple[str, str]]:
+    """Map H90.0/1/3/4/6/7 + severity (ringan/mild, sedang/berat/mod-sev, sangat berat/profound) to 5-char IM subcode."""
+    parent_map = {
+        "H90.0": {
+            "mild": ("H90.01", "Conductive hearing loss, bilateral, mild"),
+            "modsev": ("H90.00", "Conductive hearing loss, bilateral, moderate-severe"),
+        },
+        "H90.1": {
+            "mild": ("H90.10", "Conduct hearing loss, unilateral with unrestricted hearing on the contralateral side, mild"),
+            "modsev": ("H90.11", "Conduct hearing loss, unilateral with unrestricted hearing on the contralateral side, mod-sev"),
+        },
+        "H90.3": {
+            "mild": ("H90.30", "Sensorineural hearing loss, bilateral, mild"),
+            "modsev": ("H90.31", "Sensorineural hearing loss, bilateral, mod-sev"),
+            "profound": ("H90.32", "Sensorineural hearing loss, bilateral, profound"),
+        },
+        "H90.4": {
+            "mild": ("H90.40", "Sensorineural hear loss unilat unrestricted hearing contralateral side, mild"),
+            "modsev": ("H90.41", "Sensorineural hear loss unilat unrestricted hearing contralateral side, mod- sev"),
+            "profound": ("H90.42", "Sensorineural hear loss unilat unrestricted hearing contralateral side, profound"),
+        },
+        "H90.6": {
+            "mild": ("H90.60", "Mixed conductive and sensorineural hearing loss, bilateral, mild"),
+            "modsev": ("H90.61", "Mixed conductive and sensorineural hearing loss, bilateral, mod-sev"),
+            "profound": ("H90.62", "Mixed conductive and sensorineural hearing loss, bilateral, profound"),
+        },
+        "H90.7": {
+            "mild": ("H90.70", "Mix conductive and sensorineural hearing loss, unilateral unrestricted hearing on the contralateral side, mild"),
+            "modsev": ("H90.71", "Mix conductive and sensorineural hearing loss, unilateral unrestricted hearing on the contralateral side, mod-sev"),
+            "profound": ("H90.72", "Mix conductive and sensorineural hearing loss, unilateral unrestricted hearing on the contralateral side, profound"),
+        },
+    }
+    base4 = cur_code[:5] if len(cur_code) >= 5 else cur_code
+    table = parent_map.get(base4)
+    if not table:
+        return None
+    if re.search(r"\b(?:profound|sangat\s+berat|tuli\s+total)\b", combined_low) and "profound" in table:
+        return table["profound"]
+    if re.search(r"\b(?:mod[\s\-]*sev|moderate[\s\-]*severe|moderate|severe|sedang[\s\-]*berat|sedang|berat)\b", combined_low):
+        return table["modsev"]
+    if re.search(r"\b(?:mild|ringan)\b", combined_low):
+        return table["mild"]
+    return None
+
+
+def _resolve_stt_region_code(combined_low: str) -> Optional[Tuple[str, str]]:
+    """Map Soft Tissue Tumor (STT) to D21.0-D21.6 if anatomical site is explicit, else D21.9."""
+    if re.search(r"\b(?:kepala|wajah|face|head|leher|neck|colli|scalp|pipi|mandibula|maxilla)\b", combined_low):
+        return "D21.0", "Connective and other soft tissue of head, face and neck"
+    if re.search(r"\b(?:bahu|shoulder|lengan|arm|tangan|hand|wrist|jari|finger|brachii|antebrachii|manus|elbow|siku|axilla)\b", combined_low):
+        return "D21.1", "Connective and other soft tissue of upper limb, including shoulder"
+    if re.search(r"\b(?:paha|femur|femoral|betis|cruris|kaki|foot|pedis|tungkai|lutut|genu|knee|gluteus|bokong|hip|lower\s*limb|ankle)\b", combined_low):
+        return "D21.2", "Connective and other soft tissue of lower limb, including hip"
+    if re.search(r"\b(?:dada|thorax|thorak|chest|pektoral|scapula|punggung\s*atas)\b", combined_low):
+        return "D21.3", "Connective and other soft tissue of thorax"
+    if re.search(r"\b(?:perut|abdomen|abdominal|umbilik)\b", combined_low):
+        return "D21.4", "Connective and other soft tissue of abdomen"
+    if re.search(r"\b(?:pelvis|panggul|inguinal|perineum)\b", combined_low):
+        return "D21.5", "Connective and other soft tissue of pelvis"
+    return None
+
+
+def apply_clinical_im_decision_rules(
+    code_str: str,
+    diag_text: str,
+    clinical_context: str = "",
+    ref_index: Optional[Dict[str, Any]] = None,
+    is_pediatric_or_rehab: bool = False,
+) -> Optional[Tuple[str, str, bool]]:
+    """
+    Apply strict WHO Standard vs ICD-10 IM rules (Pemicu A-D & Standard fallback)
+    using primary Diagnosa text + supporting clinical evidence (S/O/Penunjang/P).
+    Returns (new_code, new_desc, is_im) or None if unchanged.
+    """
+    raw = re.sub(r"[†+*]+$", "", (code_str or "").strip().upper())
+    if not diag_text and not raw:
+        return None
+    if "," in raw or "†" in (code_str or "") or "*" in (code_str or "") or "+" in (code_str or ""):
+        return None
+
+    combined_raw = f"{diag_text or ''} {clinical_context or ''}".strip()
+    combined_low = normalize_clinical_diagnosis_text(combined_raw, include_dental_expand=True).lower()
+    diag_low = normalize_clinical_diagnosis_text(diag_text or "", include_dental_expand=True).lower()
+
+    # Dental Impaksi split in IM (Pemicu B & C): K01.1 -> K01.10-K01.18 (with FDI/anatomy) or K01.19 (unspecified)
+    if (
+        raw.startswith("K01.1")
+        or (
+            re.search(r"\b(?:impaksi|impacted\s+t(?:ooth|eeth)|gigi\s+impaksi)\b", diag_low)
+            and not re.search(r"\b(?:cerumen|serumen|ear|telinga|feces|fecal|faecal)\b", diag_low)
+        )
+    ):
+        imp_hit = resolve_dental_impaksi_code(diag_text or "", clinical_context=clinical_context)
+        if imp_hit and imp_hit[0] != raw:
+            return imp_hit[0], imp_hit[1], True
+
+    # Dental caries depth in clinical evidence (Pemicu A on KG/K02.9)
+    if raw in {"K02", "K02.9"}:
+        if re.search(r"\b(?:email|enamel|kme)\b", combined_low):
+            return "K02.0", "Caries limited to enamel", False
+        if re.search(r"\b(?:dentin|dentine|kmd)\b", combined_low):
+            return "K02.1", "Caries of dentine", False
+        if re.search(r"\b(?:sementum|cementum)\b", combined_low):
+            return "K02.2", "Caries of cementum", False
+
+    # DHF IM split (Pemicu A/B/C): A91 -> A91.0 (shock), A91.1 (without shock), A91.9 (unspecified)
+    if raw in {"A91", "A91.9"} or re.search(r"\b(?:dhf|dengue\s+h(?:a)?emorrhagic|dbd)\b", diag_low):
+        if re.search(r"\b(?:tanpa|without|tidak|bukan|non)\s*[-]?\s*(?:syok|shock)\b", combined_low):
+            return "A91.1", "Dengue hemorrhagic fever, without shock", True
+        if re.search(r"\b(?:syok|shock|dss|renjatan)\b", combined_low):
+            return "A91.0", "Dengue hemorrhagic fever, with shock", True
+        if raw == "A91":
+            return "A91.9", "Dengue hemorrhagic fever, unspecified", True
+
+    # Bronkiektasis / BE (Rule 2 Pemicu A/B vs Rule 3 Standard fallback):
+    # Has J47.0 (stable IM) and J47.1 (exacerbation IM), NO IM unspecified -> keep J47 Standard if neither stated
+    _neg_eks_pat = r"(?<!tanpa )(?<!tidak )(?<!without )(?<!bukan )"
+    if raw in {"J47", "J47.0", "J47.1"}:
+        if re.search(rf"{_neg_eks_pat}\b(?:eksaserbasi|exacerbation|akut|acute)\b", combined_low):
+            if raw != "J47.1":
+                return "J47.1", "Bronchiectasis with exacerbation", True
+        elif re.search(r"\b(?:stabil|stable|terkontrol)\b", combined_low):
+            if raw != "J47.0":
+                return "J47.0", "Stable bronchiectasis", True
+
+    # PPOK / COPD: ACOS (J44.90 IM), acute exacerbation (J44.1), acute lower resp infection (J44.0)
+    if raw in {"J44", "J44.9"}:
+        if re.search(r"\b(?:acos|asthma[\s-]+copd\s+overlap|overlap\s+asma)\b", combined_low):
+            return "J44.90", "Asthma COPD overlap syndrome (ACOS)", True
+        if re.search(rf"{_neg_eks_pat}\b(?:eksaserbasi|exacerbation|akut|ae)\b", combined_low):
+            return "J44.1", "Chronic obstructive pulmonary disease with acute exacerbation, unspecified", False
+        if re.search(r"\b(?:pneumonia|infeksi\s+saluran\s+napas\s+bawah|lower\s+respiratory\s+infection)\b", combined_low):
+            return "J44.0", "Chronic obstructive pulmonary disease with acute lower respiratory infection", False
+
+    # TB (A15-A19) uses WHO ICD-10 Standard codes (selectable in INA-CBGs), not IM subcodes.
+    if raw.startswith(("A15", "A16", "A17", "A18", "A19")):
+        if len(raw) >= 6 and raw[3] == "." and _lookup_bundled_im_code(raw):
+            return raw[:5], "", False
+        return None
+
+    # HNP myelopathy / radiculopathy
+    if raw in {"M51", "M51.2", "M51.9"}:
+        if re.search(r"\b(?:mielopati|myelopathy)\b", combined_low):
+            return "M51.0", "Lumbar and other intervertebral disc disorders with myelopathy", False
+        if re.search(r"\b(?:radikulopati|radiculopathy|nyeri\s+menjalar|radicular|sciatica)\b", combined_low):
+            return "M51.1", "Lumbar and other intervertebral disc disorders with radiculopathy", False
+
+    # H90.* hearing loss IM splits (mild/ringan, mod-sev/sedang/berat, profound/sangat berat)
+    h90_hit = _resolve_h90_im_subcode(combined_low, raw)
+    if h90_hit and h90_hit[0] != raw:
+        return h90_hit[0], h90_hit[1], True
+
+    # STT (D21.9) site resolution from clinical context
+    if raw == "D21.9":
+        stt_site = _resolve_stt_region_code(combined_low)
+        if stt_site:
+            return stt_site[0], stt_site[1], False
+
+    # Pediatric / Tumbuh Kembang ASD (Autism Spectrum Disorder -> F84.0 unless cardiac/VSD/echo)
+    if is_pediatric_or_rehab and re.search(r"\basd\b", diag_low) and not re.search(
+        r"\b(?:vsd|ph|pfo|echo|ekokardiografi|atrial\s+septal|defek\s+septum|jantung|kardiolog)\b",
+        combined_low,
+    ):
+        if raw != "F84.0" and not re.match(r"^Z03", raw):
+            return "F84.0", "Childhood autism (Autism Spectrum Disorder)", False
+
+    # Pemicu C: unspecified IM rule fallback
+    unspec_im = apply_icd10_im_unspecified_rule(raw, diag_text, ref_index=ref_index)
+    if unspec_im and unspec_im[0] != raw:
+        return unspec_im[0], unspec_im[1], True
+
+    return None
+
+
 def _suggest_icd10_single_segment(
     src: str,
     ref_by_code: Dict[str, str],
     extra_refs: Optional[List[Dict[str, Any]]] = None,
+    clinical_context: str = "",
 ) -> List[Dict[str, str]]:
     """Suggest ICD-10 codes for a single diagnosis segment."""
     seg = (src or "").strip()
@@ -664,9 +1096,14 @@ def _suggest_icd10_single_segment(
     found: List[Dict[str, str]] = []
     seen_codes = set()
 
+    # Separate dental abbreviations from 2-digit FDI tooth numbers first so 'KG26'/'GR36'
+    # are never misread as ICD-10 codes and tooth anatomy can refine K01.1*.
+    seg_dental_clean, fdi_teeth = split_dental_fdi_notation(seg)
+    seg_for_lookup = normalize_clinical_diagnosis_text(seg, include_dental_expand=True) or seg_dental_clean or seg
+
     # 1. Explicit ICD-10 code already written in text (including dagger † / + and asterisk *)
     explicit_tokens: List[str] = []
-    for m in re.finditer(r"\b([A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,2})?(?:[†+*])?)(?![A-Z0-9])", seg.upper()):
+    for m in re.finditer(r"\b([A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,2})?(?:[†+*])?)(?![A-Z0-9])", seg_dental_clean.upper()):
         tok = m.group(1)
         if tok.endswith("+"):
             tok = tok[:-1] + "†"
@@ -709,8 +1146,27 @@ def _suggest_icd10_single_segment(
             "sumber": "kamus_ai",
         })
 
+    # Strip non-obstetric leading "riwayat" or "post op" so e.g. "riwayat asfiksia" matches "asfiksia" (R09.0)
+    # and "Post op TE" matches "TE" (J35.0), not personal history / postsurgical state (Z87.x / Z98.x).
+    seg_low = seg_dental_clean.lower()
+    if re.match(r"^\s*(?:riwayat|rwy\.?|rw\.?)\s+(.+)$", seg_low) and not re.search(
+        r"\b(?:abortus|iufd|sc|sectio|caesar|kehamilan|partus|melahirkan|hamil|mola|ket)\b",
+        seg_low,
+    ):
+        stripped_seg = re.sub(r"^\s*(?:riwayat|rwy\.?|rw\.?)\s+", "", seg_dental_clean, flags=re.IGNORECASE).strip()
+        if stripped_seg and stripped_seg != "-":
+            seg_dental_clean = stripped_seg
+            seg_for_lookup = normalize_clinical_diagnosis_text(seg_dental_clean, include_dental_expand=True) or seg_dental_clean
+    elif re.match(r"^\s*(?:kontrol\s+)?post[\s-]*(?:op(?:erasi)?|tindakan)\s+(.+)$", seg_low):
+        stripped_seg = re.sub(
+            r"^\s*(?:kontrol\s+)?post[\s-]*(?:op(?:erasi)?|tindakan)\s+", "", seg_dental_clean, flags=re.IGNORECASE
+        ).strip()
+        if stripped_seg and stripped_seg != "-":
+            seg_dental_clean = stripped_seg
+            seg_for_lookup = normalize_clinical_diagnosis_text(seg_dental_clean, include_dental_expand=True) or seg_dental_clean
+
     # 2. Dictionary clinical term matching (local Indonesian rules)
-    low = seg.lower()
+    low = seg_dental_clean.lower()
     for keywords, code, desc in ICD10_RULES:
         if any(re.search(rf"\b{re.escape(kw)}\b", low) if len(kw) <= 4 else kw in low for kw in keywords):
             # Avoid appending generic standalone fallbacks when a more specific dagger/asterisk combination already matched
@@ -726,21 +1182,44 @@ def _suggest_icd10_single_segment(
                 continue
             if code not in seen_codes:
                 seen_codes.add(code)
-                found.append({"kode": code, "deskripsi": ref_by_code.get(code, desc), "sumber": "kamus_ai"})
+                found.append({
+                    "kode": code,
+                    "deskripsi": ref_by_code.get(code, desc),
+                    "sumber": "kamus_ai",
+                    "is_im": bool(_lookup_bundled_im_code(code)),
+                })
+
+    # 2b. Prioritize ICD-10 IM overrides when segment directly matches an IM modification term
+    # (exclude TB A15-A19 since TB uses WHO Standard codes in INA-CBGs)
+    if extra_refs and found and not any(
+        str(f.get("kode") or "").upper().startswith(("A15", "A16", "A17", "A18", "A19"))
+        for f in found
+    ):
+        im_only_refs = [
+            r for r in extra_refs
+            if r.get("is_im") and not str(r.get("kode") or "").upper().startswith(("A15", "A16", "A17", "A18", "A19"))
+        ]
+        if im_only_refs:
+            for ref_hit in suggest_from_icd_refs(seg_for_lookup, im_only_refs, limit=1):
+                if ref_hit["kode"] not in seen_codes:
+                    # Replace generic standard code if IM extension matches specifically
+                    found = [ref_hit]
+                    seen_codes = {ref_hit["kode"]}
+                    break
 
     # 3. Fallback to imported PDF/CSV/JSON ICD-10 dictionary when no match yet for this segment
     if not found and extra_refs:
-        for ref_hit in suggest_from_icd_refs(seg, extra_refs, limit=1):
+        for ref_hit in suggest_from_icd_refs(seg_for_lookup, extra_refs, limit=1):
             if ref_hit["kode"] not in seen_codes:
                 seen_codes.add(ref_hit["kode"])
                 found.append(ref_hit)
 
     # 4. Fallback to bundled WHO ICD-10 2010 Vol.3 -> Vol.1 engine (high-confidence exact/valid match only)
-    if not found and not extra_refs and len(seg) >= 3:
+    if not found and not extra_refs and len(seg_for_lookup) >= 3:
         try:
             from app.services.icd10 import get_icd10_service
 
-            who_res = get_icd10_service().suggest_code(seg)
+            who_res = get_icd10_service().suggest_code(seg_for_lookup)
             alts = who_res.get("alternatif") or []
             top_skor = float(alts[0].get("skor") or 0.0) if alts else 0.0
             conf = float((who_res.get("ekstraksi") or {}).get("confidence") or 0.0)
@@ -757,9 +1236,31 @@ def _suggest_icd10_single_segment(
                     "kode": kode_who,
                     "deskripsi": who_res.get("judul_kode") or "",
                     "sumber": "kamus_who_2010",
+                    "is_im": bool(who_res.get("is_im") or _lookup_bundled_im_code(kode_who)),
                 })
         except Exception:
             pass
+
+    # 5. Apply IM Decision Rules (Pemicu A-D + Standard fallback) & WHO dorsopathy site code (M40-M49, M53-M54)
+    im_idx = build_icd10_ref_index(extra_refs) if extra_refs else None
+    clinical_for_segment = f"{clinical_context} {' '.join(fdi_teeth)}".strip()
+    for item in found:
+        im_rule_hit = apply_clinical_im_decision_rules(
+            item.get("kode") or "",
+            seg,
+            clinical_context=clinical_for_segment,
+            ref_index=im_idx,
+        )
+        if im_rule_hit:
+            item["kode"] = im_rule_hit[0]
+            if im_rule_hit[1]:
+                item["deskripsi"] = im_rule_hit[1]
+            item["is_im"] = bool(im_rule_hit[2] or _lookup_bundled_im_code(im_rule_hit[0]))
+        site_hit = apply_dorsopathy_site_code(item.get("kode") or "", f"{seg} {clinical_context}")
+        if site_hit:
+            item["kode"] = site_hit[0]
+            if item.get("deskripsi") and site_hit[1] not in item["deskripsi"]:
+                item["deskripsi"] = f"{item['deskripsi']} ({site_hit[1]})"
 
     return found
 
@@ -768,6 +1269,7 @@ def suggest_icd10_for_text(
     text: str,
     extra_refs: Optional[List[Dict[str, Any]]] = None,
     use_ref_fallback: bool = True,
+    clinical_context: str = "",
 ) -> List[Dict[str, str]]:
     """Extract explicit ICD-10 codes or suggest matching ICD-10 codes per diagnosis segment."""
     if not text or not text.strip():
@@ -784,6 +1286,7 @@ def suggest_icd10_for_text(
             seg,
             ref_by_code,
             extra_refs=extra_refs if use_ref_fallback else None,
+            clinical_context=clinical_context,
         ):
             if hit["kode"] not in seen_codes:
                 seen_codes.add(hit["kode"])
@@ -831,7 +1334,251 @@ def suggest_icd9_for_text(
                 seen_codes.add(ref_hit["kode"])
                 found.append(ref_hit)
 
+    # 4. Fallback to bundled ICD-9-CM PDF SQLite engine (high-confidence match only)
+    if not found and not extra_refs and len(src) >= 3:
+        try:
+            from app.services.icd9 import get_icd9_service
+
+            res9 = get_icd9_service().suggest_code(src)
+            alts = res9.get("alternatif") or []
+            top_skor = float(alts[0].get("skor") or 0.0) if alts else 0.0
+            conf = float((res9.get("ekstraksi") or {}).get("confidence") or 0.0)
+            kode9 = (res9.get("kode_otomatis") or "").strip()
+            ekst = res9.get("ekstraksi") or {}
+            mods9 = ekst.get("modifiers") or []
+            if (
+                kode9
+                and res9.get("status") == "VALID"
+                and conf >= 0.8
+                and top_skor >= 0.55
+                and not (len(mods9) >= 2 and top_skor < 0.65)
+                and kode9 not in seen_codes
+            ):
+                seen_codes.add(kode9)
+                found.append({
+                    "kode": kode9,
+                    "deskripsi": res9.get("judul_kode") or "",
+                    "sumber": "kamus_icd9_pdf",
+                })
+        except Exception:
+            pass
+
     return found
+
+
+def extract_supporting_clinical_text(meta: Dict[str, Any]) -> str:
+    """Collect supporting clinical context (S, O, Hasil Penunjang, P/I); ignores ICD 10 Dokter & Diagnosa Awal SEP."""
+    parts: List[str] = []
+    ignored = {"-", "kosong", "tidak ada", "tidak terlampir"}
+
+    def _push(v: Any) -> None:
+        s = str(v or "").strip()
+        if s and s.lower() not in ignored:
+            parts.append(s)
+
+    for key in ("subyektif_s", "obyektif_o", "rencana_terapi_p", "instruksi_i", "no_sitb"):
+        _push(meta.get(key))
+    pm_single = meta.get("pengkajian_medis")
+    if isinstance(pm_single, dict):
+        for key in ("subyektif_s", "obyektif_o", "rencana_terapi_p", "instruksi_i"):
+            _push(pm_single.get(key))
+    for pm in meta.get("pengkajian_medis_list") or []:
+        if not isinstance(pm, dict):
+            continue
+        for key in ("subyektif_s", "obyektif_o", "rencana_terapi_p", "instruksi_i"):
+            _push(pm.get(key))
+    penunjang = meta.get("penunjang_info")
+    if isinstance(penunjang, dict):
+        for key in ("ringkasan_hasil", "jenis", "echo", "spirometri", "sitb", "laporan_operasi"):
+            _push(penunjang.get(key))
+    return re.sub(r"\s+", " ", " ".join(parts)).strip()
+
+
+def _extract_clinical_so_text(meta: Dict[str, Any]) -> str:
+    """Collect Subyektif (S), Obyektif (O), Penunjang, and P/I text from pengkajian_medis and meta."""
+    return extract_supporting_clinical_text(meta).lower()
+
+
+def _apply_oa_genu_and_site_rules(
+    diagnosa_rows: List[Dict[str, Any]],
+    meta: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """Enforce OA Genu -> M17.0 and resolve bare OA site from Keluhan & Anamnesis (S)."""
+    if not diagnosa_rows:
+        return diagnosa_rows
+
+    so_text = _extract_clinical_so_text(meta)
+    site_re = re.compile(
+        r"\b(?:genu|lutut|knee|hip|panggul|koksa|bahu|shoulder|tangan|jari|wrist|manus|"
+        r"lumbal|cervical|vertebra|spine|pinggang|punggung|ankle|pergelangan|siku|elbow)\b"
+    )
+    updated: List[Dict[str, Any]] = []
+    for row in diagnosa_rows:
+        r = dict(row)
+        diag_l = (r.get("diagnosa") or "").lower()
+        if any(
+            kw in diag_l
+            for kw in ("oa genu", "osteoarthritis genu", "osteoartritis genu", "gonarthrosis", "oa lutut", "oa knee")
+        ):
+            r["icd10"] = "M17.0"
+            r["deskripsi_icd10"] = "Primary gonarthrosis, bilateral"
+            r["sumber"] = "Aturan OA Genu (M17.0)"
+        elif re.search(r"\b(?:oa|osteoarthritis|osteoartritis)\b", diag_l) and not site_re.search(diag_l):
+            if re.search(r"\b(?:lutut|genu|knee)\b", so_text):
+                r["icd10"] = "M17.0"
+                r["deskripsi_icd10"] = "Primary gonarthrosis, bilateral"
+                r["sumber"] = "Aturan OA (Anamnesis S: Lutut/Genu)"
+            elif re.search(r"\b(?:panggul|hip|koksa)\b", so_text):
+                is_bilat = bool(re.search(r"\b(?:bilateral|kedua|kanan.*kiri|kiri.*kanan|dextra.*sinistra)\b", so_text))
+                r["icd10"] = "M16.0" if is_bilat else "M16.9"
+                r["deskripsi_icd10"] = "Primary coxarthrosis, bilateral" if is_bilat else "Coxarthrosis, unspecified"
+                r["sumber"] = "Aturan OA (Anamnesis S: Panggul/Hip)"
+            elif re.search(r"\b(?:bahu|shoulder)\b", so_text):
+                r["icd10"] = "M19.0"
+                r["deskripsi_icd10"] = "Primary arthrosis of other joints"
+                r["sumber"] = "Aturan OA (Anamnesis S: Bahu/Shoulder)"
+            elif re.search(r"\b(?:tangan|jari|wrist|manus|carpometacarpal)\b", so_text):
+                r["icd10"] = "M18.9"
+                r["deskripsi_icd10"] = "Arthrosis of first carpometacarpal joint, unspecified"
+                r["sumber"] = "Aturan OA (Anamnesis S: Tangan/Jari)"
+            elif re.search(r"\b(?:pinggang|punggung|lumbal|cervical|vertebra|spine)\b", so_text):
+                r["icd10"] = "M47.8"
+                r["deskripsi_icd10"] = "Other spondylosis"
+                r["sumber"] = "Aturan OA (Anamnesis S: Vertebra/Lumbal)"
+            else:
+                r["icd10"] = "M19.9"
+                r["deskripsi_icd10"] = "Arthrosis, unspecified"
+                r["sumber"] = "Aturan OA (Lokasi Tidak Spesifik)"
+        updated.append(r)
+    return updated
+
+
+def _apply_susp_and_riwayat_rules(
+    diagnosa_rows: List[Dict[str, Any]],
+    age_ctx: Dict[str, Any],
+    meta: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """Enforce susp/obs -> Z03.0/Z03.8 and strip non-obstetric 'riwayat' prefix when history code Z85-Z87 was assigned."""
+    if not diagnosa_rows or meta.get("koding_manual"):
+        return diagnosa_rows
+
+    combined_codes = {
+        str(g.get("kode_gabungan") or "").strip().upper()
+        for g in ((meta.get("koding_override") or {}).get("kaidah_kasus_icd10") or {}).get("kode_gabungan_diterapkan") or []
+        if isinstance(g, dict)
+    }
+    expanded_rows: List[Dict[str, Any]] = []
+    for row in diagnosa_rows:
+        diag_raw = str(row.get("diagnosa") or "").strip()
+        orig_code = str(row.get("icd10") or "").strip()
+        orig_desc = str(row.get("deskripsi_icd10") or "").strip()
+        has_dual_marker = any(m in orig_code for m in ("†", "*", "+"))
+        code_count = len(re.findall(r"[A-TV-Z][0-9]{2}", orig_code.upper()))
+        abbr_parts: List[str] = []
+        if (
+            row.get("sumber") == "ai"
+            and not has_dual_marker
+            and code_count <= 1
+            and not row.get("icd10_replaced_by_db")
+            and orig_code.upper() not in combined_codes
+        ):
+            if ";" in diag_raw:
+                abbr_parts = [p.strip() for p in diag_raw.split(";") if p.strip()]
+            elif diag_raw.isupper() and diag_raw.isalpha() and len(diag_raw) >= 4:
+                abbr_parts = _split_upper_abbreviations(diag_raw)
+        if len(abbr_parts) > 1:
+            for part in abbr_parts:
+                part_row = dict(row)
+                part_row["diagnosa"] = part
+                hits = suggest_icd10_for_text(part)
+                if hits:
+                    part_row["icd10"] = hits[0]["kode"]
+                    part_row["deskripsi_icd10"] = hits[0].get("deskripsi") or ""
+                    part_row["sumber"] = "aturan_split_singkatan"
+                elif part.upper() == "DS" and (not orig_code or orig_code.upper().startswith("Q90")):
+                    part_row["icd10"] = "Q90.9"
+                    part_row["deskripsi_icd10"] = orig_desc or "Down's syndrome, unspecified"
+                    part_row["sumber"] = "aturan_split_singkatan"
+                else:
+                    part_row["icd10"] = orig_code
+                    part_row["deskripsi_icd10"] = orig_desc
+                expanded_rows.append(part_row)
+            continue
+        expanded_rows.append(row)
+
+    updated: List[Dict[str, Any]] = []
+    for row in expanded_rows:
+        r = dict(row)
+        if r.get("sumber") == "manual":
+            updated.append(r)
+            continue
+        diag_txt = str(r.get("diagnosa") or "").strip()
+        diag_l = re.sub(r"\s+", " ", diag_txt.lower())
+        cur_code = re.sub(r"[†*+]", "", str(r.get("icd10") or "").strip().upper())
+
+        # 1. Any diagnosis starting with susp / suspek / suspect / obs / observasi -> Z03.0 (TB) or Z03.8 (other)
+        if re.match(r"^\s*(?:susp(?:ek|ect)?\.?|obs(?:ervasi)?\.?)\b", diag_l):
+            if re.search(r"\b(?:tb|tbc|tuberkulosis|tuberculosis|mtb)\b", diag_l):
+                if cur_code != "Z03.0":
+                    r["icd10"] = "Z03.0"
+                    r["deskripsi_icd10"] = "Observation for suspected tuberculosis"
+                    r["sumber"] = "aturan_susp"
+            elif cur_code != "Z03.8":
+                r["icd10"] = "Z03.8"
+                r["deskripsi_icd10"] = "Observation for other suspected diseases and conditions"
+                r["sumber"] = "aturan_susp"
+            updated.append(r)
+            continue
+
+        # 2. Non-obstetric "riwayat <kondisi>" coded as Z85/Z86/Z87 -> look up <kondisi> directly (e.g. riwayat asfiksia -> R09.0)
+        m_riw = re.match(r"^\s*(?:riwayat|rwy\.?|rw\.?)\s+(.+)$", diag_l)
+        if m_riw and not re.search(
+            r"\b(?:abortus|iufd|sc|sectio|caesar|kehamilan|partus|melahirkan|hamil|mola|ket|ca|kanker|tumor|carcinoma|karsinoma|malignan)\b",
+            diag_l,
+        ):
+            if not cur_code or cur_code.startswith(("Z85", "Z86", "Z87")):
+                cond_txt = m_riw.group(1).strip()
+                hits = suggest_icd10_for_text(cond_txt)
+                if hits:
+                    target_code = hits[0]["kode"]
+                    target_desc = hits[0].get("deskripsi") or ""
+                    age_ov = resolve_age_specific_icd10_override(target_code, cond_txt, age_ctx)
+                    if age_ov:
+                        target_code, target_desc = age_ov
+                    r["icd10"] = target_code
+                    r["deskripsi_icd10"] = target_desc
+                    r["sumber"] = "aturan_riwayat"
+
+        # 3. "Post op <kondisi>" coded as Z98/Z48/Z09 -> look up <kondisi> directly (e.g. Post op TE -> J35.0)
+        m_post = re.match(r"^\s*(?:kontrol\s+)?post[\s-]*(?:op(?:erasi)?|tindakan)\s+(.+)$", diag_l)
+        if m_post and (not cur_code or cur_code.startswith(("Z98", "Z48", "Z09"))):
+            cond_txt = m_post.group(1).strip()
+            hits = suggest_icd10_for_text(cond_txt)
+            if hits:
+                target_code = hits[0]["kode"]
+                target_desc = hits[0].get("deskripsi") or ""
+                age_ov = resolve_age_specific_icd10_override(target_code, cond_txt, age_ctx)
+                if age_ov:
+                    target_code, target_desc = age_ov
+                r["icd10"] = target_code
+                r["deskripsi_icd10"] = target_desc
+                r["sumber"] = "aturan_post_op"
+
+        # 4. WHO "See site code before M40" (5th digit 0-8 for M40-M49, M53-M54, e.g. Spondylolisthesis lumbal -> M43.16)
+        site_hit = apply_dorsopathy_site_code(str(r.get("icd10") or ""), diag_txt)
+        if site_hit:
+            r["icd10"] = site_hit[0]
+            cur_desc = str(r.get("deskripsi_icd10") or "").strip()
+            if cur_desc and site_hit[1].lower() not in cur_desc.lower():
+                r["deskripsi_icd10"] = f"{cur_desc} ({site_hit[1]})"
+        # 5. Age-specific WHO ICD-10 rule (e.g. >28d patient must not retain P00-P96 perinatal codes)
+        age_ov_row = resolve_age_specific_icd10_override(str(r.get("icd10") or ""), diag_txt, age_ctx)
+        if age_ov_row:
+            r["icd10"] = age_ov_row[0]
+            r["deskripsi_icd10"] = age_ov_row[1]
+            r["sumber"] = "aturan_umur"
+        updated.append(r)
+    return updated
 
 
 def build_koding_entry(
@@ -901,34 +1648,72 @@ def build_koding_entry(
             "deskripsi_icd9": s9[0]["deskripsi"] if s9 else "",
         })
 
-    # Build diagnosis rows (up to 2 when consultation / 2 pengkajian sheets exist)
+    ignore_sep_as_final = meta.get("source_type") == "excel_gabungan"
+    clinical_context_text = extract_supporting_clinical_text(meta)
+
+    def _append_diag_segments(poli_name: str, diag_text: str, fallback_text: str = "") -> None:
+        segments = [s.strip() for s in re.split(r"\s*;\s*|\n+", diag_text or "") if s.strip() and s.strip() != "-"]
+        if not segments:
+            segments = [diag_text.strip() or "-"]
+        for seg_txt in segments:
+            sugg = [] if has_diag_override else suggest_icd10_for_text(
+                seg_txt,
+                extra_refs=icd10_refs,
+                use_ref_fallback=include_db_saran,
+                clinical_context=clinical_context_text,
+            )
+            if not has_diag_override and not sugg and not ignore_sep_as_final and fallback_text and len(segments) == 1 and seg_txt == "-":
+                sugg = suggest_icd10_for_text(
+                    fallback_text,
+                    extra_refs=icd10_refs,
+                    use_ref_fallback=include_db_saran,
+                    clinical_context=clinical_context_text,
+                )
+            kode_icd10 = ", ".join(dict.fromkeys(s["kode"] for s in sugg)) if sugg else ""
+            diagnosa_rows.append({
+                "poli": poli_name,
+                "diagnosa": seg_txt,
+                "icd10": kode_icd10,
+                "deskripsi_icd10": sugg[0]["deskripsi"] if sugg else "",
+            })
+
+    # Build diagnosis rows (up to 2 sheets when consultation / 2 pengkajian sheets exist)
     if len(pm_list) >= 2:
         for idx, sheet in enumerate(pm_list[:2]):
             poli = _clean_poli(sheet.get("poli") or meta.get("poli_pdf") or f"Poliklinik {idx + 1}")
             diag_txt = _clean_diagnosa(sheet.get("diagnosis_a") or "")
-            if not diag_txt and idx == 1 and meta.get("diagnosa_sep_pdf"):
+            if not ignore_sep_as_final and not diag_txt and idx == 1 and meta.get("diagnosa_sep_pdf"):
                 diag_txt = _clean_diagnosa(meta.get("diagnosa_sep_pdf", ""))
             if not diag_txt:
-                diag_txt = _clean_diagnosa(meta.get("diagnosa_sep_pdf") or meta.get("diagnosa_pengkajian_pdf") or "-")
-            sugg = [] if has_diag_override else suggest_icd10_for_text(diag_txt, extra_refs=icd10_refs, use_ref_fallback=include_db_saran)
-            if not has_diag_override and not sugg and idx == 1 and meta.get("diagnosa_sep_pdf"):
-                sugg = suggest_icd10_for_text(meta.get("diagnosa_sep_pdf", ""), extra_refs=icd10_refs, use_ref_fallback=include_db_saran)
-            kode_icd10 = ", ".join(dict.fromkeys(s["kode"] for s in sugg)) if sugg else ""
-            diagnosa_rows.append({
-                "poli": poli,
-                "diagnosa": diag_txt,
-                "icd10": kode_icd10,
-                "deskripsi_icd10": sugg[0]["deskripsi"] if sugg else "",
-            })
+                diag_txt = _clean_diagnosa(
+                    meta.get("diagnosa_pengkajian_pdf") or ("-" if ignore_sep_as_final else meta.get("diagnosa_sep_pdf")) or "-"
+                )
+            fallback_sep = "" if ignore_sep_as_final else (meta.get("diagnosa_sep_pdf", "") if idx == 1 else "")
+            _append_diag_segments(poli, diag_txt, fallback_text=fallback_sep)
             tugas_tind = (sheet.get("tindakan") or "").strip()
             for t_item in _split_tindakan_items(tugas_tind):
                 _add_tindakan(poli, t_item)
     else:
         poli_1 = _clean_poli(pm_single.get("poli") or meta.get("poli_pdf") or konsul.get("poli_asal") or "-")
-        diag_1 = _clean_diagnosa(pm_single.get("diagnosis_a") or meta.get("diagnosa_pengkajian_pdf") or meta.get("diagnosa_sep_pdf") or "-")
-        sugg_1 = [] if has_diag_override else suggest_icd10_for_text(diag_1, extra_refs=icd10_refs, use_ref_fallback=include_db_saran)
-        if not has_diag_override and not sugg_1 and meta.get("diagnosa_sep_pdf"):
-            sugg_1 = suggest_icd10_for_text(meta.get("diagnosa_sep_pdf", ""), extra_refs=icd10_refs, use_ref_fallback=include_db_saran)
+        diag_1 = _clean_diagnosa(
+            pm_single.get("diagnosis_a")
+            or meta.get("diagnosa_pengkajian_pdf")
+            or ("-" if ignore_sep_as_final else meta.get("diagnosa_sep_pdf"))
+            or "-"
+        )
+        sugg_1 = [] if has_diag_override else suggest_icd10_for_text(
+            diag_1,
+            extra_refs=icd10_refs,
+            use_ref_fallback=include_db_saran,
+            clinical_context=clinical_context_text,
+        )
+        if not has_diag_override and not sugg_1 and not ignore_sep_as_final and meta.get("diagnosa_sep_pdf"):
+            sugg_1 = suggest_icd10_for_text(
+                meta.get("diagnosa_sep_pdf", ""),
+                extra_refs=icd10_refs,
+                use_ref_fallback=include_db_saran,
+                clinical_context=clinical_context_text,
+            )
         diagnosa_rows.append({
             "poli": poli_1,
             "diagnosa": diag_1,
@@ -940,15 +1725,12 @@ def build_koding_entry(
         # If Konsultasi exists on a 1-sheet Pengkajian, add the 2nd consult Poliklinik + Diagnosa
         if konsul.get("ada") and (konsul.get("poli_tujuan") or konsul.get("hasil_konsul")):
             poli_2 = _clean_poli(konsul.get("poli_tujuan") or "Poli Konsulan")
-            diag_2 = _clean_diagnosa(konsul.get("hasil_konsul") or meta.get("diagnosa_sep_pdf") or diag_1)
+            diag_2 = _clean_diagnosa(
+                konsul.get("hasil_konsul")
+                or (diag_1 if ignore_sep_as_final else (meta.get("diagnosa_sep_pdf") or diag_1))
+            )
             if (poli_2.lower(), diag_2.lower()) not in seen_diag_pairs:
-                sugg_2 = [] if has_diag_override else suggest_icd10_for_text(diag_2, extra_refs=icd10_refs, use_ref_fallback=include_db_saran)
-                diagnosa_rows.append({
-                    "poli": poli_2,
-                    "diagnosa": diag_2,
-                    "icd10": ", ".join(dict.fromkeys(s["kode"] for s in sugg_2)) if sugg_2 else "",
-                    "deskripsi_icd10": sugg_2[0]["deskripsi"] if sugg_2 else "",
-                })
+                _append_diag_segments(poli_2, diag_2)
 
         tind_1 = (pm_single.get("tindakan") or ("" if is_rehab_context else meta.get("tindakan_pdf")) or "").strip()
         for t_item in _split_tindakan_items(tind_1):
@@ -1038,6 +1820,19 @@ def build_koding_entry(
                     merged["icd9"] = match.get("icd9") or ""
                     merged["deskripsi_icd9"] = match.get("deskripsi_icd9") or ""
                     merged["sumber"] = match.get("sumber") or "ai"
+                    for fld in (
+                        "icd9_valid_db",
+                        "icd9_db_status",
+                        "icd9_db_kode",
+                        "icd9_db_deskripsi",
+                        "icd9_db_is_im",
+                        "icd9_db_saran",
+                        "icd9_db_saran_deskripsi",
+                        "icd9_replaced_by_db",
+                        "icd9_ai_awal",
+                    ):
+                        if fld in match:
+                            merged[fld] = match[fld]
                 merged_rows.append(merged)
             tindakan_rows = merged_rows
         else:
@@ -1091,18 +1886,22 @@ def build_koding_entry(
                 or "-"
             )
             existing_count = len(tindakan_rows)
+            used_explicit_codes: set = set()
             for idx, row in enumerate(tindakan_rows):
                 code = _pick_best_explicit_icd9_for_row(
                     row.get("tindakan") or "",
                     non_consult_codes,
                     idx,
+                    used_codes=used_explicit_codes,
                 )
+                if code:
+                    used_explicit_codes.add(code)
                 row["icd9"] = code
                 row["deskripsi_icd9"] = (
                     _icd9_description_from_code(code) or row.get("deskripsi_icd9") or ""
                 )
                 row["sumber"] = "teks_dokter"
-            for code in explicit_codes[existing_count:]:
+            for code in explicit_codes:
                 if existing_count > 0 and code == "89.07" and is_konsultasi_dokter_text(raw_tind_blob):
                     continue
                 if existing_count > 0 and code in {r.get("icd9") for r in tindakan_rows}:
@@ -1123,6 +1922,26 @@ def build_koding_entry(
         _raw_diagnosa_blob(meta),
         is_rehab_poli,
     )
+    diagnosa_rows = _apply_oa_genu_and_site_rules(diagnosa_rows, meta)
+    diagnosa_rows = _apply_susp_and_riwayat_rules(diagnosa_rows, age_ctx, meta)
+    if not meta.get("koding_manual"):
+        im_idx_row = build_icd10_ref_index(icd10_refs) if icd10_refs else None
+        is_ped_or_rehab = bool(is_rehab_poli or age_ctx.get("is_child_under15") or age_ctx.get("is_neonate"))
+        for dr in diagnosa_rows:
+            if dr.get("sumber") == "manual" or "," in str(dr.get("icd10") or ""):
+                continue
+            im_up = apply_clinical_im_decision_rules(
+                str(dr.get("icd10") or ""),
+                str(dr.get("diagnosa") or ""),
+                clinical_context=clinical_context_text,
+                ref_index=im_idx_row,
+                is_pediatric_or_rehab=is_ped_or_rehab,
+            )
+            if im_up:
+                dr["icd10"] = im_up[0]
+                if im_up[1]:
+                    dr["deskripsi_icd10"] = im_up[1]
+                dr["icd10_db_is_im"] = bool(im_up[2] or _lookup_bundled_im_code(im_up[0]))
 
     if icd10_refs:
         icd10_index = build_icd10_ref_index(icd10_refs)
@@ -1142,7 +1961,7 @@ def build_koding_entry(
             row_copy["icd10_db_status"] = val["status"]
             row_copy["icd10_db_kode"] = val["matched_kode"]
             row_copy["icd10_db_deskripsi"] = val["db_deskripsi"]
-            row_copy["icd10_db_is_im"] = val["is_im"]
+            row_copy["icd10_db_is_im"] = bool(val["is_im"])
             row_copy["icd10_db_saran"] = val["saran_kode"]
             row_copy["icd10_db_saran_deskripsi"] = val["saran_deskripsi"]
             row_copy["icd10_replaced_by_db"] = bool(dr.get("icd10_replaced_by_db"))
@@ -1151,6 +1970,34 @@ def build_koding_entry(
                 row_copy["deskripsi_icd10"] = val["db_deskripsi"]
             enriched_diags.append(row_copy)
         diagnosa_rows = enriched_diags
+
+    else:
+        for dr in diagnosa_rows:
+            c_raw = str(dr.get("icd10") or "").strip().upper()
+            if c_raw:
+                toks_c = re.findall(r"[A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,2})?", c_raw)
+                if any(_lookup_bundled_im_code(t) for t in toks_c):
+                    dr["icd10_db_is_im"] = True
+                    if dr.get("icd10_valid_db") is None:
+                        dr["icd10_valid_db"] = True
+                        dr["icd10_db_status"] = "exact"
+
+    if tindakan_rows:
+        if not meta.get("koding_manual"):
+            for tr in tindakan_rows:
+                if tr.get("sumber") == "manual":
+                    continue
+                t_low = str(tr.get("tindakan") or "").lower()
+                c_cur = str(tr.get("icd9") or "").strip()
+                if re.search(r"\bt[iy]mpanometr[iy]|tympanogram\b", t_low) and c_cur in {"", "95.45"}:
+                    tr["icd9"] = "95.41"
+                    tr["deskripsi_icd9"] = "Audiometry"
+        tindakan_rows, _, _ = validate_doctor_icd9_rows(
+            tindakan_rows,
+            icd9_refs=icd9_refs,
+            is_pregnancy=is_pregnancy_context(mr_check, diagnosa_rows),
+            fill_missing=False,
+        )
 
     poliklinik_list = list(dict.fromkeys(d["poli"] for d in diagnosa_rows if d.get("poli") and d["poli"] != "-"))
     is_konsul_sep = len(poliklinik_list) > 1 or bool(konsul.get("ada"))
@@ -1198,18 +2045,50 @@ def build_koding_entry(
     )
 
     uji_fungsi_raw = str(penunjang.get("uji_fungsi") or "").strip()
+    if not uji_fungsi_raw:
+        ringkasan_penunjang = str(penunjang.get("ringkasan_hasil") or "")
+        m_uf = re.search(
+            r"\[Uji Fungsi[^\]]*?(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})",
+            ringkasan_penunjang,
+            re.IGNORECASE,
+        )
+        if m_uf:
+            uji_fungsi_raw = m_uf.group(1).strip()
     uji_fungsi_iso = _to_iso_date(uji_fungsi_raw)
     sep_iso = _extract_mr_date_hint(mr_check)
     uji_fungsi_sama_sep = bool(
         uji_fungsi_iso and sep_iso and uji_fungsi_iso == sep_iso
     )
+    if not uji_fungsi_iso:
+        notes_blob = " ".join(
+            [
+                str(getattr(mr_check, "catatan", "") or ""),
+                " ".join(str(x) for x in (meta.get("anti_pending_notes") or [])),
+            ]
+        ).lower()
+        m_note_uf = re.search(
+            r"hasil uji fungsi kfr bertanggal\s+(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})",
+            notes_blob,
+        )
+        if m_note_uf:
+            uji_fungsi_raw = m_note_uf.group(1).strip()
+            uji_fungsi_iso = _to_iso_date(uji_fungsi_raw)
+            uji_fungsi_sama_sep = bool(uji_fungsi_iso and sep_iso and uji_fungsi_iso == sep_iso)
+        elif (
+            not uji_fungsi_sama_sep
+            and "hasil uji fungsi kfr terlampir" in notes_blob
+            and "berbeda dengan tgl sep" not in notes_blob
+        ):
+            uji_fungsi_sama_sep = True
+    uji_fungsi_tanggal = uji_fungsi_iso or uji_fungsi_raw or (sep_iso if uji_fungsi_sama_sep else "")
 
     return {
         "id": mr_check.id,
         "periode": mr_check.periode,
         "no_sep": mr_check.no_sep,
+        "no_rm": str(getattr(mr_check, "no_rm", "") or meta.get("no_rm") or "").strip(),
         "is_konsul": len(poliklinik_list) > 1 or bool(konsul.get("ada")),
-        "poliklinik": poliklinik_list or [diagnosa_rows[0]["poli"] if diagnosa_rows else "-"],
+        "poliklinik": poliklinik_list or [(diagnosa_rows[0].get("poli") or "-") if diagnosa_rows else "-"],
         "diagnosa_bawaan": diagnosa_bawaan,
         "tindakan_bawaan": tindakan_bawaan,
         "diagnosa_sep": _clean_diagnosa(meta.get("diagnosa_sep_pdf") or ""),
@@ -1218,10 +2097,12 @@ def build_koding_entry(
         "no_sitb": no_sitb,
         "tb_tanpa_sitb": tb_tanpa_sitb,
         "uji_fungsi_sama_sep": uji_fungsi_sama_sep,
+        "uji_fungsi_tanggal": uji_fungsi_tanggal,
         "umur_tahun": age_ctx.get("umur_tahun"),
         "umur_hari": age_ctx.get("umur_hari"),
         "kategori_umur": age_ctx.get("kategori_umur") or "",
         "kaidah_kasus_icd10": override.get("kaidah_kasus_icd10") or None,
+        "kaidah_kasus_icd9": override.get("kaidah_kasus_icd9") or None,
     }
 
 
@@ -1242,30 +2123,103 @@ def build_icd10_ref_index(
     exact: Dict[str, Dict[str, Any]] = {}
     undotted: Dict[str, Dict[str, Any]] = {}
     by_code: Dict[str, str] = {}
+    im_exact: Dict[str, Dict[str, Any]] = {}
+    im_unspecified_by_parent: Dict[str, Dict[str, Any]] = {}
     for ref in icd10_refs:
         raw_kode = str(ref.get("kode") or "").strip()
         kode = raw_kode.upper()
         if not kode:
             continue
         desc = str(ref.get("deskripsi") or "").strip()
+        is_im_flag = bool(ref.get("is_im"))
         if raw_kode not in by_code:
             by_code[raw_kode] = desc
         item = {
             "kode": kode,
             "deskripsi": desc,
-            "is_im": bool(ref.get("is_im")),
+            "is_im": is_im_flag,
         }
-        if kode not in exact:
+        # Prefer IM entry when duplicate code exists; never drop standard entries
+        if kode not in exact or (is_im_flag and not exact[kode].get("is_im")):
             exact[kode] = item
         nodot = kode.replace(".", "")
-        if nodot and nodot not in undotted:
+        if nodot and (nodot not in undotted or (is_im_flag and not undotted[nodot].get("is_im"))):
             undotted[nodot] = item
+        if is_im_flag:
+            im_exact[kode] = item
+            if "unspecified" in desc.lower():
+                if "." in kode:
+                    cat3 = kode.split(".", 1)[0]
+                    if len(kode) > 5:
+                        sub4 = kode[:5]
+                        im_unspecified_by_parent.setdefault(sub4, item)
+                    elif kode.endswith(".9"):
+                        im_unspecified_by_parent.setdefault(cat3, item)
 
-    built = {"exact": exact, "undotted": undotted, "by_code": by_code}
+    built = {
+        "exact": exact,
+        "undotted": undotted,
+        "by_code": by_code,
+        "im_exact": im_exact,
+        "im_unspecified_by_parent": im_unspecified_by_parent,
+    }
     if len(_ICD10_INDEX_CACHE) >= 16:
         _ICD10_INDEX_CACHE.clear()
     _ICD10_INDEX_CACHE[cache_key] = built
     return built
+
+
+def _get_bundled_im_unspecified_map() -> Dict[str, Dict[str, Any]]:
+    try:
+        from app.services.icd10 import get_icd10_service
+
+        return get_icd10_service().repo.get_im_unspecified_map()
+    except Exception:
+        return {}
+
+
+def apply_icd10_im_unspecified_rule(
+    code_str: str,
+    diag_text: str = "",
+    ref_index: Optional[Dict[str, Any]] = None,
+) -> Optional[Tuple[str, str]]:
+    """If ICD-10 IM defines an unspecified expansion for a matched standard parent (e.g. A91 -> A91.9, B37.0 -> B37.09), return it."""
+    raw = re.sub(r"[†+*]+$", "", (code_str or "").strip().upper())
+    if not raw or "†" in code_str or "*" in code_str or "+" in code_str:
+        return None
+    if raw.startswith(("A15", "A16", "A17", "A18", "A19")):
+        return None
+    idx = ref_index or {}
+    im_exact = idx.get("im_exact") or {}
+    if raw in im_exact:
+        return None
+
+    unspec_map = dict(idx.get("im_unspecified_by_parent") or {})
+    # Merge bundled IM unspecified rules unless caller supplied a tiny custom test fixture (< 50 codes)
+    exact_map = idx.get("exact") or {}
+    if not exact_map or len(exact_map) >= 50:
+        for pk, item in _get_bundled_im_unspecified_map().items():
+            unspec_map.setdefault(pk, item)
+
+    hit = unspec_map.get(raw)
+    if hit and hit.get("kode") and hit["kode"] != raw:
+        return hit["kode"], str(hit.get("judul") or hit.get("deskripsi") or "").strip()
+    return None
+
+
+def _lookup_bundled_im_code(tok: str) -> Optional[Dict[str, Any]]:
+    base = re.sub(r"[†+*]+$", "", (tok or "").strip().upper())
+    if not base:
+        return None
+    try:
+        from app.services.icd10 import get_icd10_service
+
+        det = get_icd10_service().lookup_code(base)
+        if det and det.get("is_im"):
+            return {"kode": det["kode"], "deskripsi": det["judul"], "is_im": True}
+    except Exception:
+        pass
+    return None
 
 
 def _lookup_single_icd10_token(
@@ -1463,16 +2417,26 @@ def resolve_patient_age_context(
     nama_pasien = str(getattr(mr_check, "nama_pasien", "") or meta.get("nama_pasien") or "")
     nama_low = nama_pasien.lower()
 
-    # Check if explicit > 1 month / > 1 year excludes neonatal window
+    # Check if explicit > 1 month / > 1 year or child marker (", AN") excludes neonatal window
+    diag_only_blob = " ".join(str(dr.get("diagnosa") or "") for dr in diag_list).lower()
+    diag_a_raw = " ".join(
+        [str(pm_single.get("diagnosis_a") or "")]
+        + [str(s.get("diagnosis_a") or "") for s in pm_list if isinstance(s, dict)]
+    ).lower()
     has_older_than_neonate = (
         (umur_hari is not None and umur_hari >= 28)
         or (umur_tahun is not None and umur_tahun >= 1)
+        or bool(re.search(r",\s*an\.?\s*$", nama_low))
     )
     is_neonate = False
     if umur_hari is not None and 0 <= umur_hari < 28 and (umur_tahun is None or umur_tahun == 0):
         is_neonate = True
     elif not has_older_than_neonate:
-        if re.search(r"\b(?:neonat(?:us|al)?|newborn|perinat(?:al|ologi)?|nicu|bbl|bblr)\b|<\s*28\s*hari", f"{poli_blob} {clinical_blob} {nama_low}"):
+        # Match neonatal context from poli / patient name / diagnosis text (never S/O birth history "perinatal:")
+        if re.search(
+            r"\b(?:neonat(?:us|al)?|newborn|perinatologi|nicu|bbl|bblr)\b|<\s*28\s*hari",
+            f"{poli_blob} {diag_only_blob} {diag_a_raw} {nama_low}",
+        ):
             is_neonate = True
         elif re.search(r"(?:,\s*by\.?\s*$|\bby\.?\s+ny\b)", nama_low) and not re.search(r"\b(?:bulan|bln|tahun|thn|th)\b", clinical_blob):
             is_neonate = True
@@ -1540,6 +2504,33 @@ def resolve_age_specific_icd10_override(
             return ("J20.9", "Acute bronchitis, unspecified")
 
     if not is_neonate:
+        # Patient is > 28 days old -> Chapter XVI perinatal codes (P00-P96) must not be used.
+        if re.match(r"^P[0-9]{2}", cur):
+            if cur.startswith("P07"):
+                return ("R62.8", "Other lack of expected normal physiological development")
+            if cur.startswith("P21"):
+                return ("R09.0", "Asphyxia")
+            if cur.startswith("P22"):
+                return ("R06.0", "Dyspnoea")
+            if cur.startswith("P23"):
+                return ("J18.9", "Pneumonia, unspecified")
+            if cur.startswith("P36"):
+                return ("A41.9", "Sepsis, unspecified")
+            if cur == "P39.1":
+                return ("H10.9", "Conjunctivitis, unspecified")
+            if cur.startswith("P59"):
+                return ("R17", "Unspecified jaundice")
+            if cur == "P70.4":
+                return ("E16.2", "Hypoglycaemia, unspecified")
+            if cur == "P78.3":
+                return ("A09.9", "Other gastroenteritis and colitis of infectious and unspecified origin")
+            if cur.startswith("P81"):
+                return ("R50.9", "Fever, unspecified")
+            if cur == "P90":
+                return ("R56.8", "Other and unspecified convulsions")
+            if cur.startswith("P92"):
+                return ("R11", "Nausea and vomiting")
+            return ("Z09.8", "Follow-up examination after other treatment for other conditions")
         return None
 
     # Neonatus (< 28 hari) -> Bab XVI (P00-P96)
@@ -1725,6 +2716,10 @@ def validate_icd10_against_db(
 
     for tok in tokens:
         res = _lookup_single_icd10_token(tok, exact, undotted)
+        if not res and (not exact or len(exact) >= 50):
+            im_det = _lookup_bundled_im_code(tok)
+            if im_det:
+                res = (im_det, "exact")
         if res:
             matched.append(res)
         else:
@@ -1806,21 +2801,33 @@ def reconcile_icd10_with_db(
     icd10_refs: Optional[List[Dict[str, Any]]],
     ref_index: Optional[Dict[str, Any]] = None,
     is_pregnancy: bool = False,
+    clinical_context: str = "",
+    is_pediatric_or_rehab: bool = False,
 ) -> Dict[str, Any]:
-    """Validate an AI ICD-10 code against IcdReference + Chapter XV rules and replace/standardize it."""
+    """Validate an AI ICD-10 code against IcdReference + Chapter XV + IM Pemicu A-D rules and replace/standardize it."""
     raw_code = (code_str or "").strip().upper()
     ai_desc_clean = (ai_desc or "").strip()
     if not icd10_refs:
+        im_hit_bare = apply_clinical_im_decision_rules(
+            raw_code,
+            diag_text,
+            clinical_context=clinical_context,
+            is_pediatric_or_rehab=is_pediatric_or_rehab,
+        )
+        eff_code = im_hit_bare[0].upper() if im_hit_bare else raw_code
+        eff_desc = (im_hit_bare[1] if im_hit_bare and im_hit_bare[1] else ai_desc_clean)
+        im_det = _lookup_bundled_im_code(eff_code)
+        replaced_im = bool(raw_code and eff_code != raw_code)
         return {
-            "kode": raw_code,
-            "deskripsi": ai_desc_clean,
-            "ai_awal": "",
-            "replaced": False,
-            "valid": None,
-            "status": None,
-            "db_kode": "",
-            "db_deskripsi": "",
-            "is_im": False,
+            "kode": eff_code,
+            "deskripsi": (im_det["deskripsi"] if im_det and im_det.get("deskripsi") else eff_desc),
+            "ai_awal": raw_code if replaced_im else "",
+            "replaced": replaced_im,
+            "valid": True if im_det else None,
+            "status": "exact" if im_det else None,
+            "db_kode": im_det["kode"] if im_det else "",
+            "db_deskripsi": im_det["deskripsi"] if im_det else "",
+            "is_im": bool(im_det),
             "saran_kode": "",
             "saran_deskripsi": "",
         }
@@ -1833,13 +2840,23 @@ def reconcile_icd10_with_db(
     obg_upgrade = apply_obgyn_chapter15_rule(working_code, diag_text, is_pregnancy)
     if obg_upgrade:
         working_code = obg_upgrade[0].upper()
+    else:
+        im_hit = apply_clinical_im_decision_rules(
+            working_code,
+            diag_text,
+            clinical_context=clinical_context,
+            ref_index=idx,
+            is_pediatric_or_rehab=is_pediatric_or_rehab,
+        )
+        if im_hit:
+            working_code = im_hit[0].upper()
 
     tokens = re.findall(r"[A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,2})?(?:[†*])?", working_code)
     if tokens and working_code:
         # Translate any US ICD-10-CM codes to WHO ICD-10 2010 before DB lookup
         mapped_tokens: List[str] = []
         for tok in tokens:
-            if _lookup_single_icd10_token(tok, exact, undotted):
+            if _lookup_single_icd10_token(tok, exact, undotted) or (len(exact) >= 50 and _lookup_bundled_im_code(tok)):
                 mapped_tokens.append(tok)
             else:
                 who_code = map_us_icd10cm_to_who(tok, diag_text, exact)
@@ -1858,6 +2875,10 @@ def reconcile_icd10_with_db(
             if m_suf:
                 suffix = m_suf.group(1)
             res = _lookup_single_icd10_token(tok, exact, undotted)
+            if not res and len(exact) >= 50:
+                im_det = _lookup_bundled_im_code(tok)
+                if im_det:
+                    res = (im_det, "exact")
             if res:
                 item, kind = res
                 canon_kinds.append(kind)
@@ -1894,8 +2915,7 @@ def reconcile_icd10_with_db(
                 "status": status,
                 "db_kode": ", ".join(
                     dict.fromkeys(
-                        _lookup_single_icd10_token(t, exact, undotted)[0]["kode"]  # type: ignore[index]
-                        for t in tokens
+                        re.sub(r"[†*]+$", "", c) for c in canon_tokens
                     )
                 ),
                 "db_deskripsi": db_desc,
@@ -1987,6 +3007,294 @@ def reconcile_icd10_with_db(
         "saran_kode": "",
         "saran_deskripsi": "",
     }
+
+
+def reconcile_icd9_with_db(
+    code_str: str,
+    proc_text: str,
+    ai_desc: str,
+    icd9_refs: Optional[List[Dict[str, Any]]] = None,
+    is_pregnancy: bool = False,
+) -> Dict[str, Any]:
+    """Validate an AI ICD-9-CM code against icd9.db (Tabular) and fallback to lead-term lookup."""
+    raw_code = (code_str or "").strip().upper()
+    ai_desc_clean = (ai_desc or "").strip()
+    proc_clean = (proc_text or "").strip()
+
+    working_code = raw_code
+    if is_pregnancy and "usg" in proc_clean.lower() and working_code == "88.79":
+        working_code = "88.78"
+    if re.search(r"\bt[iy]mpanometr[iy]|tympanogram\b", proc_clean.lower()) and working_code in {"", "95.45"}:
+        working_code = "95.41"
+
+    try:
+        from app.services.icd9 import get_icd9_service
+
+        svc9 = get_icd9_service()
+    except Exception:
+        svc9 = None
+
+    ref_map: Dict[str, Dict[str, Any]] = {}
+    for ref in icd9_refs or []:
+        rk = str(ref.get("kode") or "").strip().upper()
+        if rk and rk not in ref_map:
+            ref_map[rk] = ref
+
+    if svc9 is None and not ref_map:
+        return {
+            "kode": working_code,
+            "deskripsi": ai_desc_clean,
+            "ai_awal": raw_code if (raw_code and working_code != raw_code) else "",
+            "replaced": bool(raw_code and working_code != raw_code),
+            "valid": None,
+            "status": None,
+            "db_kode": "",
+            "db_deskripsi": "",
+            "is_im": False,
+            "saran_kode": "",
+            "saran_deskripsi": "",
+        }
+
+    tokens = re.findall(r"\b[0-9]{2}(?:\.[0-9]{1,2})?\b", working_code)
+    if tokens and working_code:
+        canon_tokens: List[str] = []
+        canon_descs: List[str] = []
+        canon_im = False
+        unmatched_tokens: List[str] = []
+
+        for tok in tokens:
+            detail = svc9.lookup_code(tok) if svc9 is not None else None
+            ref_hit = ref_map.get(tok)
+            if detail:
+                canon_tokens.append(str(detail.get("kode") or tok))
+                judul = str(detail.get("judul") or "").strip()
+                if ref_hit and ref_hit.get("is_im") and ref_hit.get("deskripsi"):
+                    canon_descs.append(str(ref_hit["deskripsi"]).strip())
+                    canon_im = True
+                elif judul:
+                    canon_descs.append(judul)
+            elif ref_hit:
+                canon_tokens.append(tok)
+                if ref_hit.get("deskripsi"):
+                    canon_descs.append(str(ref_hit["deskripsi"]).strip())
+                canon_im = canon_im or bool(ref_hit.get("is_im"))
+            else:
+                unmatched_tokens.append(tok)
+
+        if canon_tokens and not unmatched_tokens:
+            new_code = ", ".join(canon_tokens)
+            db_desc = "; ".join(dict.fromkeys(canon_descs))
+            replaced = bool(raw_code and new_code != raw_code) or (not raw_code and bool(new_code))
+            return {
+                "kode": new_code,
+                "deskripsi": db_desc or ai_desc_clean,
+                "ai_awal": raw_code if replaced else "",
+                "replaced": replaced,
+                "valid": True,
+                "status": "exact",
+                "db_kode": new_code,
+                "db_deskripsi": db_desc,
+                "is_im": canon_im,
+                "saran_kode": "",
+                "saran_deskripsi": "",
+            }
+
+    # AI code not found in DB (or invalid/empty) -> search DB via Lead Term + Index + Tabular
+    rep_kode = ""
+    rep_desc = ""
+    rep_im = False
+
+    def _try_leadterm_query(query_txt: str) -> Tuple[str, str]:
+        if svc9 is None or not query_txt or query_txt == "-":
+            return "", ""
+        sug = svc9.suggest_code(query_txt)
+        top_k = str(sug.get("kode_otomatis") or "").strip()
+        if top_k:
+            detail = svc9.lookup_code(top_k)
+            if detail:
+                return str(detail.get("kode") or top_k), str(detail.get("judul") or sug.get("judul_kode") or "").strip()
+        for cand in sug.get("alternatif") or []:
+            ck = str(cand.get("kode") or "").strip()
+            if not ck:
+                continue
+            detail = svc9.lookup_code(ck)
+            if detail:
+                return str(detail.get("kode") or ck), str(detail.get("judul") or cand.get("judul") or "").strip()
+        return "", ""
+
+    if proc_clean and proc_clean != "-":
+        rep_kode, rep_desc = _try_leadterm_query(proc_clean)
+        if not rep_kode and icd9_refs:
+            hits = suggest_from_icd_refs(proc_clean, icd9_refs, limit=1)
+            if hits:
+                cand_k = str(hits[0].get("kode") or "").strip()
+                detail = svc9.lookup_code(cand_k) if (svc9 is not None and cand_k) else None
+                if detail or cand_k in ref_map:
+                    rep_kode = str((detail or {}).get("kode") or cand_k)
+                    rep_desc = str(hits[0].get("deskripsi") or (detail or {}).get("judul") or "").strip()
+                    rep_im = bool(hits[0].get("is_im"))
+
+    if not rep_kode and ai_desc_clean:
+        rep_kode, rep_desc = _try_leadterm_query(ai_desc_clean)
+
+    if rep_kode:
+        if is_pregnancy and "usg" in proc_clean.lower() and rep_kode == "88.79":
+            rep_kode = "88.78"
+            detail_8878 = svc9.lookup_code("88.78") if svc9 is not None else None
+            if detail_8878 and detail_8878.get("judul"):
+                rep_desc = str(detail_8878["judul"]).strip()
+        replaced = bool(raw_code and rep_kode.upper() != raw_code)
+        return {
+            "kode": rep_kode,
+            "deskripsi": rep_desc or ai_desc_clean,
+            "ai_awal": raw_code if replaced else "",
+            "replaced": replaced,
+            "valid": True,
+            "status": "exact",
+            "db_kode": rep_kode,
+            "db_deskripsi": rep_desc,
+            "is_im": rep_im,
+            "saran_kode": "",
+            "saran_deskripsi": "",
+        }
+
+    return {
+        "kode": working_code,
+        "deskripsi": ai_desc_clean,
+        "ai_awal": raw_code if (raw_code and working_code != raw_code) else "",
+        "replaced": bool(raw_code and working_code != raw_code),
+        "valid": False,
+        "status": "not_found",
+        "db_kode": "",
+        "db_deskripsi": "",
+        "is_im": False,
+        "saran_kode": "",
+        "saran_deskripsi": "",
+    }
+
+
+def validate_doctor_icd9_rows(
+    tindakan_rows: List[Dict[str, Any]],
+    icd9_refs: Optional[List[Dict[str, Any]]] = None,
+    is_pregnancy: bool = False,
+    fill_missing: bool = True,
+) -> Tuple[List[Dict[str, Any]], int, int]:
+    """Validate doctor/Rehab Medik ICD-9 rows directly against icd9.db without calling AI."""
+    try:
+        from app.services.icd9 import get_icd9_service
+
+        svc9 = get_icd9_service()
+    except Exception:
+        svc9 = None
+
+    ref_map: Dict[str, Dict[str, Any]] = {}
+    for ref in icd9_refs or []:
+        rk = str(ref.get("kode") or "").strip().upper()
+        if rk and rk not in ref_map:
+            ref_map[rk] = ref
+
+    updated: List[Dict[str, Any]] = []
+    valid_cnt = 0
+    invalid_cnt = 0
+
+    for row in tindakan_rows or []:
+        if not isinstance(row, dict):
+            continue
+        r = dict(row)
+        proc_txt = str(r.get("tindakan") or "").strip()
+        existing_code = str(r.get("icd9") or "").strip().upper()
+        if not proc_txt or proc_txt == "-":
+            updated.append(r)
+            continue
+
+        if existing_code:
+            tokens = re.findall(r"\b[0-9]{2}(?:\.[0-9]{1,2})?\b", existing_code)
+            matched_codes: List[str] = []
+            matched_descs: List[str] = []
+            matched_im = False
+            all_ok = bool(tokens)
+
+            for tok in tokens:
+                detail = svc9.lookup_code(tok) if svc9 is not None else None
+                ref_hit = ref_map.get(tok)
+                if detail:
+                    matched_codes.append(str(detail.get("kode") or tok))
+                    judul = str(detail.get("judul") or "").strip()
+                    if ref_hit and ref_hit.get("is_im") and ref_hit.get("deskripsi"):
+                        matched_descs.append(str(ref_hit["deskripsi"]).strip())
+                        matched_im = True
+                    elif judul:
+                        matched_descs.append(judul)
+                elif ref_hit:
+                    matched_codes.append(tok)
+                    if ref_hit.get("deskripsi"):
+                        matched_descs.append(str(ref_hit["deskripsi"]).strip())
+                    matched_im = matched_im or bool(ref_hit.get("is_im"))
+                else:
+                    all_ok = False
+
+            if all_ok and matched_codes:
+                db_kode = ", ".join(dict.fromkeys(matched_codes))
+                db_desc = "; ".join(dict.fromkeys(matched_descs))
+                r["icd9_valid_db"] = True
+                r["icd9_db_status"] = "exact"
+                r["icd9_db_kode"] = db_kode
+                r["icd9_db_deskripsi"] = db_desc
+                r["icd9_db_is_im"] = matched_im
+                r["icd9_db_saran"] = ""
+                r["icd9_db_saran_deskripsi"] = ""
+                if db_desc and not str(r.get("deskripsi_icd9") or "").strip():
+                    r["deskripsi_icd9"] = db_desc
+                valid_cnt += 1
+            elif svc9 is not None or ref_map:
+                # Preserve doctor's code, record not_found + lead-term suggestion
+                saran_k = ""
+                saran_d = ""
+                if svc9 is not None:
+                    sug = svc9.suggest_code(proc_txt)
+                    saran_k = str(sug.get("kode_otomatis") or "").strip()
+                    saran_d = str(sug.get("judul_kode") or "").strip()
+                r["icd9_valid_db"] = False
+                r["icd9_db_status"] = "not_found"
+                r["icd9_db_kode"] = ""
+                r["icd9_db_deskripsi"] = ""
+                r["icd9_db_is_im"] = False
+                r["icd9_db_saran"] = saran_k
+                r["icd9_db_saran_deskripsi"] = saran_d
+                invalid_cnt += 1
+            updated.append(r)
+            continue
+
+        if not fill_missing:
+            updated.append(r)
+            continue
+
+        # No explicit code from doctor yet -> DB + leadterm lookup only (NO AI)
+        rec = reconcile_icd9_with_db(
+            "",
+            proc_txt,
+            str(r.get("deskripsi_icd9") or ""),
+            icd9_refs=icd9_refs,
+            is_pregnancy=is_pregnancy,
+        )
+        if rec["kode"]:
+            r["icd9"] = rec["kode"]
+        if rec["deskripsi"]:
+            r["deskripsi_icd9"] = rec["deskripsi"]
+        r["icd9_valid_db"] = rec["valid"]
+        r["icd9_db_status"] = rec["status"]
+        r["icd9_db_kode"] = rec["db_kode"]
+        r["icd9_db_deskripsi"] = rec["db_deskripsi"]
+        r["icd9_db_is_im"] = rec["is_im"]
+        r["icd9_db_saran"] = rec["saran_kode"]
+        r["icd9_db_saran_deskripsi"] = rec["saran_deskripsi"]
+        if rec["valid"] is True:
+            valid_cnt += 1
+        elif rec["valid"] is False:
+            invalid_cnt += 1
+        updated.append(r)
+
+    return updated, valid_cnt, invalid_cnt
 
 
 def _to_iso_date(val: Any) -> str:

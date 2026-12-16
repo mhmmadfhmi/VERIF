@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Reques
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from pydantic import BaseModel
 from sqlalchemy import func, or_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 from sqlalchemy.orm.attributes import flag_modified
 
 from app.config import settings
@@ -18,7 +18,9 @@ from app.services.audit_service import log_audit
 from app.services.coding_helper import (
     build_koding_entry,
     filter_mr_by_date_range,
+    normalize_clinical_diagnosis_text,
     resolve_mr_dates,
+    suggest_icd10_for_text,
 )
 from app.services.icd_dictionary import (
     get_cached_icd_refs,
@@ -30,6 +32,11 @@ from app.services.icd10 import (
     get_icd10_service,
     get_who_icd10_summary,
     sync_who_icd10_to_reference,
+)
+from app.services.icd9 import (
+    get_icd9_db_summary,
+    get_icd9_service,
+    sync_icd9_to_reference,
 )
 
 router = APIRouter(prefix="/koding", tags=["Fitur Koding"])
@@ -328,20 +335,66 @@ def search_icd_dictionary(
                 IcdReference.deskripsi.ilike(like),
             )
         )
-    rows = query.order_by(IcdReference.kode.asc()).limit(limit).all()
-    return {
-        "items": [
-            {
-                "id": r.id,
-                "sistem": r.sistem,
-                "kode": r.kode,
-                "deskripsi": r.deskripsi,
-                "is_im": bool(r.is_im),
-                "sumber_file": r.sumber_file,
-            }
-            for r in rows
-        ]
-    }
+    rows = query.order_by(IcdReference.is_im.desc(), IcdReference.kode.asc()).limit(limit).all()
+    items = [
+        {
+            "id": r.id,
+            "sistem": r.sistem,
+            "kode": r.kode,
+            "deskripsi": r.deskripsi,
+            "is_im": bool(r.is_im),
+            "sumber_file": r.sumber_file,
+        }
+        for r in rows
+    ]
+    if sys_u in {"ALL", "ICD10"} and term and len(items) < limit:
+        seen_k = {it["kode"].upper() for it in items if it["sistem"] == "ICD10"}
+        norm_term = normalize_clinical_diagnosis_text(term)
+        search_terms = [term]
+        if norm_term and norm_term.lower() != term.lower():
+            search_terms.append(norm_term)
+        # Only fall back to abbreviation-to-code mapping when raw literal query has no direct IcdReference match
+        if not items:
+            try:
+                for sh in suggest_icd10_for_text(term, use_ref_fallback=False):
+                    sk = str(sh.get("kode") or "").strip().upper()
+                    if sk and sk not in seen_k:
+                        base_s = sk.split()[0].rstrip("†+*")
+                        vol1_det = get_icd10_service().lookup_code(base_s)
+                        is_im_s = bool((vol1_det or {}).get("is_im") or sh.get("is_im"))
+                        seen_k.add(sk)
+                        items.append({
+                            "id": 0,
+                            "sistem": "ICD10",
+                            "kode": sk,
+                            "deskripsi": (vol1_det or {}).get("judul") or sh.get("deskripsi") or "",
+                            "is_im": is_im_s,
+                            "sumber_file": "ICD 10 2010 IM.pdf" if is_im_s else "WHO ICD-10 (Normalisasi)",
+                        })
+            except Exception:
+                pass
+        try:
+            for st in search_terms:
+                vol1_hits = get_icd10_service().repo.search_vol1(st, limit=limit)
+                for vh in vol1_hits:
+                    if not vh.get("is_im"):
+                        continue
+                    vk = str(vh.get("kode") or "").strip().upper()
+                    if vk and vk not in seen_k:
+                        seen_k.add(vk)
+                        items.insert(0 if vk.startswith(term.upper()) else len(items), {
+                            "id": 0,
+                            "sistem": "ICD10",
+                            "kode": vk,
+                            "deskripsi": str(vh.get("judul") or "").strip(),
+                            "is_im": True,
+                            "sumber_file": "ICD 10 2010 IM.pdf",
+                        })
+                    if len(items) >= limit:
+                        break
+        except Exception:
+            pass
+    return {"items": items[:limit]}
 
 
 @router.post("/icd-dictionary/import")
@@ -539,6 +592,93 @@ def sync_who_icd10_reference_table(
     }
 
 
+@router.get("/icd9/meta")
+def get_icd9_db_meta(
+    current_user: User = Depends(get_current_user),
+):
+    return get_icd9_db_summary()
+
+
+@router.get("/icd9/lookup")
+def lookup_icd9_db_code(
+    code: str = Query(..., min_length=1),
+    current_user: User = Depends(get_current_user),
+):
+    clean = (code or "").strip()
+    if not clean:
+        raise HTTPException(status_code=400, detail="Parameter 'code' wajib diisi.")
+    detail = get_icd9_service().lookup_code(clean)
+    if not detail:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Kode ICD-9-CM '{clean}' tidak ditemukan di kamus ICD-9-CM aktif.",
+        )
+    return detail
+
+
+@router.get("/icd9/search")
+def search_icd9_db_dictionary(
+    q: str = "",
+    current_user: User = Depends(get_current_user),
+):
+    term = (q or "").strip()
+    if not term:
+        return {"tabular": [], "index": []}
+    return get_icd9_service().search_dictionary(term)
+
+
+@router.post("/icd9/suggest")
+def suggest_icd9_db_code(
+    payload: WhoSuggestIn,
+    current_user: User = Depends(get_current_user),
+):
+    text = (payload.text or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Teks tindakan tidak boleh kosong.")
+    return get_icd9_service().suggest_code(text)
+
+
+@router.post("/icd9/validate-case")
+def validate_icd9_db_case(
+    payload: WhoSuggestIn,
+    current_user: User = Depends(get_current_user),
+):
+    codes = list(payload.context_codes or [])
+    if payload.text and payload.text.strip():
+        codes.extend([c.strip() for c in re.split(r"[,;\s]+", payload.text.strip()) if c.strip()])
+    return get_icd9_service().validate_case(codes)
+
+
+@router.post("/icd9/sync-to-reference")
+def sync_icd9_db_reference_table(
+    payload: WhoSyncIn,
+    request: Request,
+    current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    res = sync_icd9_to_reference(
+        db,
+        facility_id=current_user.facility_id,
+        replace_existing=payload.replace_existing,
+    )
+    stats = _dictionary_stats(db, current_user.facility_id)
+    log_audit(
+        db,
+        facility_id=current_user.facility_id,
+        action="SYNC_ICD9_DICTIONARY",
+        resource_type="icd_reference",
+        resource_id="ICD-9-CM-PDF",
+        detail=f"Sinkronisasi kamus ICD-9-CM PDF: {res['imported']} kode disinkronkan ke referensi DB",
+        user_id=current_user.id,
+        username=current_user.username,
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        **res,
+        "stats": stats,
+    }
+
+
 def _normalize_koding_periode(periode: str) -> str:
     p = periode.strip()
     if re.fullmatch(r"\d{2}-\d{2}-\d{4}", p):
@@ -674,6 +814,12 @@ def _primary_kode_icd10(entry: Dict[str, Any]) -> str:
     return "Z09.8"
 
 
+def _strip_dagger_asterisk_for_excel(code_str: str) -> List[str]:
+    """Strip dagger (†), asterisk (*), and '+' symbols and split combined codes for Excel export."""
+    clean = re.sub(r"[†*+]+", " ", str(code_str or ""))
+    return [tok.strip() for tok in clean.split() if tok.strip() and tok.strip() not in {"-", "--"}]
+
+
 def _expand_excel_rows_for_entry(idx: int, entry: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Build Excel rows per SEP (Konsul split per clinic) with joined diagnosa/ICD-10 and tindakan/ICD-9."""
     poli_list = entry.get("poliklinik") or []
@@ -727,57 +873,83 @@ def _expand_excel_rows_for_entry(idx: int, entry: Dict[str, Any]) -> List[Dict[s
     if not buckets:
         buckets.append({"poli": poli_list[0] if poli_list else "-", "diags": [], "tinds": []})
 
-    out_rows: List[Dict[str, Any]] = []
-    first_for_sep = True
     primary_kode = _primary_kode_icd10(entry)
     uji_sama_sep = bool(entry.get("uji_fungsi_sama_sep"))
-    uji_target = 0
+    uji_fungsi_tgl = (str(entry.get("uji_fungsi_tanggal") or "").strip() if _is_rehab_entry(entry) else "")
+
+    all_diags: List[Dict[str, Any]] = []
+    all_tinds: List[Dict[str, Any]] = []
+    poli_names: List[str] = []
+    for b in buckets:
+        p = (b.get("poli") or "").strip()
+        if p and p not in poli_names:
+            poli_names.append(p)
+        all_diags.extend(b.get("diags") or [])
+        all_tinds.extend(b.get("tinds") or [])
+
+    diag_labels, diag_codes = _aligned_diag_pairs(all_diags)
+    tind_names: List[str] = []
+    tind_codes: List[str] = []
+    seen_tind = set()
+    for t in all_tinds:
+        name = str(t.get("tindakan") or "").strip()
+        if name:
+            key = re.sub(r"\s+", " ", name.lower())
+            if key not in seen_tind:
+                seen_tind.add(key)
+                tind_names.append(name)
+        for c in _split_code_items(t.get("icd9")):
+            if c == "89.07":
+                continue
+            if c not in tind_codes:
+                tind_codes.append(c)
+
+    # Uji Fungsi performed on the same date as the SEP -> add 89.01 ; 93.01 to the recap row.
     if uji_sama_sep:
-        for pos, b in enumerate(buckets):
-            if re.search(r"rehab|kfr", str(b.get("poli") or "").lower()):
-                uji_target = pos
-                break
-    for b_idx, b in enumerate(buckets):
-        diag_labels, diag_codes = _aligned_diag_pairs(b["diags"])
-        tind_names: List[str] = []
-        tind_codes: List[str] = []
-        seen_tind = set()
-        for t in b["tinds"]:
-            name = str(t.get("tindakan") or "").strip()
-            if name:
-                key = re.sub(r"\s+", " ", name.lower())
-                if key not in seen_tind:
-                    seen_tind.add(key)
-                    tind_names.append(name)
-            for c in _split_code_items(t.get("icd9")):
-                if c not in tind_codes:
-                    tind_codes.append(c)
+        if "Uji Fungsi" not in tind_names:
+            tind_names.append("Uji Fungsi")
+        for code in ("89.01", "93.01"):
+            if code not in tind_codes:
+                tind_codes.append(code)
 
-        # Uji Fungsi performed on the same date as the SEP -> add 89.01 ; 93.01 to the recap row.
-        if uji_sama_sep and b_idx == uji_target:
-            if "Uji Fungsi" not in tind_names:
-                tind_names.append("Uji Fungsi")
-            for code in ("89.01", "93.01"):
-                if code not in tind_codes:
-                    tind_codes.append(code)
+    row_poli = " ; ".join(poli_names) if poli_names else (poli_list[0] if poli_list else "-")
+    clean_diag_codes: List[str] = []
+    seen_excel_codes = {primary_kode.upper()} if primary_kode else set()
+    for c in diag_codes:
+        for part in _strip_dagger_asterisk_for_excel(c):
+            part_u = part.upper()
+            if part_u not in seen_excel_codes:
+                seen_excel_codes.add(part_u)
+                clean_diag_codes.append(part)
+    icd10_cell = " ; ".join(([primary_kode] if primary_kode else []) + clean_diag_codes)
+    # For Rehab Medik, export Tindakan Bawaan (Asli Dokter) verbatim so coders can audit ICD-9 against the doctor's raw text.
+    rehab_bawaan_list = [
+        str(tb.get("tindakan") or "").strip()
+        for tb in (entry.get("tindakan_bawaan") or [])
+        if str(tb.get("tindakan") or "").strip()
+    ]
+    if _is_rehab_entry(entry) and rehab_bawaan_list:
+        tindakan_cell = " ; ".join(rehab_bawaan_list)
+        if uji_sama_sep and "uji fungsi" not in tindakan_cell.lower():
+            tindakan_cell = f"{tindakan_cell} ; Uji Fungsi"
+    else:
+        tindakan_cell = " ; ".join(tind_names)
 
-        row_poli = (b.get("poli") or "").strip() or (poli_list[0] if poli_list else "-")
-        icd10_cell = " ; ".join([primary_kode] + [c for c in diag_codes if c])
-        out_rows.append(
-            {
-                "No": idx if first_for_sep else "",
-                "Periode": entry.get("periode") or "",
-                "No. SEP": entry.get("no_sep") or "",
-                "Jenis Kunjungan": jenis_kunjungan,
-                "Poliklinik": row_poli,
-                "Diagnosa": " ; ".join(diag_labels),
-                "Kode ICD-10": icd10_cell,
-                "Tindakan": " ; ".join(tind_names),
-                "Kode ICD-9": " ; ".join(tind_codes),
-            }
-        )
-        first_for_sep = False
-    return out_rows
+    return [
+        {
+            "No": idx,
+            "Periode": entry.get("periode") or "",
+            "No. SEP": entry.get("no_sep") or "",
+            "No. Rekam Medis": entry.get("no_rm") or "",
+            "Jenis Kunjungan": jenis_kunjungan,
+            "Poliklinik": row_poli,
+            "Diagnosa": " ; ".join(diag_labels),
+            "Kode ICD-10": icd10_cell,
+            "Tindakan": tindakan_cell,
+            "Kode ICD-9": " ; ".join(tind_codes),
+            "Tanggal Uji Fungsi": uji_fungsi_tgl,
+        }
+    ]
 
 
 def _export_koding_excel(
@@ -878,9 +1050,9 @@ def _export_koding_excel(
 
         if rows:
             for r_start, r_end, sep_rows in sep_row_spans:
-                # Merge SEP-level columns (No, Periode, No. SEP, Jenis Kunjungan) when SEP spans multiple rows
+                # Merge SEP-level columns (No, Periode, No. SEP, No. Rekam Medis, Jenis Kunjungan) when SEP spans multiple rows
                 if r_end > r_start:
-                    for col_idx in (1, 2, 3, 4):
+                    for col_idx in (1, 2, 3, 4, 5):
                         ws.merge_cells(
                             start_row=r_start,
                             start_column=col_idx,
@@ -893,7 +1065,7 @@ def _export_koding_excel(
                             wrap_text=True,
                         )
 
-                # Merge consecutive rows with the same Poliklinik (col 5) inside the same SEP
+                # Merge consecutive rows with the same Poliklinik (col 6) inside the same SEP
                 p_start = r_start
                 prev_poli = (sep_rows[0].get("Poliklinik") or "").strip()
                 for offset in range(1, len(sep_rows) + 1):
@@ -903,11 +1075,11 @@ def _export_koding_excel(
                         if p_end > p_start and prev_poli:
                             ws.merge_cells(
                                 start_row=p_start,
-                                start_column=5,
+                                start_column=6,
                                 end_row=p_end,
-                                end_column=5,
+                                end_column=6,
                             )
-                            ws.cell(p_start, 5).alignment = Alignment(
+                            ws.cell(p_start, 6).alignment = Alignment(
                                 horizontal="left",
                                 vertical="center",
                                 wrap_text=True,
@@ -999,19 +1171,48 @@ def list_koding_from_rekam_medis(
 
     icd10_refs = get_cached_icd_refs(db, current_user.facility_id, "ICD10")
     icd9_refs = get_cached_icd_refs(db, current_user.facility_id, "ICD9")
-    ordered = q.order_by(MedicalRecordCheck.id.desc())
+    ordered = q.options(defer(MedicalRecordCheck.extracted_text_preview)).order_by(
+        MedicalRecordCheck.id.desc()
+    )
 
     has_date_range = bool(tanggal_awal or tanggal_akhir)
     has_search = bool(search and search.strip())
 
     if has_date_range or has_search:
+        q_low = (search or "").strip().lower()
+        is_sep_query = bool(
+            has_search
+            and (
+                re.fullmatch(r"[0-9]{4}[rv][0-9a-z]+", q_low)
+                or re.search(r"[0-9]{4,}v[0-9a-z]+", q_low)
+            )
+        )
+        if is_sep_query:
+            ordered = ordered.filter(MedicalRecordCheck.no_sep.ilike(f"%{q_low}%"))
+            if not has_date_range:
+                total = ordered.count()
+                sliced = ordered.offset(offset).limit(limit).all()
+                sliced_dates = resolve_mr_dates(db, current_user.facility_id, sliced)
+                return {
+                    "total": total,
+                    "items": [
+                        {
+                            **build_koding_entry(m, icd10_refs=icd10_refs, icd9_refs=icd9_refs),
+                            "tgl_sep": sliced_dates.get(m.id, ""),
+                        }
+                        for m in sliced
+                    ],
+                }
+
         all_rows = ordered.limit(5000).all()
-        all_dates = resolve_mr_dates(db, current_user.facility_id, all_rows)
+        all_dates = resolve_mr_dates(db, current_user.facility_id, all_rows) if has_date_range else {}
         if has_date_range:
             all_rows = filter_mr_by_date_range(all_rows, all_dates, tanggal_awal, tanggal_akhir)
-        if not has_search:
+        if not has_search or is_sep_query:
             total = len(all_rows)
             sliced = all_rows[offset : offset + limit]
+            if not has_date_range:
+                all_dates = resolve_mr_dates(db, current_user.facility_id, sliced)
             return {
                 "total": total,
                 "items": [
@@ -1023,7 +1224,6 @@ def list_koding_from_rekam_medis(
                 ],
             }
         matched_rows = []
-        q_low = (search or "").strip().lower()
         for m in all_rows:
             if (
                 q_low in (m.no_sep or "").lower()
@@ -1031,6 +1231,20 @@ def list_koding_from_rekam_medis(
                 or q_low in (m.no_rm or "").lower()
             ):
                 matched_rows.append(m)
+                continue
+            raw_meta = m.extracted_metadata or {}
+            ovr = raw_meta.get("koding_override") or {}
+            if ovr.get("diagnosa_rows") or ovr.get("tindakan_rows"):
+                fast_entry = {
+                    "no_sep": m.no_sep or "",
+                    "no_rm": m.no_rm or "",
+                    "poliklinik": [raw_meta.get("poli_pdf") or ""],
+                    "diagnosa_sep": raw_meta.get("diagnosa_sep_pdf") or "",
+                    "diagnosa_rows": ovr.get("diagnosa_rows") or [],
+                    "tindakan_rows": ovr.get("tindakan_rows") or [],
+                }
+                if _matches_koding_search(fast_entry, q_low):
+                    matched_rows.append(m)
                 continue
             entry = build_koding_entry(
                 m,
@@ -1042,6 +1256,8 @@ def list_koding_from_rekam_medis(
                 matched_rows.append(m)
         total = len(matched_rows)
         sliced = matched_rows[offset : offset + limit]
+        if not has_date_range:
+            all_dates = resolve_mr_dates(db, current_user.facility_id, sliced)
         return {
             "total": total,
             "items": [
@@ -1083,6 +1299,8 @@ def update_koding_codes(
     if not mr:
         raise HTTPException(status_code=404, detail="Data Rekam Medis tidak ditemukan.")
 
+    icd10_refs = get_cached_icd_refs(db, current_user.facility_id, "ICD10")
+    icd9_refs = get_cached_icd_refs(db, current_user.facility_id, "ICD9")
     meta = dict(mr.extracted_metadata or {})
     meta["koding_manual"] = True
     meta["koding_override"] = {
@@ -1091,6 +1309,52 @@ def update_koding_codes(
     }
     mr.extracted_metadata = meta
     flag_modified(mr, "extracted_metadata")
+    try:
+        from app.services.ai_coder import (
+            _is_kk005_active,
+            _resolve_patient_sitb,
+            validate_entry_with_who_case_rules,
+        )
+        from app.services.coding_helper import (
+            build_icd10_ref_index,
+            is_pregnancy_context,
+            resolve_patient_age_context,
+        )
+
+        entry_tmp = build_koding_entry(mr, icd10_refs=icd10_refs, icd9_refs=icd9_refs)
+        age_ctx = resolve_patient_age_context(mr, diagnosa_rows=entry_tmp.get("diagnosa_rows"))
+        is_preg = is_pregnancy_context(mr, entry_tmp.get("diagnosa_rows"))
+        sitb_num = _resolve_patient_sitb(mr)
+        kaidah10 = validate_entry_with_who_case_rules(
+            entry_tmp,
+            icd10_refs=icd10_refs,
+            ref_index=build_icd10_ref_index(icd10_refs) if icd10_refs else None,
+            enable_ba_rules=_is_kk005_active(db, current_user.facility_id),
+            age_ctx=age_ctx,
+            is_pregnancy=is_preg,
+            sitb_number=sitb_num,
+            enforce_sitb=True,
+        )
+        tind_codes = [
+            str(r.get("icd9") or "").strip()
+            for r in (entry_tmp.get("tindakan_rows") or [])
+            if isinstance(r, dict) and str(r.get("icd9") or "").strip()
+        ]
+        kaidah9 = (
+            get_icd9_service().validate_case(tind_codes, is_pregnancy=is_preg)
+            if tind_codes
+            else None
+        )
+        meta["koding_override"] = {
+            "diagnosa_rows": entry_tmp.get("diagnosa_rows") or payload.diagnosa_rows,
+            "tindakan_rows": entry_tmp.get("tindakan_rows") or payload.tindakan_rows,
+            "kaidah_kasus_icd10": kaidah10,
+            "kaidah_kasus_icd9": kaidah9,
+        }
+        mr.extracted_metadata = meta
+        flag_modified(mr, "extracted_metadata")
+    except Exception:
+        pass
     db.commit()
     db.refresh(mr)
 
@@ -1105,6 +1369,4 @@ def update_koding_codes(
         username=current_user.username,
         ip_address=request.client.host if request.client else "",
     )
-    icd10_refs = get_cached_icd_refs(db, current_user.facility_id, "ICD10")
-    icd9_refs = get_cached_icd_refs(db, current_user.facility_id, "ICD9")
     return build_koding_entry(mr, icd10_refs=icd10_refs, icd9_refs=icd9_refs)

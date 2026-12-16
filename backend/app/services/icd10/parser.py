@@ -170,7 +170,7 @@ def parse_vol1_lines(lines_by_page: Iterable[Tuple[int, List[str]]], conn: sqlit
     pending_subdiv_item = None  # (digit, marker)
     prev_plain_line = ""
     subdiv_range: Optional[Tuple[str, str]] = None
-    subdiv_items: List[Tuple[str, int, int, str, str]] = []  # (digit, dagger, asterisk, judul, paired)
+    subdiv_items: List[Dict[str, Any]] = []  # {"digit", "dagger", "asterisk", "judul", "paired", "includes", "excludes", "notes"}
 
     counts = {"chapters": 0, "blocks": 0, "categories": 0, "codes": 0, "excludes": 0}
     section_buf: List[str] = []
@@ -178,7 +178,7 @@ def parse_vol1_lines(lines_by_page: Iterable[Tuple[int, List[str]]], conn: sqlit
     def flush_section(code_key: Optional[str], field: Optional[str], buf: List[str]) -> None:
         if not code_key or not field or not buf:
             return
-        text = " ".join(s.strip() for s in buf if s.strip()).strip()
+        text = "\n".join(s.strip() for s in buf if s.strip()).strip()
         if not text:
             return
         col = {"includes": "includes_text", "excludes": "excludes_text", "note": "catatan"}[field]
@@ -188,7 +188,7 @@ def parse_vol1_lines(lines_by_page: Iterable[Tuple[int, List[str]]], conn: sqlit
         existing = row[0] or ""
         if text in existing:
             return
-        merged = f"{existing}; {text}" if existing else text
+        merged = f"{existing}\n{text}" if existing else text
         conn.execute(f"UPDATE code SET {col} = ? WHERE kode = ?", (merged, code_key))
         if field == "excludes":
             for target in extract_exclude_targets(text):
@@ -212,15 +212,41 @@ def parse_vol1_lines(lines_by_page: Iterable[Tuple[int, List[str]]], conn: sqlit
         for cat_row in rows:
             cat3 = cat_row["kode_3"]
             cat_page = cat_row["halaman_pdf"]
-            for digit, dagger, asterisk, judul, paired in subdiv_items:
-                sub_code = f"{cat3}.{digit}"
+            for it in subdiv_items:
+                sub_code = f"{cat3}.{it['digit']}"
+                inc_str = "\n".join(it["includes"]).strip()
+                exc_str = "\n".join(it["excludes"]).strip()
+                note_str = "\n".join(it["notes"]).strip()
                 conn.execute(
                     """
                     INSERT OR IGNORE INTO code(
-                        kode, kategori_3, judul, parent, dagger, asterisk, paired_code, halaman_pdf
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        kode, kategori_3, judul, parent, includes_text, excludes_text, catatan, dagger, asterisk, paired_code, halaman_pdf
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (sub_code, cat3, judul, cat3, dagger, asterisk, paired, cat_page),
+                    (
+                        sub_code,
+                        cat3,
+                        it["judul"],
+                        cat3,
+                        inc_str,
+                        exc_str,
+                        note_str,
+                        it["dagger"],
+                        it["asterisk"],
+                        it["paired"],
+                        cat_page,
+                    ),
+                )
+                conn.execute(
+                    """
+                    UPDATE code
+                    SET includes_text = CASE WHEN COALESCE(includes_text, '') = '' THEN ? ELSE includes_text END,
+                        excludes_text = CASE WHEN COALESCE(excludes_text, '') = '' THEN ? ELSE excludes_text END,
+                        catatan = CASE WHEN COALESCE(catatan, '') = '' THEN ? ELSE catatan END,
+                        paired_code = CASE WHEN COALESCE(paired_code, '') = '' THEN ? ELSE paired_code END
+                    WHERE kode = ?
+                    """,
+                    (inc_str, exc_str, note_str, it["paired"], sub_code),
                 )
                 counts["codes"] += 1
         subdiv_range = None
@@ -308,31 +334,51 @@ def parse_vol1_lines(lines_by_page: Iterable[Tuple[int, List[str]]], conn: sqlit
             if pending_subdiv_item:
                 d, marker = pending_subdiv_item
                 pending_subdiv_item = None
-                subdiv_items.append((d, int(marker == "†"), int(marker == "*"), line, ""))
+                subdiv_items.append({
+                    "digit": d,
+                    "dagger": int(marker == "†"),
+                    "asterisk": int(marker == "*"),
+                    "judul": line,
+                    "paired": "",
+                    "includes": [],
+                    "excludes": [],
+                    "notes": [],
+                })
                 continue
 
             if subdiv_range:
-                s_only = SUBDIV_ONLY_RE.match(line)
-                if s_only:
-                    pending_subdiv_item = (s_only.group(1), s_only.group(2))
-                    continue
-                sitem_m = SUBDIV_ITEM_RE.match(line)
-                if sitem_m:
-                    subdiv_items.append(
-                        (
-                            sitem_m.group(1),
-                            int(sitem_m.group(2) == "†"),
-                            int(sitem_m.group(2) == "*"),
-                            sitem_m.group(3).strip(),
-                            "",
-                        )
-                    )
-                    continue
-                if subdiv_items:
-                    pair_m = re.search(r"\(\s*([A-Z]\d{2}\.\d)\*\s*\)", line)
-                    if pair_m and not subdiv_items[-1][4]:
-                        d, dg, ak, jt, _ = subdiv_items[-1]
-                        subdiv_items[-1] = (d, dg, ak, jt, pair_m.group(1))
+                if CAT3_RE.match(line) or CAT3_ONLY_RE.match(line) or CHAPTER_RE.match(line):
+                    pass
+                else:
+                    s_only = SUBDIV_ONLY_RE.match(line)
+                    if s_only:
+                        pending_subdiv_item = (s_only.group(1), s_only.group(2))
+                        continue
+                    sitem_m = SUBDIV_ITEM_RE.match(line)
+                    if sitem_m:
+                        subdiv_items.append({
+                            "digit": sitem_m.group(1),
+                            "dagger": int(sitem_m.group(2) == "†"),
+                            "asterisk": int(sitem_m.group(2) == "*"),
+                            "judul": sitem_m.group(3).strip(),
+                            "paired": "",
+                            "includes": [],
+                            "excludes": [],
+                            "notes": [],
+                        })
+                        continue
+                    if subdiv_items:
+                        pair_m = re.search(r"\(\s*([A-Z]\d{2}\.\d)\*\s*\)", line)
+                        if pair_m and not subdiv_items[-1]["paired"]:
+                            subdiv_items[-1]["paired"] = pair_m.group(1)
+                        low_sub = line.lower()
+                        if low_sub.startswith("excludes:"):
+                            subdiv_items[-1]["excludes"].append(line.split(":", 1)[1].strip())
+                        elif low_sub.startswith(("note:", "use additional ", "[see")):
+                            subdiv_items[-1]["notes"].append(line)
+                        elif not low_sub.startswith("includes:"):
+                            subdiv_items[-1]["includes"].append(line)
+                        continue
 
             chap_m = CHAPTER_RE.match(line)
             if chap_m:
@@ -369,6 +415,8 @@ def parse_vol1_lines(lines_by_page: Iterable[Tuple[int, List[str]]], conn: sqlit
             if block_range_only and current_chapter_id is not None and not line.lower().startswith(("includes:", "excludes:")):
                 # Only treat as a block header when not inside a continuation like "( O00-O99 )".
                 if not active_section or (prev_plain_line and not prev_plain_line.endswith((":", "·", ")")) and not prev_plain_line.startswith("·") and len(prev_plain_line) < 60):
+                    if prev_plain_line and section_buf and section_buf[-1] == prev_plain_line:
+                        section_buf.pop()
                     flush_subdiv_group()
                     flush_section(current_code, active_section, section_buf)
                     section_buf.clear()
@@ -452,12 +500,15 @@ def parse_vol1_lines(lines_by_page: Iterable[Tuple[int, List[str]]], conn: sqlit
                 flush_section(current_code, active_section, section_buf)
                 section_buf = [line.split(":", 1)[1].strip()]
                 active_section = "excludes"
-            elif lower.startswith("note:") or lower.startswith("use additional "):
+            elif lower.startswith(("note:", "use additional ", "[see ", "see site code")):
                 flush_section(current_code, active_section, section_buf)
-                section_buf = [line.split(":", 1)[1].strip() if ":" in line else line]
+                section_buf = [line.split(":", 1)[1].strip() if lower.startswith("note:") else line]
                 active_section = "note"
             elif active_section:
                 section_buf.append(line)
+            elif current_code:
+                section_buf = [line]
+                active_section = "includes"
             prev_plain_line = line
 
     flush_subdiv_group()

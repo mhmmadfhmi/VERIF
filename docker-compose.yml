@@ -36,8 +36,10 @@ services:
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND: redis://redis:6379/1
       USE_CELERY: "true"
-      JWT_SECRET: change-me-in-production-32bytes-key
-      FILE_ENCRYPTION_KEY: ""
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production-32bytes-key}
+      FILE_ENCRYPTION_KEY: ${FILE_ENCRYPTION_KEY:-}
+    volumes:
+      - backend_data:/app/data
     depends_on:
       - postgres
       - redis
@@ -50,6 +52,10 @@ services:
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND: redis://redis:6379/1
       USE_CELERY: "true"
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production-32bytes-key}
+      FILE_ENCRYPTION_KEY: ${FILE_ENCRYPTION_KEY:-}
+    volumes:
+      - backend_data:/app/data
     depends_on:
       - postgres
       - redis
@@ -66,3 +72,4 @@ services:
 volumes:
   postgres_data:
   minio_data:
+  backend_data:

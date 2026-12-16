@@ -158,7 +158,12 @@ async def upload_files(
         if auto_process:
             if settings.USE_CELERY:
                 from app.celery_app import process_upload_batch_task
-                process_upload_batch_task.delay(batch.id)
+                process_upload_batch_task.delay(
+                    batch.id,
+                    None,
+                    True,
+                    excel_password,
+                )
             else:
                 background_tasks.add_task(
                     _bg_process, batch.id, True, excel_password

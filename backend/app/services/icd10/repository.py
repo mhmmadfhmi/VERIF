@@ -1,6 +1,7 @@
 """SQLite repository layer for ICD-10 lookup, index search, and AI cache."""
 
 import json
+import re
 import sqlite3
 import threading
 from typing import Dict, List, Optional
@@ -50,14 +51,29 @@ class ICD10Repository:
         if not row:
             return None
 
+        parent_row = None
+        if row["parent"]:
+            parent_row = self.conn.execute(
+                "SELECT kode, includes_text, excludes_text, catatan FROM code WHERE kode = ?",
+                (row["parent"],),
+            ).fetchone()
+
+        def _combine_notes(own: Optional[str], parent_val: Optional[str], parent_code: str) -> str:
+            own_s = (own or "").strip()
+            par_s = (parent_val or "").strip()
+            if own_s and par_s and par_s not in own_s:
+                return f"{own_s}\n\n[Kategori {parent_code}]\n{par_s}"
+            return own_s or (f"[Kategori {parent_code}]\n{par_s}" if par_s else "")
+
         children = self.conn.execute(
             "SELECT kode, judul, dagger, asterisk, halaman_pdf FROM code WHERE parent = ? ORDER BY kode",
             (row["kode"],),
         ).fetchall()
 
+        parent_code = row["parent"] or ""
         excludes = self.conn.execute(
-            "SELECT kode_atau_rentang_dikecualikan, teks_asli FROM code_excludes WHERE kode_sumber = ?",
-            (row["kode"],),
+            "SELECT kode_atau_rentang_dikecualikan, teks_asli FROM code_excludes WHERE kode_sumber IN (?, ?)",
+            (row["kode"], parent_code),
         ).fetchall()
 
         return {
@@ -65,12 +81,25 @@ class ICD10Repository:
             "kategori_3": row["kategori_3"],
             "judul": row["judul"],
             "parent": row["parent"],
-            "includes_text": row["includes_text"],
-            "excludes_text": row["excludes_text"],
-            "catatan": row["catatan"],
+            "includes_text": _combine_notes(
+                row["includes_text"],
+                parent_row["includes_text"] if parent_row else "",
+                parent_code,
+            ),
+            "excludes_text": _combine_notes(
+                row["excludes_text"],
+                parent_row["excludes_text"] if parent_row else "",
+                parent_code,
+            ),
+            "catatan": _combine_notes(
+                row["catatan"],
+                parent_row["catatan"] if parent_row else "",
+                parent_code,
+            ),
             "dagger": bool(row["dagger"]),
             "asterisk": bool(row["asterisk"]),
             "paired_code": row["paired_code"],
+            "is_im": "Indonesian Modification (IM)" in (row["catatan"] or ""),
             "halaman_pdf": row["halaman_pdf"],
             "chapter": {
                 "nomor": row["chapter_no"],
@@ -99,28 +128,70 @@ class ICD10Repository:
         ).fetchall()
         return [dict(r) for r in rows]
 
-    def search_vol1(self, query: str, limit: int = 20) -> List[dict]:
+    def search_vol1(self, query: str, limit: int = 25) -> List[dict]:
         """Search Vol 1 codes by code prefix, title, or includes text."""
         q = query.strip()
         if not q:
             return []
         like = f"%{q}%"
+        like_low = f"%{q.lower()}%"
         prefix = f"{q.upper()}%"
         rows = self.conn.execute(
             """
-            SELECT kode, kategori_3, judul, includes_text, dagger, asterisk, halaman_pdf
+            SELECT kode, kategori_3, judul, includes_text, dagger, asterisk, halaman_pdf,
+                   CASE WHEN catatan LIKE '%Indonesian Modification (IM)%' THEN 1 ELSE 0 END AS is_im
             FROM code
             WHERE UPPER(kode) LIKE ? OR judul LIKE ? OR includes_text LIKE ?
             ORDER BY
                 CASE WHEN UPPER(kode) = UPPER(?) THEN 0
                      WHEN UPPER(kode) LIKE ? THEN 1
-                     ELSE 2 END,
+                     WHEN LOWER(judul) LIKE ? THEN 2
+                     ELSE 3 END,
+                is_im DESC,
+                LENGTH(judul) ASC,
                 kode
             LIMIT ?
             """,
-            (prefix, like, like, q, prefix, limit),
+            (prefix, like, like, q, prefix, like_low, limit),
         ).fetchall()
-        return [dict(r) for r in rows]
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["is_im"] = bool(d.get("is_im"))
+            out.append(d)
+        return out
+
+    def get_im_unspecified_map(self) -> Dict[str, dict]:
+        """Return {parent_code: {kode, judul, is_im: True}} for ICD-10 IM unspecified expansions."""
+        rows = self.conn.execute(
+            """
+            SELECT kode, judul, parent, kategori_3, catatan, halaman_pdf
+            FROM code
+            WHERE catatan LIKE '%Indonesian Modification (IM)%'
+              AND LOWER(judul) LIKE '%unspecified%'
+            ORDER BY kode
+            """
+        ).fetchall()
+        out: Dict[str, dict] = {}
+        for r in rows:
+            kode = str(r["kode"] or "").strip().upper()
+            if not kode:
+                continue
+            item = {
+                "kode": kode,
+                "judul": str(r["judul"] or "").strip(),
+                "is_im": True,
+                "catatan": str(r["catatan"] or "").strip(),
+                "halaman_pdf": r["halaman_pdf"],
+            }
+            parent = str(r["parent"] or "").strip().upper()
+            cat3 = str(r["kategori_3"] or "").strip().upper()
+            if parent and parent != kode and parent not in out:
+                out[parent] = item
+            # For 4-char IM unspecified expansion on 3-char category (e.g. A91.9, B86.9, C64.9)
+            if len(kode) == 5 and kode.endswith(".9") and cat3 and cat3 not in out:
+                out[cat3] = item
+        return out
 
     def search_index_fts(self, terms: List[str], limit: int = 30) -> List[dict]:
         """Search Vol 3 index terms via FTS5 and fallback LIKE when tokens are partial."""
@@ -131,6 +202,26 @@ class ICD10Repository:
         clean_tokens = [t for t in clean_tokens if len(t) >= 2]
         if not clean_tokens:
             return []
+
+        code_ref_rows = []
+        for raw_w in raw_words:
+            cw = raw_w.strip().upper().rstrip("†*")
+            if re.match(r"^[A-TV-Z]\d{2}(?:\.?\d{0,2})$", cw):
+                cw_nodot = cw.replace(".", "")
+                code_ref_rows.extend(
+                    self.conn.execute(
+                        """
+                        SELECT it.*, main.teks AS main_term_text
+                        FROM index_term it
+                        LEFT JOIN index_term main ON main.id = it.main_term_id
+                        WHERE UPPER(REPLACE(COALESCE(it.kode_ref, ''), '.', '')) LIKE ?
+                           OR UPPER(REPLACE(COALESCE(it.kode_alt_dagger, ''), '.', '')) LIKE ?
+                        ORDER BY it.level ASC, it.id ASC
+                        LIMIT ?
+                        """,
+                        (f"{cw_nodot}%", f"{cw_nodot}%", limit),
+                    ).fetchall()
+                )
 
         fts_or = " OR ".join(f"{tok}*" for tok in clean_tokens)
         head_prefix = f"{clean_tokens[0].lower()}%"
@@ -177,7 +268,7 @@ class ICD10Repository:
         ).fetchall()
         seen_ids = set()
         rows = []
-        for r in list(mod_and_rows) + list(main_rows) + list(sub_rows):
+        for r in list(code_ref_rows) + list(mod_and_rows) + list(main_rows) + list(sub_rows):
             if r["id"] not in seen_ids:
                 seen_ids.add(r["id"])
                 rows.append(r)

@@ -36,14 +36,19 @@ def get_who_icd10_summary(db_path: Path = DEFAULT_DB_PATH) -> Dict[str, Any]:
     svc = get_icd10_service(db_path)
     meta = svc.get_meta()
     excludes_count = conn.execute("SELECT COUNT(*) FROM code_excludes").fetchone()[0]
+    im_count = conn.execute(
+        "SELECT COUNT(*) FROM code WHERE catatan LIKE '%Indonesian Modification (IM)%'"
+    ).fetchone()[0]
     return {
         "chapters": int(meta.get("chapters", "0") or 0),
         "categories": int(meta.get("categories", "0") or 0),
         "codes": int(meta.get("codes", "0") or 0),
+        "im_codes": int(im_count or 0),
         "excludes_rules": int(excludes_count or 0),
         "index_terms": int(meta.get("index_terms", "0") or 0),
         "source_mode": meta.get("source_mode", "sample_who_2010"),
         "source_note": meta.get("source_note", ""),
+        "im_source_note": meta.get("im_source_note", ""),
     }
 
 
@@ -53,18 +58,18 @@ def sync_who_icd10_to_reference(
     replace_existing: bool = False,
     db_path: Path = DEFAULT_DB_PATH,
 ) -> Dict[str, Any]:
-    """Sync all WHO 2010 Vol. 1 codes from icd10.db into IcdReference for the given facility."""
+    """Sync all WHO 2010 + IM Vol. 1 codes from icd10.db into IcdReference for the given facility."""
     from app.services.icd_dictionary import save_icd_references
 
     conn = get_thread_connection(db_path)
     get_icd10_service(db_path)
-    rows = conn.execute("SELECT kode, judul FROM code ORDER BY kode ASC").fetchall()
+    rows = conn.execute("SELECT kode, judul, catatan FROM code ORDER BY kode ASC").fetchall()
     entries = [
         {
             "sistem": "ICD10",
             "kode": str(r["kode"]).strip().upper(),
             "deskripsi": str(r["judul"]).strip(),
-            "is_im": False,
+            "is_im": "Indonesian Modification (IM)" in (r["catatan"] or ""),
         }
         for r in rows
         if r["kode"] and r["judul"]
@@ -73,13 +78,14 @@ def sync_who_icd10_to_reference(
         db,
         facility_id=facility_id,
         entries=entries,
-        filename="ICD-10 2010 (WHO Vol.1 & Vol.3)",
+        filename="ICD-10 2010 (WHO Vol.1 + IM)",
         replace_existing=replace_existing,
         forced_sistem="ICD10",
     )
     return {
         **res,
         "who_total": len(entries),
+        "im_total": sum(1 for e in entries if e["is_im"]),
     }
 
 

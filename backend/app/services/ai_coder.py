@@ -10,17 +10,25 @@ from sqlalchemy.orm.attributes import flag_modified
 from app.config import settings
 from app.models import AiCodingCache, EklaimClaim, MedicalRecordCheck, SitbRecord, ValidationRule
 from app.services.coding_helper import (
+    apply_clinical_im_decision_rules,
+    apply_dorsopathy_site_code,
+    apply_icd10_im_unspecified_rule,
     apply_obgyn_chapter15_rule,
     build_icd10_ref_index,
     build_koding_entry,
+    extract_supporting_clinical_text,
     filter_mr_by_date_range,
     is_pregnancy_context,
     is_rehab_context_text,
+    normalize_clinical_diagnosis_text,
+    reconcile_icd9_with_db,
     reconcile_icd10_with_db,
     resolve_age_specific_icd10_override,
     resolve_mr_dates,
     resolve_patient_age_context,
+    split_dental_fdi_notation,
     suggest_icd10_for_text,
+    validate_doctor_icd9_rows,
 )
 from app.services.icd_dictionary import get_cached_icd_refs, suggest_from_icd_refs
 
@@ -113,6 +121,23 @@ def _needs_row_upgrade(
         return True
     if (sistem or "").upper() == "ICD10" and _resolve_susp_or_sopt_override(teks, kode):
         return True
+    if (sistem or "").upper() == "ICD10":
+        tl = (teks or "").strip().lower()
+        cu = re.sub(r"[†*+]", "", (kode or "").strip().upper())
+        if re.match(r"^\s*(?:riwayat|rwy\.?|rw\.?)\s+.+$", tl) and cu.startswith(("Z85", "Z86", "Z87")) and not re.search(
+            r"\b(?:abortus|iufd|sc|sectio|caesar|kehamilan|partus|melahirkan|hamil|mola|ket)\b", tl
+        ):
+            return True
+        if re.match(r"^\s*(?:kontrol\s+)?post[\s-]*(?:op(?:erasi)?|tindakan)\s+.+$", tl) and cu.startswith(("Z98", "Z48", "Z09")):
+            return True
+        if apply_dorsopathy_site_code(cu, teks):
+            return True
+        if apply_clinical_im_decision_rules(cu, teks):
+            return True
+        if apply_icd10_im_unspecified_rule(cu, teks):
+            return True
+        if any(kw in tl for kw in ("oa genu", "osteoarthritis genu", "osteoartritis genu", "gonarthrosis", "oa lutut")) and not re.search(r"\bM17\.0\b", cu):
+            return True
     if (sistem or "").upper() == "ICD10" and age_ctx:
         if resolve_age_specific_icd10_override(kode, teks, age_ctx):
             return True
@@ -336,6 +361,8 @@ def _call_ai_batch(items: List[Dict[str, Any]]) -> Tuple[Dict[int, Dict[str, Any
         }
         if it.get("konteks"):
             p_it["konteks"] = it["konteks"]
+        if it.get("bukti_klinis"):
+            p_it["bukti_klinis"] = it["bukti_klinis"]
         if it.get("referensi_cm_im"):
             p_it["referensi_cm_im"] = it["referensi_cm_im"]
         prompt_items.append(p_it)
@@ -345,12 +372,12 @@ def _call_ai_batch(items: List[Dict[str, Any]]) -> Tuple[Dict[int, Dict[str, Any
         system_prompt = (
             "Anda adalah coder klinis rumah sakit Indonesia memakai standar resmi ICD-9-CM + Indonesian Modification (IM) "
             "sesuai Kemenkes RI / BPJS Kesehatan (INA-CBG / iDRG). "
-            "Tugas Anda untuk setiap item tindakan:\n"
-            "1. Pisahkan tindakan berbeda menjadi elemen terpisah dalam array 'items'.\n"
-            "2. PERTAHANKAN nama tindakan asli pada field 'nama'.\n"
-            "3. Tetapkan kode ICD-9-CM + IM paling akurat pada 'kode' dan deskripsinya pada 'deskripsi'. "
-            "Prioritaskan 'referensi_cm_im' jika cocok. Konsultasi dokter spesialis = '89.07'; "
+            "Tugas Anda untuk setiap item tindakan (ikuti alur resmi ICD-9-CM):\n"
+            "1. Identifikasi Lead Term kata kunci tindakan/prosedur (mis. Excision, Incision, Removal, Repair, Biopsy, Ultrasonography), bukan organ tubuhnya (kecuali eponim seperti Appendectomy/Tonsillectomy).\n"
+            "2. Telusuri Indeks Alfabetis via sub-term/strip (-, --, ---) sesuai organ, pendekatan (laparoscopic/open/percutaneous), atau alat, serta perhatikan instruksi omit code/see also.\n"
+            "3. Verifikasi ke Daftar Tabulasi (Includes, Excludes, Code also) serta validasi konteks klinis & aturan klaim INA-CBG. Konsultasi dokter spesialis = '89.07'; "
             "USG obstetri/kebidanan (Obgyn/hamil) = '88.78' (BUKAN 88.79).\n"
+            "4. PERTAHANKAN nama tindakan asli pada field 'nama', pisahkan tindakan berbeda menjadi elemen terpisah dalam array 'items', dan prioritaskan 'referensi_cm_im' jika cocok.\n"
             "Kembalikan HANYA JSON valid: "
             '{"results": [{"idx": number, "items": [{"nama": string, "kode": string, "deskripsi": string}]}]}.'
         )
@@ -363,16 +390,23 @@ def _call_ai_batch(items: List[Dict[str, Any]]) -> Tuple[Dict[int, Dict[str, Any
             "Aturan Z35.x: G..P..A.. UK.. + grandemultipara / usia >35th -> Z35.5; "
             "G..P..A.. UK.. (tanpa >35/<20) -> Z35.2; G..P..A.. UK.. + umur <20th -> Z35.6. "
             "Aturan TB / Suspek (susp = observasi): SOPT / sequelae of TB -> B90.9; "
-            "susp TB / observasi TB -> Z03.0; susp / observasi lain -> Z03.8. "
+            "susp TB / observasi TB -> Z03.0; susp / observasi lain (mis. 'susp ASD') -> Z03.8. "
+            "OA Genu selalu M17.0; jika hanya 'OA' cek Keluhan & Anamnesis (S). "
+            "Jika tertulis 'riwayat <penyakit>' (mis. 'riwayat asfiksia', selain riwayat obstetri), cari kode penyakit utamanya saja (mis. 'asfiksia' -> R09.0), BUKAN kode riwayat Z85-Z87. "
+        "Jika tertulis 'Post op <kondisi>' (mis. 'Post op TE'), cari kode kondisi/indikasinya saja (mis. 'TE' -> J35.0), BUKAN Z98.x/Z48.x. "
+            "Jika tertulis 'Post op <kondisi>' (mis. 'Post op TE'), cari kode kondisi/indikasinya saja (mis. 'TE' -> J35.0), BUKAN Z98.x/Z48.x. "
             "Aturan umur (WHO ICD-10): bronkitis anak <15th (non-kronis) = J20.9 (BUKAN J40); "
             "bayi/neonatus <28 hari WAJIB pakai Bab XVI P00-P96 (sepsis P36.9, pneumonia P23.9, ikterus P59.9, "
             "kejang P90, demam P81.9, muntah P92.0, diare non-infeksi P78.3, RDS/sesak P22.9, BBLR P07.x); "
             "JANGAN beri kode obstetri O00-O99 pada pasien anak. "
             "Tugas Anda:\n"
-            "1. Pisahkan diagnosa berbeda menjadi elemen terpisah dalam array 'items'.\n"
-            "2. PERTAHANKAN penulisan asli diagnosa pada field 'nama' (contoh: 'NP' tetap 'NP', JANGAN diganti lead term Inggris).\n"
-            "3. Secara internal cari lead term lalu cocokkan dengan WHO ICD-10 2010 + IM dengan skor kecocokan tertinggi pada 'kode' dan deskripsi resminya pada 'deskripsi'. "
-            "Prioritaskan 'referensi_cm_im' jika cocok. DM tipe 2 non-hamil tanpa komplikasi = E11.9.\n"
+            "1. Sumber Klinis & Pemecahan: Jadikan field 'teks' (kolom Diagnosa) sebagai acuan utama didukung 'bukti_klinis' (Keluhan S, Obyektif O, Hasil Penunjang, Rencana P/I). JANGAN mengandalkan ICD-10 Dokter/SEP. Pisahkan diagnosa berbeda menjadi elemen terpisah dalam 'items'.\n"
+            "2. Normalisasi Singkatan Lintas Poli & Gigi FDI: PERTAHANKAN penulisan asli pada 'nama' (mis. 'KG26' tetap 'KG26', 'NP16' tetap 'NP16'), tetapi terjemahkan sebelum mencari kode: HT=Hipertensi(I10), DM=Diabetes Mellitus, PPOK=J44.x(J44.1 eksaserbasi, J44.90 ACOS), SOPT=B90.9, BE=Bronkiektasis(J47 standar, J47.0 stabil IM, J47.1 eksaserbasi IM), ISK=N39.0, GEA=A09.9, DHF=A91.9/A91.0/A91.1, TB=A15-A19 WHO Standar (JANGAN pakai sub-kode IM untuk TB); SNH=I63.9, ICH=I61.9, HNP=M51.x, OA=M17.0(genu)/cek S, LBP=M54.5, STT=D21.x, BPPV=H81.1; ASD(anak/rehab non-jantung)=F84.0, GDD=F88, GBE=F80.1, GBRE=F80.2, ISPA=J06.9. Poli Gigi: pisahkan nomor elemen FDI 2 digit (mis. KG26, gr36, GP46, NP16 — BUKAN kode ICD!): KG=Karies Gigi(K02.9), NP/GP=Nekrosis Pulpa(K04.1), GR=Gangren Radiks(K08.3), KME=K02.0, KMD=K02.1, KMP/IP=K04.0, Impaksi=Gigi Impaksi(K01.10-K01.18 sesuai FDI/anatomi atau K01.19 unspecified IM).\n"
+            "3. ATURAN KEPUTUSAN STANDAR vs ICD-10 IM (Semua Bab): Pertahankan WHO ICD-10 Standar sebagai default, tetapi WAJIB pilih kode ICD-10 IM jika memenuhi salah satu pemicu:\n"
+            "   - Pemicu A/B: Diagnosa + 'bukti_klinis' punya rincian eksplisit (grade, fase akut/kronis/eksaserbasi/stabil, sisi/elemen gigi) yang cocok dengan kode 5 karakter / sub-kode pecahan di 'referensi_cm_im' atau master IM (kecuali TB A15-A19 tetap WHO Standar karena sudah tersedia di INA-CBGs).\n"
+            "   - Pemicu C (Unspecified IM): Kondisi tidak spesifik dan tersedia kode unspecified baru di IM (mis. A91.9, B86.9, B37.09, C64.9, K01.19), WAJIB pakai kode IM tersebut.\n"
+            "   - Pemicu D (Inklusi IM): Istilah cocok dengan catatan Includes resmi kode IM.\n"
+            "   - Tetap Standar: Untuk TB (A15-A19) tetap gunakan kode WHO Standar (A15.0, A16.2, A16.9, dll.). Untuk bab lain, jika IM tidak punya modifikasi ATAU punya sub-kode 5 karakter rinci tapi Diagnosa+'bukti_klinis' tidak mencantumkan rinciannya dan tidak ada unspecified baru di IM (mis. BE tanpa stabil/eksaserbasi -> J47 standar, B35.9, I63.9), DILARANG menebak sub-kode IM; pakai WHO Standar. DM tipe 2 non-hamil tanpa komplikasi = E11.9.\n"
             "4. Kombinasi etiologi-manifestasi dagger (†) dan asterisk (*) WAJIB digabung dalam satu item (mis. 'E11.4† G63.2*', 'E11.3† H36.0*', 'E11.2† N08.3*').\n"
             "5. Jika ada 'konteks' obstetri/hamil, penyakit penyerta WAJIB pakai kode Bab XV + kondisi spesifik (mis. 'O99.0 + D64.9', 'O24.4', 'O36.6').\n"
             "Kembalikan HANYA JSON valid: "
@@ -391,7 +425,10 @@ def _call_ai_batch(items: List[Dict[str, Any]]) -> Tuple[Dict[int, Dict[str, Any
         "Aturan khusus TB / Observasi / Suspek (catatan: susp = observasi): "
         "SOPT / sequelae of TB / pasca TB -> B90.9; "
         "susp TB / observasi TB -> Z03.0; "
-        "susp / observasi (umum, selain TB) -> Z03.8. "
+        "susp / observasi (umum, selain TB, mis. 'susp ASD') -> Z03.8. "
+        "OA Genu selalu M17.0; jika hanya 'OA' cek Keluhan & Anamnesis (S). "
+        "Jika tertulis 'riwayat <penyakit>' (mis. 'riwayat asfiksia', selain riwayat obstetri), cari kode penyakit utamanya saja (mis. 'asfiksia' -> R09.0), BUKAN kode riwayat Z85-Z87. "
+        "Jika tertulis 'Post op <kondisi>' (mis. 'Post op TE'), cari kode kondisi/indikasinya saja (mis. 'TE' -> J35.0), BUKAN Z98.x/Z48.x. "
         "Aturan umur (WHO ICD-10): bronkitis pada anak <15th (non-kronis) = J20.9 (BUKAN J40); "
         "bayi/neonatus <28 hari WAJIB pakai Bab XVI P00-P96 (sepsis P36.9, pneumonia P23.9, ikterus P59.9, "
         "kejang P90, demam P81.9, muntah P92.0, diare non-infeksi P78.3, sesak/RDS P22.9, BBLR P07.x); "
@@ -636,6 +673,39 @@ def validate_entry_with_who_case_rules(
                     dr["icd10_ai_awal"] = prev_tok
             first_tok = target_obs_code
 
+        # Strip non-obstetric 'riwayat <kondisi>' or 'Post op <kondisi>' when Z85-Z87 / Z98/Z48/Z09 was returned
+        diag_l_riw = re.sub(r"\s+", " ", diag_txt.lower())
+        m_riw = re.match(r"^\s*(?:riwayat|rwy\.?|rw\.?)\s+(.+)$", diag_l_riw)
+        m_post = re.match(r"^\s*(?:kontrol\s+)?post[\s-]*(?:op(?:erasi)?|tindakan)\s+(.+)$", diag_l_riw)
+        stripped_cond = ""
+        if m_riw and (not first_tok or first_tok.startswith(("Z85", "Z86", "Z87"))) and not re.search(
+            r"\b(?:abortus|iufd|sc|sectio|caesar|kehamilan|partus|melahirkan|hamil|mola|ket|ca|kanker|tumor|carcinoma|karsinoma|malignan)\b",
+            diag_l_riw,
+        ):
+            stripped_cond = m_riw.group(1).strip()
+        elif m_post and (not first_tok or first_tok.startswith(("Z98", "Z48", "Z09"))):
+            stripped_cond = m_post.group(1).strip()
+
+        if stripped_cond:
+            sugg_riw = suggest_icd10_for_text(stripped_cond, extra_refs=icd10_refs, use_ref_fallback=True)
+            if sugg_riw:
+                target_riw_code = str(sugg_riw[0]["kode"]).strip().upper()
+                prev_tok = first_tok or raw_code
+                ref_row = exact_map.get(target_riw_code) if exact_map else None
+                riw_desc = (ref_row or {}).get("deskripsi") or sugg_riw[0].get("deskripsi") or ""
+                dr["icd10"] = target_riw_code
+                dr["deskripsi_icd10"] = riw_desc
+                dr["icd10_valid_db"] = (not exact_map) or (target_riw_code in exact_map)
+                dr["icd10_db_status"] = "exact" if dr["icd10_valid_db"] else ""
+                dr["icd10_db_kode"] = target_riw_code
+                dr["icd10_db_deskripsi"] = riw_desc
+                if prev_tok and prev_tok != target_riw_code:
+                    dr["icd10_replaced_by_db"] = True
+                    if not dr.get("icd10_ai_awal"):
+                        dr["icd10_ai_awal"] = prev_tok
+                first_tok = target_riw_code
+                raw_code = target_riw_code
+
         # Enforce WHO ICD-10 age rules (bronchitis < 15y -> J20.9; neonate < 28d -> Bab XVI P00-P96)
         age_override = resolve_age_specific_icd10_override(first_tok or raw_code, diag_txt, age_ctx)
         if age_override and (not exact_map or age_override[0] in exact_map):
@@ -653,6 +723,24 @@ def validate_entry_with_who_case_rules(
                 dr["icd10_replaced_by_db"] = True
                 if not dr.get("icd10_ai_awal"):
                     dr["icd10_ai_awal"] = prev_tok
+            first_tok = target_age_code
+            raw_code = target_age_code
+
+        # Enforce WHO "See site code before M40" 5th-character spine site digit (e.g. M43.1 + lumbal -> M43.16)
+        site_hit = apply_dorsopathy_site_code(first_tok or raw_code, diag_txt)
+        if site_hit:
+            target_site_code, site_label = site_hit
+            prev_tok = first_tok or raw_code
+            dr["icd10"] = target_site_code
+            cur_desc = str(dr.get("deskripsi_icd10") or "").strip()
+            if cur_desc and site_label.lower() not in cur_desc.lower():
+                dr["deskripsi_icd10"] = f"{cur_desc} ({site_label})"
+            if prev_tok and prev_tok != target_site_code:
+                dr["icd10_replaced_by_db"] = True
+                if not dr.get("icd10_ai_awal"):
+                    dr["icd10_ai_awal"] = prev_tok
+            first_tok = target_site_code
+            raw_code = target_site_code
             first_tok = target_age_code
 
         # Upgrade empty or invalid/unspecific codes with the highest-score Vol.1 candidate
@@ -708,7 +796,7 @@ def validate_entry_with_who_case_rules(
             src_codes = {c.strip().upper() for c in (cb.get("dari_kode") or []) if c and c.strip()}
             if not target_code or len(src_codes) < 2:
                 continue
-            if exact_map and target_code not in exact_map:
+            if exact_map and target_code not in exact_map and svc.validate_code(target_code).get("status") != "VALID":
                 continue
 
             matched_indices: List[int] = []
@@ -917,14 +1005,37 @@ def validate_upload_batch_with_who(
             sitb_number=sitb_num,
             enforce_sitb=True,
         )
-        if not kaidah_summary:
+        tind_validated, _, _ = validate_doctor_icd9_rows(
+            entry.get("tindakan_rows") or [],
+            icd9_refs=icd9_refs,
+            is_pregnancy=is_preg,
+        )
+        entry["tindakan_rows"] = tind_validated
+        kaidah_icd9_summary = None
+        try:
+            from app.services.icd9 import get_icd9_service
+
+            tind_codes = [
+                str(r.get("icd9") or "").strip()
+                for r in tind_validated
+                if isinstance(r, dict) and str(r.get("icd9") or "").strip()
+            ]
+            if tind_codes:
+                kaidah_icd9_summary = get_icd9_service().validate_case(
+                    tind_codes,
+                    is_pregnancy=is_preg,
+                )
+        except Exception:
+            kaidah_icd9_summary = None
+        if not kaidah_summary and not tind_validated:
             continue
         meta = dict(mr.extracted_metadata or {})
         meta["matched_no_sitb"] = sitb_num
         meta["koding_override"] = {
             "diagnosa_rows": entry.get("diagnosa_rows") or [],
-            "tindakan_rows": entry.get("tindakan_rows") or [],
+            "tindakan_rows": tind_validated,
             "kaidah_kasus_icd10": kaidah_summary,
+            "kaidah_kasus_icd9": kaidah_icd9_summary,
         }
         mr.extracted_metadata = meta
         flag_modified(mr, "extracted_metadata")
@@ -1035,6 +1146,8 @@ def run_ai_batch_coding(
     mr_preg_map: Dict[int, bool] = {}
     mr_age_map: Dict[int, Dict[str, Any]] = {}
     mr_sitb_map: Dict[int, str] = {}
+    mr_clinical_map: Dict[int, str] = {}
+    mr_ped_rehab_map: Dict[int, bool] = {}
     sitb_lookup = _build_facility_sitb_lookup(db, facility_id)
     eklaim_by_sep = _load_eklaim_map_for_records(db, facility_id, records)
 
@@ -1046,29 +1159,60 @@ def run_ai_batch_coding(
         is_preg: bool,
         age_ctx: Optional[Dict[str, Any]] = None,
         is_rehab: bool = False,
+        clinical_str: str = "",
     ) -> None:
         if key_str in unique_uncached:
             return
         refs_pool = icd10_refs if sistem_str == "ICD10" else icd9_refs
-        ref_hints = suggest_from_icd_refs(teks_str, refs_pool, limit=2) if refs_pool else []
+        lookup_text = normalize_clinical_diagnosis_text(teks_str) if sistem_str == "ICD10" else teks_str
+        ref_hints = suggest_from_icd_refs(lookup_text or teks_str, refs_pool, limit=4 if sistem_str == "ICD10" else 2) if refs_pool else []
         if sistem_str == "ICD10":
+            ref_hints = [
+                rh for rh in ref_hints
+                if not (rh.get("is_im") and str(rh.get("kode") or "").upper().startswith(("A15", "A16", "A17", "A18", "A19")))
+            ]
             try:
                 from app.services.icd10 import get_icd10_service
 
-                who_sug = get_icd10_service().suggest_code(teks_str)
+                who_sug = get_icd10_service().suggest_code(lookup_text or teks_str)
                 top_alts = sorted(
                     who_sug.get("alternatif") or [],
-                    key=lambda a: float(a.get("skor") or 0.0),
+                    key=lambda a: (1 if a.get("is_im") else 0, float(a.get("skor") or 0.0)),
                     reverse=True,
-                )[:2]
+                )[:3]
                 seen_h = {h["kode"] for h in ref_hints}
                 for alt in top_alts:
                     k_alt = (alt.get("kode") or "").strip()
+                    if alt.get("is_im") and k_alt.upper().startswith(("A15", "A16", "A17", "A18", "A19")):
+                        continue
                     if k_alt and k_alt not in seen_h and float(alt.get("skor") or 0.0) >= 0.7:
                         seen_h.add(k_alt)
                         ref_hints.append({
                             "kode": k_alt,
                             "deskripsi": f"{alt.get('judul') or ''} (skor {float(alt.get('skor') or 0.0):.2f})".strip(),
+                            "is_im": bool(alt.get("is_im")),
+                        })
+            except Exception:
+                pass
+        elif sistem_str == "ICD9":
+            try:
+                from app.services.icd9 import get_icd9_service
+
+                icd9_sug = get_icd9_service().suggest_code(teks_str)
+                lead_t = ((icd9_sug.get("ekstraksi") or {}).get("lead_term") or "").strip()
+                top_cands = sorted(
+                    icd9_sug.get("alternatif") or [],
+                    key=lambda a: float(a.get("skor") or 0.0),
+                    reverse=True,
+                )[:2]
+                seen_h = {h["kode"] for h in ref_hints}
+                for cand in top_cands:
+                    k_cand = (cand.get("kode") or "").strip()
+                    if k_cand and k_cand not in seen_h and float(cand.get("skor") or 0.0) >= 0.65:
+                        seen_h.add(k_cand)
+                        ref_hints.append({
+                            "kode": k_cand,
+                            "deskripsi": f"{cand.get('judul') or ''} (leadterm: {lead_t or '-'}, skor {float(cand.get('skor') or 0.0):.2f})".strip(),
                             "is_im": False,
                         })
             except Exception:
@@ -1108,6 +1252,8 @@ def run_ai_batch_coding(
             )
         if konteks_parts:
             item_dict["konteks"] = " ".join(konteks_parts)
+        if sistem_str == "ICD10" and clinical_str:
+            item_dict["bukti_klinis"] = clinical_str[:350]
         if ref_hints:
             item_dict["referensi_cm_im"] = [
                 {
@@ -1120,6 +1266,7 @@ def run_ai_batch_coding(
         unique_uncached[key_str] = item_dict
 
     mr_entries: List[Tuple[MedicalRecordCheck, Dict[str, Any]]] = []
+    rehab_icd9_validate_mr_ids: set = set()
     for mr in records:
         entry = build_koding_entry(mr, icd10_refs=icd10_refs, icd9_refs=icd9_refs)
         # Konsul dokter tidak di-Auto-Koding AI: hemat token & hindari kode halusinasi.
@@ -1136,10 +1283,14 @@ def run_ai_batch_coding(
         mr_age_map[mr.id] = age_ctx
         mr_sitb_map[mr.id] = _resolve_patient_sitb(mr, sitb_lookup=sitb_lookup)
         mr_meta = mr.extracted_metadata or {}
+        clinical_ctx_txt = extract_supporting_clinical_text(mr_meta)
+        mr_clinical_map[mr.id] = clinical_ctx_txt
         sep_is_rehab = is_rehab_context_text(
             mr_meta.get("poli_pdf"),
             *[d.get("poli") for d in (entry.get("diagnosa_rows") or []) if isinstance(d, dict)],
+            *[t.get("poli") for t in (entry.get("tindakan_rows") or []) if isinstance(t, dict)],
         )
+        mr_ped_rehab_map[mr.id] = bool(sep_is_rehab or age_ctx.get("is_child_under15") or age_ctx.get("is_neonate"))
         ctx_parts: List[str] = []
         if sep_is_preg:
             ctx_parts.append("obstetri")
@@ -1149,7 +1300,35 @@ def run_ai_batch_coding(
             ctx_parts.append("anak")
         if sep_is_rehab:
             ctx_parts.append("rehab")
-        ctx_tag = "|".join(ctx_parts)
+        base_ctx_tag = "|".join(ctx_parts)
+
+        def _clinical_trigger_tag(diag_txt: str, clin_txt: str) -> str:
+            if not clin_txt:
+                return ""
+            cl_low = clin_txt.lower()
+            dl_low = (diag_txt or "").lower()
+            tags: List[str] = []
+            for label, pat in (
+                ("syok", r"(?<!tanpa )(?<!tidak )(?<!without )(?<!non )\b(?:syok|shock|dss|renjatan)\b"),
+                ("nosyok", r"\b(?:tanpa|without|tidak|non)\s*[-]?\s*(?:syok|shock)\b"),
+                ("eks", r"(?<!tanpa )(?<!tidak )(?<!without )(?<!bukan )\b(?:eksaserbasi|exacerbation)\b"),
+                ("stab", r"\b(?:stabil|stable)\b"),
+                ("acos", r"\bacos\b"),
+                ("relaps", r"\b(?:relaps|relapse|kambuh|previously\s*treated|retreatment)\b"),
+                ("tcm", r"\b(?:tcm|genexpert|xpert|biomolekul)\b"),
+                ("btap", r"\b(?:bta\s*(?:\+|positif|pos))\b"),
+                ("btan", r"\b(?:bta\s*(?:-|negatif|neg))\b"),
+                ("miel", r"\b(?:mielopati|myelopathy)\b"),
+                ("radik", r"\b(?:radikulopati|radiculopathy)\b"),
+                ("enam", r"\b(?:email|enamel)\b"),
+                ("dent", r"\b(?:dentin|dentine)\b"),
+            ):
+                if re.search(pat, cl_low) and not re.search(pat, dl_low):
+                    tags.append(label)
+            _, clin_fdi = split_dental_fdi_notation(clin_txt)
+            if clin_fdi:
+                tags.append(f"fdi{clin_fdi[0]}")
+            return "|".join(tags)
 
         active_targets = (
             (("diagnosa_rows", "ICD10", "diagnosa", "icd10"),)
@@ -1169,14 +1348,24 @@ def run_ai_batch_coding(
                 existing_code = (row.get(code_field) or "").strip()
                 is_merged = _is_merged_or_unsplit_text(teks, sistem=sistem) and row.get("sumber") != "ai"
                 needs_upgrade = _needs_row_upgrade(teks, existing_code, sistem, sep_is_preg, age_ctx=age_ctx)
-                invalid_db = sistem == "ICD10" and row.get("icd10_valid_db") is False
+                invalid_db = (sistem == "ICD10" and row.get("icd10_valid_db") is False) or (
+                    sistem == "ICD9" and row.get("icd9_valid_db") is False
+                )
                 if not teks or teks == "-":
                     continue
-                # Never let AI overwrite explicit ICD-9 codes written directly by the doctor.
-                if sistem == "ICD9" and row.get("sumber") == "teks_dokter" and existing_code:
+                # Rehab Medik & explicit doctor ICD-9 codes never use AI: validate directly against icd9.db
+                if sistem == "ICD9" and (
+                    sep_is_rehab
+                    or is_rehab_context_text(row.get("poli"))
+                    or "(rehab medik)" in teks.lower()
+                    or (row.get("sumber") == "teks_dokter" and existing_code)
+                ):
+                    rehab_icd9_validate_mr_ids.add(mr.id)
                     continue
                 if existing_code and not overwrite_existing and not is_merged and not needs_upgrade and not invalid_db:
                     continue
+                trig_tag = _clinical_trigger_tag(teks, clinical_ctx_txt) if sistem == "ICD10" else ""
+                ctx_tag = "|".join(p for p in (base_ctx_tag, trig_tag) if p)
                 key = _normalize_term_key(sistem, teks, context_tag=ctx_tag)
                 poli_val = row.get("poli") or ""
                 pending_slots.append((mr, entry, list_name, idx, sistem, teks, poli_val, key))
@@ -1194,12 +1383,12 @@ def run_ai_batch_coding(
                     else:
                         _enqueue_uncached(
                             key, sistem, teks, poli_val, sep_is_preg,
-                            age_ctx=age_ctx, is_rehab=sep_is_rehab,
+                            age_ctx=age_ctx, is_rehab=sep_is_rehab, clinical_str=clinical_ctx_txt,
                         )
                 else:
                     _enqueue_uncached(
                         key, sistem, teks, poli_val, sep_is_preg,
-                        age_ctx=age_ctx, is_rehab=sep_is_rehab,
+                        age_ctx=age_ctx, is_rehab=sep_is_rehab, clinical_str=clinical_ctx_txt,
                     )
 
     uncached_list = list(unique_uncached.values())
@@ -1288,92 +1477,133 @@ def run_ai_batch_coding(
 
     for mr, entry in mr_entries:
         mr_rep = replacements.get(mr.id)
-        if not mr_rep:
+        needs_rehab_val = mr.id in rehab_icd9_validate_mr_ids
+        if not mr_rep and not needs_rehab_val:
             continue
 
-        for list_name, text_field, code_field, desc_field in (
-            ("diagnosa_rows", "diagnosa", "icd10", "deskripsi_icd10"),
-            ("tindakan_rows", "tindakan", "icd9", "deskripsi_icd9"),
-        ):
-            idx_map = mr_rep.get(list_name)
-            if not idx_map:
-                continue
-            orig_rows = entry.get(list_name) or []
-            rebuilt: List[Dict[str, Any]] = []
-            seen_keys = set()
-            for idx, orig_row in enumerate(orig_rows):
-                if idx not in idx_map:
-                    row_copy = dict(orig_row)
-                    k = (
-                        (row_copy.get("poli") or "").strip().lower(),
-                        (row_copy.get(text_field) or "").strip().lower(),
-                        (row_copy.get(code_field) or "").strip().upper(),
-                    )
-                    if k not in seen_keys:
-                        seen_keys.add(k)
-                        rebuilt.append(row_copy)
+        if mr_rep:
+            for list_name, text_field, code_field, desc_field in (
+                ("diagnosa_rows", "diagnosa", "icd10", "deskripsi_icd10"),
+                ("tindakan_rows", "tindakan", "icd9", "deskripsi_icd9"),
+            ):
+                idx_map = mr_rep.get(list_name)
+                if not idx_map:
                     continue
-
-                split_items = idx_map[idx]
-                if len(split_items) > 1:
-                    if list_name == "diagnosa_rows":
-                        diagnosa_split += len(split_items) - 1
-                    else:
-                        tindakan_split += len(split_items) - 1
-
-                for sub in split_items:
-                    new_row: Dict[str, Any] = {
-                        "poli": orig_row.get("poli") or "-",
-                        text_field: sub["nama"] or orig_row.get(text_field) or "-",
-                        code_field: sub["kode"],
-                        desc_field: sub["deskripsi"] or orig_row.get(desc_field) or "",
-                        "sumber": "ai",
-                    }
-                    if list_name == "tindakan_rows" and mr_preg_map.get(mr.id, False):
-                        if "usg" in new_row[text_field].lower() and new_row[code_field] == "88.79":
-                            new_row[code_field] = "88.78"
-                            new_row[desc_field] = "Diagnostic ultrasound of gravid uterus"
-                    if list_name == "diagnosa_rows" and icd10_refs:
-                        rec = reconcile_icd10_with_db(
-                            new_row[code_field],
-                            new_row[text_field],
-                            new_row[desc_field],
-                            icd10_refs,
-                            ref_index=icd10_index,
-                            is_pregnancy=mr_preg_map.get(mr.id, False),
+                orig_rows = entry.get(list_name) or []
+                rebuilt: List[Dict[str, Any]] = []
+                seen_keys = set()
+                for idx, orig_row in enumerate(orig_rows):
+                    if idx not in idx_map:
+                        row_copy = dict(orig_row)
+                        k = (
+                            (row_copy.get("poli") or "").strip().lower(),
+                            (row_copy.get(text_field) or "").strip().lower(),
+                            (row_copy.get(code_field) or "").strip().upper(),
                         )
-                        new_row[code_field] = rec["kode"] or new_row[code_field]
-                        if rec["deskripsi"]:
-                            new_row[desc_field] = rec["deskripsi"]
-                        new_row["icd10_valid_db"] = rec["valid"]
-                        new_row["icd10_db_status"] = rec["status"]
-                        new_row["icd10_db_kode"] = rec["db_kode"]
-                        new_row["icd10_db_deskripsi"] = rec["db_deskripsi"]
-                        new_row["icd10_db_is_im"] = rec["is_im"]
-                        new_row["icd10_db_saran"] = rec["saran_kode"]
-                        new_row["icd10_db_saran_deskripsi"] = rec["saran_deskripsi"]
-                        if rec["replaced"]:
-                            new_row["icd10_replaced_by_db"] = True
-                            new_row["icd10_ai_awal"] = rec["ai_awal"]
-                            db_replaced += 1
-                        if rec["valid"] is True:
-                            db_validated += 1
-                        elif rec["valid"] is False:
-                            db_unmatched += 1
-                    k = (
-                        new_row["poli"].strip().lower(),
-                        new_row[text_field].strip().lower(),
-                        new_row[code_field].strip().upper(),
-                    )
-                    if k not in seen_keys:
-                        seen_keys.add(k)
-                        rebuilt.append(new_row)
-                        if list_name == "diagnosa_rows":
-                            icd10_filled += 1
-                        else:
-                            icd9_filled += 1
+                        if k not in seen_keys:
+                            seen_keys.add(k)
+                            rebuilt.append(row_copy)
+                        continue
 
-            entry[list_name] = rebuilt
+                    split_items = idx_map[idx]
+                    if len(split_items) > 1:
+                        if list_name == "diagnosa_rows":
+                            diagnosa_split += len(split_items) - 1
+                        else:
+                            tindakan_split += len(split_items) - 1
+
+                    for sub in split_items:
+                        new_row: Dict[str, Any] = {
+                            "poli": orig_row.get("poli") or "-",
+                            text_field: sub["nama"] or orig_row.get(text_field) or "-",
+                            code_field: sub["kode"],
+                            desc_field: sub["deskripsi"] or orig_row.get(desc_field) or "",
+                            "sumber": "ai",
+                        }
+                        if list_name == "tindakan_rows" and mr_preg_map.get(mr.id, False):
+                            if "usg" in new_row[text_field].lower() and new_row[code_field] == "88.79":
+                                new_row[code_field] = "88.78"
+                                new_row[desc_field] = "Diagnostic ultrasound of gravid uterus"
+                        if list_name == "diagnosa_rows":
+                            rec = reconcile_icd10_with_db(
+                                new_row[code_field],
+                                new_row[text_field],
+                                new_row[desc_field],
+                                icd10_refs,
+                                ref_index=icd10_index,
+                                is_pregnancy=mr_preg_map.get(mr.id, False),
+                                clinical_context=mr_clinical_map.get(mr.id, ""),
+                                is_pediatric_or_rehab=mr_ped_rehab_map.get(mr.id, False),
+                            )
+                            new_row[code_field] = rec["kode"] or new_row[code_field]
+                            if rec["deskripsi"]:
+                                new_row[desc_field] = rec["deskripsi"]
+                            new_row["icd10_valid_db"] = rec["valid"]
+                            new_row["icd10_db_status"] = rec["status"]
+                            new_row["icd10_db_kode"] = rec["db_kode"]
+                            new_row["icd10_db_deskripsi"] = rec["db_deskripsi"]
+                            new_row["icd10_db_is_im"] = rec["is_im"]
+                            new_row["icd10_db_saran"] = rec["saran_kode"]
+                            new_row["icd10_db_saran_deskripsi"] = rec["saran_deskripsi"]
+                            if rec["replaced"]:
+                                new_row["icd10_replaced_by_db"] = True
+                                new_row["icd10_ai_awal"] = rec["ai_awal"]
+                                db_replaced += 1
+                            if rec["valid"] is True:
+                                db_validated += 1
+                            elif rec["valid"] is False:
+                                db_unmatched += 1
+                        elif list_name == "tindakan_rows":
+                            rec9 = reconcile_icd9_with_db(
+                                new_row[code_field],
+                                new_row[text_field],
+                                new_row[desc_field],
+                                icd9_refs=icd9_refs,
+                                is_pregnancy=mr_preg_map.get(mr.id, False),
+                            )
+                            new_row[code_field] = rec9["kode"] or new_row[code_field]
+                            if rec9["deskripsi"]:
+                                new_row[desc_field] = rec9["deskripsi"]
+                            new_row["icd9_valid_db"] = rec9["valid"]
+                            new_row["icd9_db_status"] = rec9["status"]
+                            new_row["icd9_db_kode"] = rec9["db_kode"]
+                            new_row["icd9_db_deskripsi"] = rec9["db_deskripsi"]
+                            new_row["icd9_db_is_im"] = rec9["is_im"]
+                            new_row["icd9_db_saran"] = rec9["saran_kode"]
+                            new_row["icd9_db_saran_deskripsi"] = rec9["saran_deskripsi"]
+                            if rec9["replaced"]:
+                                new_row["icd9_replaced_by_db"] = True
+                                new_row["icd9_ai_awal"] = rec9["ai_awal"]
+                                db_replaced += 1
+                            if rec9["valid"] is True:
+                                db_validated += 1
+                            elif rec9["valid"] is False:
+                                db_unmatched += 1
+                        k = (
+                            new_row["poli"].strip().lower(),
+                            new_row[text_field].strip().lower(),
+                            new_row[code_field].strip().upper(),
+                        )
+                        if k not in seen_keys:
+                            seen_keys.add(k)
+                            rebuilt.append(new_row)
+                            if list_name == "diagnosa_rows":
+                                icd10_filled += 1
+                            else:
+                                icd9_filled += 1
+
+                entry[list_name] = rebuilt
+                updated_mr_ids.add(mr.id)
+
+        if needs_rehab_val:
+            tind_validated, r_val, r_unval = validate_doctor_icd9_rows(
+                entry.get("tindakan_rows") or [],
+                icd9_refs=icd9_refs,
+                is_pregnancy=mr_preg_map.get(mr.id, False),
+            )
+            entry["tindakan_rows"] = tind_validated
+            db_validated += r_val
+            db_unmatched += r_unval
             updated_mr_ids.add(mr.id)
 
         meta = dict(mr.extracted_metadata or {})
@@ -1393,10 +1623,32 @@ def run_ai_batch_coding(
             )
         else:
             kaidah_summary = existing_override.get("kaidah_kasus_icd10")
+        if sys_filter in {"ALL", "ICD9"}:
+            try:
+                from app.services.icd9 import get_icd9_service
+
+                tind_codes = [
+                    str(r.get("icd9") or "").strip()
+                    for r in (entry.get("tindakan_rows") or [])
+                    if isinstance(r, dict) and str(r.get("icd9") or "").strip()
+                ]
+                kaidah_icd9_summary = (
+                    get_icd9_service().validate_case(
+                        tind_codes,
+                        is_pregnancy=mr_preg_map.get(mr.id, False),
+                    )
+                    if tind_codes
+                    else None
+                )
+            except Exception:
+                kaidah_icd9_summary = existing_override.get("kaidah_kasus_icd9")
+        else:
+            kaidah_icd9_summary = existing_override.get("kaidah_kasus_icd9")
         meta["koding_override"] = {
             "diagnosa_rows": entry.get("diagnosa_rows") or [],
             "tindakan_rows": entry.get("tindakan_rows") or [],
             "kaidah_kasus_icd10": kaidah_summary,
+            "kaidah_kasus_icd9": kaidah_icd9_summary,
         }
         mr.extracted_metadata = meta
         flag_modified(mr, "extracted_metadata")

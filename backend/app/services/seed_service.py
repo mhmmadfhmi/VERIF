@@ -39,9 +39,8 @@ def ensure_initial_seed(db: Session) -> None:
         ("admin", "admin@rsud-harapan.id", "dr. Budi Santoso, MARS", "Administrator & Verifikator Casemix", "admin", "admin123"),
         ("viewer", "manajemen@rsud-harapan.id", "Siti Rahma, SE", "Viewer Manajemen & Keuangan", "viewer", "viewer123"),
     ]
-    for uname, email, nama, jabatan, role, pwd in users_spec:
-        existing = db.query(User).filter(User.username == uname).first()
-        if not existing:
+    if db.query(User).count() == 0:
+        for uname, email, nama, jabatan, role, pwd in users_spec:
             db.add(
                 User(
                     facility_id=facility.id,
@@ -53,8 +52,6 @@ def ensure_initial_seed(db: Session) -> None:
                     role=role,
                 )
             )
-        elif existing.role != role:
-            existing.role = role
     db.commit()
     ensure_default_rules(db, facility.id)
     backfill_medical_record_metadata(db)
@@ -63,6 +60,7 @@ def ensure_initial_seed(db: Session) -> None:
 def backfill_medical_record_metadata(db: Session) -> None:
     """Re-parse existing uploaded PDF MedicalRecordCheck rows missing pengkajian_medis."""
     from pathlib import Path
+    from sqlalchemy.orm.attributes import flag_modified
     from app.models import UploadBatch
     from app.security import decrypt_file
     from app.services.parsers import extract_pdf_text_and_analyze
@@ -92,7 +90,12 @@ def backfill_medical_record_metadata(db: Session) -> None:
             m.status = res.get("status_rm", m.status)
             m.komponen_kurang = res.get("komponen_kurang", [])
             m.sheet_checks = res.get("sheet_checks", {})
-            m.extracted_metadata = res.get("extracted_metadata", {})
+            new_meta = dict(res.get("extracted_metadata", {}) or {})
+            for preserve_key in ("koding_override", "koding_manual", "matched_no_sitb"):
+                if preserve_key in meta:
+                    new_meta[preserve_key] = meta[preserve_key]
+            m.extracted_metadata = new_meta
+            flag_modified(m, "extracted_metadata")
             changed = True
         except Exception:
             continue

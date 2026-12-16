@@ -10,10 +10,12 @@ export interface WhoMeta {
   chapters: number;
   categories: number;
   codes: number;
+  im_codes?: number;
   excludes_rules: number;
   index_terms: number;
   source_mode: string;
   source_note: string;
+  im_source_note?: string;
 }
 
 interface Vol1SearchItem {
@@ -23,6 +25,7 @@ interface Vol1SearchItem {
   includes_text?: string;
   dagger?: number;
   asterisk?: number;
+  is_im?: boolean;
   halaman_pdf?: number | null;
 }
 
@@ -47,6 +50,7 @@ interface CodeDetail {
   catatan?: string;
   dagger: boolean;
   asterisk: boolean;
+  is_im?: boolean;
   paired_code?: string;
   halaman_pdf?: number | null;
   chapter: { nomor: string; judul: string; rentang: string };
@@ -73,12 +77,12 @@ export function Icd10DictionaryTab({
   initialCode?: string | null;
   onClearInitialCode?: () => void;
   isEditingSep?: boolean;
-  onUseCodeInEditor?: (kode: string, deskripsi: string) => void;
+  onUseCodeInEditor?: (kode: string, deskripsi: string, isIm?: boolean) => void;
 }) {
   const queryClient = useQueryClient();
-  const [queryInput, setQueryInput] = useState("");
-  const [appliedQuery, setAppliedQuery] = useState("");
-  const [selectedCode, setSelectedCode] = useState("");
+  const [queryInput, setQueryInput] = useState(initialCode?.trim() || "E11");
+  const [appliedQuery, setAppliedQuery] = useState(initialCode?.trim() || "E11");
+  const [selectedCode, setSelectedCode] = useState(initialCode?.trim().toUpperCase() || "");
   const [syncNotice, setSyncNotice] = useState("");
   const [syncErr, setSyncErr] = useState("");
 
@@ -186,7 +190,17 @@ export function Icd10DictionaryTab({
                   <strong className="tabular-nums text-slate-900">
                     {meta.codes.toLocaleString("id-ID")}
                   </strong>{" "}
-                  kode Vol. 1,{" "}
+                  kode Vol. 1
+                  {meta.im_codes ? (
+                    <>
+                      {" "}
+                      (<strong className="tabular-nums text-indigo-700">
+                        {meta.im_codes.toLocaleString("id-ID")}
+                      </strong>{" "}
+                      kode IM)
+                    </>
+                  ) : null}
+                  ,{" "}
                   <strong className="tabular-nums text-slate-900">
                     {meta.index_terms.toLocaleString("id-ID")}
                   </strong>{" "}
@@ -340,11 +354,20 @@ export function Icd10DictionaryTab({
                           }`}
                         >
                           <div className="min-w-0 flex-1 break-words">
-                            <span className="mr-1.5 font-mono font-bold tabular-nums text-bpjs-700">
+                            <span
+                              className={`mr-1.5 font-mono font-bold tabular-nums ${
+                                item.is_im ? "text-indigo-700" : "text-bpjs-700"
+                              }`}
+                            >
                               {item.kode}
                               {item.dagger ? "†" : ""}
                               {item.asterisk ? "*" : ""}
                             </span>
+                            {item.is_im && (
+                              <span className="mr-1.5 inline-block rounded bg-indigo-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                                IM
+                              </span>
+                            )}
                             <span>{item.judul}</span>
                           </div>
                           <span className="shrink-0 font-mono text-[11px] tabular-nums text-slate-600">
@@ -435,11 +458,22 @@ export function Icd10DictionaryTab({
                 <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-3">
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded-md border border-bpjs-500/30 bg-bpjs-100 px-2.5 py-0.5 font-mono text-sm font-bold tabular-nums text-bpjs-900">
+                      <span
+                        className={`rounded-md border px-2.5 py-0.5 font-mono text-sm font-bold tabular-nums ${
+                          detail.is_im
+                            ? "border-indigo-300 bg-indigo-50 text-indigo-900"
+                            : "border-bpjs-500/30 bg-bpjs-100 text-bpjs-900"
+                        }`}
+                      >
                         {detail.kode}
                         {detail.dagger ? "†" : ""}
                         {detail.asterisk ? "*" : ""}
                       </span>
+                      {detail.is_im && (
+                        <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-800">
+                          Indonesian Modification (IM)
+                        </span>
+                      )}
                       {detail.dagger && (
                         <span className="rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-xs font-semibold text-sky-800">
                           Dagger (†) Etiologi
@@ -462,7 +496,7 @@ export function Icd10DictionaryTab({
                   {isEditingSep && onUseCodeInEditor && (
                     <button
                       type="button"
-                      onClick={() => onUseCodeInEditor(detail.kode, detail.judul)}
+                      onClick={() => onUseCodeInEditor(detail.kode, detail.judul, detail.is_im)}
                       className="min-h-[44px] shrink-0 rounded-lg bg-bpjs-600 px-3 py-2 text-xs font-semibold text-white hover:bg-bpjs-700 sm:min-h-[36px] sm:py-1.5"
                     >
                       + Pakai ke Editor SEP
@@ -484,20 +518,24 @@ export function Icd10DictionaryTab({
                     </dd>
                   </div>
                   <div className="rounded-lg border border-slate-200 bg-white p-3 sm:col-span-2">
-                    <dt className="font-semibold text-slate-600">Includes</dt>
+                    <dt className="font-semibold text-slate-600">Includes &amp; Kondisi Termasuk</dt>
                     <dd className="mt-1 whitespace-pre-line leading-relaxed text-slate-800">
-                      {detail.includes_text || "Tidak ada catatan Includes."}
+                      {detail.includes_text
+                        ? detail.includes_text.replace(/\s*·\s*/g, "\n• ")
+                        : "Tidak ada catatan Includes."}
                     </dd>
                   </div>
                   <div className="rounded-lg border border-slate-200 bg-white p-3 sm:col-span-2">
                     <dt className="font-semibold text-slate-600">Excludes</dt>
                     <dd className="mt-1 whitespace-pre-line leading-relaxed text-slate-800">
-                      {detail.excludes_text || "Tidak ada catatan Excludes."}
+                      {detail.excludes_text
+                        ? detail.excludes_text.replace(/\s*·\s*/g, "\n• ")
+                        : "Tidak ada catatan Excludes."}
                     </dd>
                   </div>
                   <div className="rounded-lg border border-slate-200 bg-white p-3">
                     <dt className="font-semibold text-slate-600">Catatan Koder</dt>
-                    <dd className="mt-1 leading-relaxed text-slate-800">
+                    <dd className="mt-1 whitespace-pre-line leading-relaxed text-slate-800">
                       {detail.catatan || "Tidak ada catatan tambahan."}
                     </dd>
                   </div>

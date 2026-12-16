@@ -175,19 +175,43 @@ def parse_icd_dictionary_file(
         entries.extend(_extract_from_dataframe(df, sistem))
 
     elif ext == "pdf":
-        with pdfplumber.open(io.BytesIO(raw_bytes)) as pdf:
-            for page in pdf.pages:
-                txt = page.extract_text() or ""
-                for line in txt.splitlines():
-                    ln = line.strip()
-                    m = re.match(
-                        r"^([A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,4})?|[A-Z]{2}[0-9]{2}|[0-9]{2}\.[0-9]{1,2})\s+[-:]?\s*(.{3,250})$",
-                        ln,
-                    )
-                    if m:
-                        norm = _normalize_entry(m.group(1), m.group(2), "", sistem)
-                        if norm:
-                            entries.append(norm)
+        # Check if PDF is Kemenkes ICD-10 IM format (multi-line titles tagged with "(IM)")
+        im_parsed = None
+        try:
+            with pdfplumber.open(io.BytesIO(raw_bytes)) as pdf_chk:
+                first_txt = "\n".join((p.extract_text() or "") for p in pdf_chk.pages[:3])
+            if "(IM)" in first_txt or "Indonesian Modification" in first_txt:
+                from app.services.icd10.im_parser import parse_icd10_im_pdf
+
+                im_parsed = parse_icd10_im_pdf(io.BytesIO(raw_bytes))
+        except Exception:
+            im_parsed = None
+
+        if im_parsed and im_parsed.get("im_codes"):
+            for item in im_parsed["im_codes"]:
+                norm = _normalize_entry(
+                    item["kode"],
+                    item["judul"],
+                    "ICD10",
+                    sistem if sistem != "AUTO" else "ICD10",
+                    True,
+                )
+                if norm:
+                    entries.append(norm)
+        else:
+            with pdfplumber.open(io.BytesIO(raw_bytes)) as pdf:
+                for page in pdf.pages:
+                    txt = page.extract_text() or ""
+                    for line in txt.splitlines():
+                        ln = line.strip()
+                        m = re.match(
+                            r"^([A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,4})?|[A-Z]{2}[0-9]{2}|[0-9]{2}\.[0-9]{1,2})\s+[-:]?\s*(.{3,250})$",
+                            ln,
+                        )
+                        if m:
+                            norm = _normalize_entry(m.group(1), m.group(2), "", sistem)
+                            if norm:
+                                entries.append(norm)
     else:
         raise ValueError(
             f"Format file kamus '{filename}' tidak didukung. Gunakan JSON, CSV, Excel, atau PDF."
@@ -346,7 +370,7 @@ def suggest_from_icd_refs(
             continue
         ratio = len(overlap) / len(q_tokens)
         if ratio >= 0.5 and (len(overlap) >= 2 or len(q_tokens) == 1):
-            score = ratio * 10.0 + len(overlap) + (1.5 if ref.get("is_im") else 0.0)
+            score = ratio * 10.0 + len(overlap) + (3.5 if ref.get("is_im") else 0.0)
             scored.append((score, ref))
 
     scored.sort(key=lambda x: x[0], reverse=True)

@@ -10,6 +10,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from app.config import settings
 from app.models import AiCodingCache, EklaimClaim, MedicalRecordCheck, SitbRecord, ValidationRule
 from app.services.coding_helper import (
+    _is_cerumen_irrigation_proc,
     apply_clinical_im_decision_rules,
     apply_dorsopathy_site_code,
     apply_icd10_im_unspecified_rule,
@@ -114,6 +115,7 @@ def _needs_row_upgrade(
     sistem: str,
     is_pregnancy: bool,
     age_ctx: Optional[Dict[str, Any]] = None,
+    is_rehab: bool = False,
 ) -> bool:
     if _needs_dagger_asterisk_upgrade(teks, kode, sistem):
         return True
@@ -138,6 +140,8 @@ def _needs_row_upgrade(
             return True
         if any(kw in tl for kw in ("oa genu", "osteoarthritis genu", "osteoartritis genu", "gonarthrosis", "oa lutut")) and not re.search(r"\bM17\.0\b", cu):
             return True
+        if is_rehab and re.fullmatch(r"id", tl) and (not re.match(r"^F7[0-9]", cu) or cu in {"F79", "F79.9"}):
+            return True
     if (sistem or "").upper() == "ICD10" and age_ctx:
         if resolve_age_specific_icd10_override(kode, teks, age_ctx):
             return True
@@ -149,6 +153,9 @@ def _needs_row_upgrade(
             return True
     if is_pregnancy and (sistem or "").upper() == "ICD9":
         if "usg" in (teks or "").lower() and (kode or "").strip() == "88.79":
+            return True
+    if (sistem or "").upper() == "ICD9" and _is_cerumen_irrigation_proc(teks):
+        if (kode or "").strip() not in {"96.52", "98.11"}:
             return True
     return False
 
@@ -401,7 +408,7 @@ def _call_ai_batch(items: List[Dict[str, Any]]) -> Tuple[Dict[int, Dict[str, Any
             "JANGAN beri kode obstetri O00-O99 pada pasien anak. "
             "Tugas Anda:\n"
             "1. Sumber Klinis & Pemecahan: Jadikan field 'teks' (kolom Diagnosa) sebagai acuan utama didukung 'bukti_klinis' (Keluhan S, Obyektif O, Hasil Penunjang, Rencana P/I). JANGAN mengandalkan ICD-10 Dokter/SEP. Pisahkan diagnosa berbeda menjadi elemen terpisah dalam 'items'.\n"
-            "2. Normalisasi Singkatan Lintas Poli & Gigi FDI: PERTAHANKAN penulisan asli pada 'nama' (mis. 'KG26' tetap 'KG26', 'NP16' tetap 'NP16'), tetapi terjemahkan sebelum mencari kode: HT=Hipertensi(I10), DM=Diabetes Mellitus, PPOK=J44.x(J44.1 eksaserbasi, J44.90 ACOS), SOPT=B90.9, BE=Bronkiektasis(J47 standar, J47.0 stabil IM, J47.1 eksaserbasi IM), ISK=N39.0, GEA=A09.9, DHF=A91.9/A91.0/A91.1, TB=A15-A19 WHO Standar (JANGAN pakai sub-kode IM untuk TB); SNH=I63.9, ICH=I61.9, HNP=M51.x, OA=M17.0(genu)/cek S, LBP=M54.5, STT=D21.x, BPPV=H81.1; ASD(anak/rehab non-jantung)=F84.0, GDD=F88, GBE=F80.1, GBRE=F80.2, ISPA=J06.9. Poli Gigi: pisahkan nomor elemen FDI 2 digit (mis. KG26, gr36, GP46, NP16 — BUKAN kode ICD!): KG=Karies Gigi(K02.9), NP/GP=Nekrosis Pulpa(K04.1), GR=Gangren Radiks(K08.3), KME=K02.0, KMD=K02.1, KMP/IP=K04.0, Impaksi=Gigi Impaksi(K01.10-K01.18 sesuai FDI/anatomi atau K01.19 unspecified IM).\n"
+            "2. Normalisasi Singkatan Lintas Poli & Gigi FDI: PERTAHANKAN penulisan asli pada 'nama' (mis. 'KG26' tetap 'KG26', 'NP16' tetap 'NP16'), tetapi terjemahkan sebelum mencari kode: HT=Hipertensi(I10), DM=Diabetes Mellitus, PPOK=J44.x(J44.1 eksaserbasi, J44.90 ACOS), SOPT=B90.9, BE=Bronkiektasis(J47 standar, J47.0 stabil IM, J47.1 eksaserbasi IM), ISK=N39.0, GEA=A09.9, DHF=A91.9/A91.0/A91.1, TB=A15-A19 WHO Standar (JANGAN pakai sub-kode IM untuk TB); SNH=I63.9, ICH=I61.9, HNP=M51.x, OA=M17.0(genu)/cek S, LBP=M54.5, STT=D21.x, BPPV=H81.1; ASD(anak/rehab non-jantung)=F84.0, ID(rehab)=Intellectual Disability(F71.1), GDD=F88, GBE=F80.1, GBRE=F80.2, ISPA=J06.9. Poli Gigi: pisahkan nomor elemen FDI 2 digit (mis. KG26, gr36, GP46, NP16 — BUKAN kode ICD!): KG=Karies Gigi(K02.9), NP/GP=Nekrosis Pulpa(K04.1), GR=Gangren Radiks(K08.3), KME=K02.0, KMD=K02.1, KMP/IP=K04.0, Impaksi=Gigi Impaksi(K01.10-K01.18 sesuai FDI/anatomi atau K01.19 unspecified IM).\n"
             "3. ATURAN KEPUTUSAN STANDAR vs ICD-10 IM (Semua Bab): Pertahankan WHO ICD-10 Standar sebagai default, tetapi WAJIB pilih kode ICD-10 IM jika memenuhi salah satu pemicu:\n"
             "   - Pemicu A/B: Diagnosa + 'bukti_klinis' punya rincian eksplisit (grade, fase akut/kronis/eksaserbasi/stabil, sisi/elemen gigi) yang cocok dengan kode 5 karakter / sub-kode pecahan di 'referensi_cm_im' atau master IM (kecuali TB A15-A19 tetap WHO Standar karena sudah tersedia di INA-CBGs).\n"
             "   - Pemicu C (Unspecified IM): Kondisi tidak spesifik dan tersedia kode unspecified baru di IM (mis. A91.9, B86.9, B37.09, C64.9, K01.19), WAJIB pakai kode IM tersebut.\n"
@@ -987,6 +994,50 @@ def validate_upload_batch_with_who(
     updated = 0
     for mr in records:
         entry = build_koding_entry(mr, icd10_refs=icd10_refs, icd9_refs=icd9_refs)
+        meta_existing = mr.extracted_metadata or {}
+        if not meta_existing.get("koding_manual"):
+            clin_ctx = extract_supporting_clinical_text(meta_existing)
+            is_preg_pre = is_pregnancy_context(mr, entry.get("diagnosa_rows"))
+            age_ctx_pre = resolve_patient_age_context(
+                mr,
+                diagnosa_rows=entry.get("diagnosa_rows"),
+                eklaim_claim=eklaim_by_sep.get(mr.no_sep),
+            )
+            is_ped_rehab = bool(
+                is_rehab_context_text(
+                    meta_existing.get("poli_pdf"),
+                    *[d.get("poli") for d in (entry.get("diagnosa_rows") or []) if isinstance(d, dict)],
+                )
+                or age_ctx_pre.get("is_child_under15")
+                or age_ctx_pre.get("is_neonate")
+            )
+            for dr in entry.get("diagnosa_rows") or []:
+                if not isinstance(dr, dict) or dr.get("sumber") == "manual":
+                    continue
+                cur_code = str(dr.get("icd10") or "").strip()
+                if cur_code and _is_us_icd10_cm_code(cur_code, "ICD10"):
+                    rec = reconcile_icd10_with_db(
+                        cur_code,
+                        str(dr.get("diagnosa") or ""),
+                        str(dr.get("deskripsi_icd10") or ""),
+                        icd10_refs,
+                        ref_index=icd10_index,
+                        is_pregnancy=is_preg_pre,
+                        clinical_context=clin_ctx,
+                        is_pediatric_or_rehab=is_ped_rehab,
+                    )
+                    if rec["kode"]:
+                        dr["icd10"] = rec["kode"]
+                        if rec["deskripsi"]:
+                            dr["deskripsi_icd10"] = rec["deskripsi"]
+                        dr["icd10_valid_db"] = rec["valid"]
+                        dr["icd10_db_status"] = rec["status"]
+                        dr["icd10_db_kode"] = rec["db_kode"]
+                        dr["icd10_db_deskripsi"] = rec["db_deskripsi"]
+                        dr["icd10_db_is_im"] = rec["is_im"]
+                        if rec["replaced"]:
+                            dr["icd10_replaced_by_db"] = True
+                            dr["icd10_ai_awal"] = rec["ai_awal"]
         age_ctx = resolve_patient_age_context(
             mr,
             diagnosa_rows=entry.get("diagnosa_rows"),
@@ -1008,17 +1059,22 @@ def validate_upload_batch_with_who(
             entry.get("tindakan_rows") or [],
             icd9_refs=icd9_refs,
             is_pregnancy=is_preg,
+            fill_missing=False,
         )
         entry["tindakan_rows"] = tind_validated
         kaidah_icd9_summary = None
         try:
             from app.services.icd9 import get_icd9_service
 
-            tind_codes = [
-                str(r.get("icd9") or "").strip()
-                for r in tind_validated
-                if isinstance(r, dict) and str(r.get("icd9") or "").strip()
-            ]
+            tind_codes: List[str] = []
+            for r in tind_validated:
+                if not isinstance(r, dict):
+                    continue
+                raw_c9 = str(r.get("icd9") or "").strip()
+                if not raw_c9:
+                    continue
+                toks9 = re.findall(r"[0-9]{2}(?:\.[0-9]{1,2})?", raw_c9)
+                tind_codes.extend(toks9 if toks9 else [raw_c9])
             if tind_codes:
                 kaidah_icd9_summary = get_icd9_service().validate_case(
                     tind_codes,
@@ -1244,6 +1300,7 @@ def run_ai_batch_coding(
         if is_rehab:
             konteks_parts.append(
                 "Rehab Medik/KFR: ASD = Autism Spectrum Disorder (F84.0), BUKAN atrial septal defect/Q21.1; "
+                "ID = Intellectual Disability / Mental Retardation (F71.1); "
                 "GBE = Gangguan Bahasa Ekspresif (F80.1), BUKAN gastroenteritis/A09.0. "
                 "Tindakan ICD-9 hanya dari teks kolom Tindakan Pengkajian Harian Pasien Rawat Jalan; "
                 "jika dokter menuliskan kode ICD-9-CM eksplisit (mis. '(93.83)'), kode itulah yang "
@@ -1346,7 +1403,7 @@ def run_ai_batch_coding(
                 teks = (row.get(text_field) or "").strip()
                 existing_code = (row.get(code_field) or "").strip()
                 is_merged = _is_merged_or_unsplit_text(teks, sistem=sistem) and row.get("sumber") != "ai"
-                needs_upgrade = _needs_row_upgrade(teks, existing_code, sistem, sep_is_preg, age_ctx=age_ctx)
+                needs_upgrade = _needs_row_upgrade(teks, existing_code, sistem, sep_is_preg, age_ctx=age_ctx, is_rehab=sep_is_rehab)
                 invalid_db = (sistem == "ICD10" and row.get("icd10_valid_db") is False) or (
                     sistem == "ICD9" and row.get("icd9_valid_db") is False
                 )
@@ -1370,7 +1427,7 @@ def run_ai_batch_coding(
                 pending_slots.append((mr, entry, list_name, idx, sistem, teks, poli_val, key))
                 cached_pair = raw_cache_map.get(key)
                 stale_cache = bool(
-                    cached_pair and _needs_row_upgrade(teks, cached_pair[0], sistem, sep_is_preg, age_ctx=age_ctx)
+                    cached_pair and _needs_row_upgrade(teks, cached_pair[0], sistem, sep_is_preg, age_ctx=age_ctx, is_rehab=sep_is_rehab)
                 )
                 if cached_pair and not overwrite_existing and not stale_cache:
                     cache_hits += 1
@@ -1623,14 +1680,32 @@ def run_ai_batch_coding(
         else:
             kaidah_summary = existing_override.get("kaidah_kasus_icd10")
         if sys_filter in {"ALL", "ICD9"}:
+            trows_cur = entry.get("tindakan_rows") or []
+            if any(
+                isinstance(r, dict)
+                and str(r.get("icd9") or "").strip()
+                and r.get("icd9_valid_db") is None
+                for r in trows_cur
+            ):
+                trows_cur, _, _ = validate_doctor_icd9_rows(
+                    trows_cur,
+                    icd9_refs=icd9_refs,
+                    is_pregnancy=mr_preg_map.get(mr.id, False),
+                    fill_missing=False,
+                )
+                entry["tindakan_rows"] = trows_cur
             try:
                 from app.services.icd9 import get_icd9_service
 
-                tind_codes = [
-                    str(r.get("icd9") or "").strip()
-                    for r in (entry.get("tindakan_rows") or [])
-                    if isinstance(r, dict) and str(r.get("icd9") or "").strip()
-                ]
+                tind_codes: List[str] = []
+                for r in trows_cur:
+                    if not isinstance(r, dict):
+                        continue
+                    raw_c9 = str(r.get("icd9") or "").strip()
+                    if not raw_c9:
+                        continue
+                    toks9 = re.findall(r"[0-9]{2}(?:\.[0-9]{1,2})?", raw_c9)
+                    tind_codes.extend(toks9 if toks9 else [raw_c9])
                 kaidah_icd9_summary = (
                     get_icd9_service().validate_case(
                         tind_codes,

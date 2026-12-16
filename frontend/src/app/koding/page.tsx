@@ -79,6 +79,24 @@ interface KodingItem {
     konflik_excludes?: Array<{ kode_sumber: string; kode_konflik: string }>;
     isu_dagger_asterisk?: Array<{ kode: string; alasan: string }>;
   } | null;
+  kaidah_kasus_icd9?: {
+    status_kasus?: string;
+    kode_terkumpul?: string[];
+    konflik_excludes?: Array<{
+      kode_sumber: string;
+      kode_konflik: string;
+      teks_excludes?: string;
+    }>;
+    catatan_code_also?: Array<{ kode: string; catatan: string }>;
+    peringatan_ina_cbg?: string[];
+    hasil?: Array<{
+      kode: string;
+      judul?: string;
+      status: string;
+      valid: boolean;
+      alasan?: string;
+    }>;
+  } | null;
 }
 
 interface DictStats {
@@ -112,6 +130,7 @@ export default function KodingPage() {
   const [dictFocusCode, setDictFocusCode] = useState<string | null>(null);
   const [dict9FocusCode, setDict9FocusCode] = useState<string | null>(null);
   const [caseSeedRows, setCaseSeedRows] = useState<CaseInputRow[] | null>(null);
+  const [caseSeedIcd9Codes, setCaseSeedIcd9Codes] = useState<string[] | null>(null);
   const [caseSeedLabel, setCaseSeedLabel] = useState("");
   const [searchInput, setSearchInput] = useState("");
   const [appliedSearch, setAppliedSearch] = useState("");
@@ -345,6 +364,44 @@ export default function KodingPage() {
     },
   });
 
+  const kaidahBatchMutation = useMutation({
+    mutationFn: () =>
+      apiFetch<{
+        patients_scanned: number;
+        patients_updated: number;
+        icd10_valid: number;
+        icd10_review: number;
+        icd10_im_rows: number;
+        icd9_valid: number;
+        icd9_review: number;
+      }>("/koding/validate-kaidah-batch", {
+        method: "POST",
+        body: JSON.stringify({
+          tanggal_awal: tanggalAwal || null,
+          tanggal_akhir: tanggalAkhir || null,
+          check_ids:
+            appliedSearch && filteredItems.length > 0
+              ? filteredItems.map((it) => it.id)
+              : null,
+        }),
+      }),
+    onSuccess: (res) => {
+      setSaveErr("");
+      setSaveSuccess(
+        `Uji Kaidah selesai (${res.patients_updated}/${res.patients_scanned} SEP): ` +
+          `ICD-10+IM VALID ${res.icd10_valid} (review ${res.icd10_review}, kode IM ${res.icd10_im_rows}), ` +
+          `ICD-9 VALID ${res.icd9_valid} (review ${res.icd9_review}).`
+      );
+      queryClient.invalidateQueries({ queryKey: ["koding-list"] });
+    },
+    onError: (err: unknown) => {
+      setSaveSuccess("");
+      setSaveErr(
+        err instanceof Error ? err.message : "Gagal menjalankan Uji Kaidah massal."
+      );
+    },
+  });
+
   const { data: dictSearchRes, isFetching: dictSearching } = useQuery<{
     items: DictSearchItem[];
   }>({
@@ -519,7 +576,25 @@ export default function KodingPage() {
       }
     }
     if (built.length === 0) return;
+    setCaseSeedIcd9Codes(null);
     setCaseSeedRows(built);
+    setCaseSeedLabel(`SEP ${item.no_sep}`);
+    setActiveTab("uji-kaidah");
+  }
+
+  function openSepInIcd9CaseValidator(item: KodingItem) {
+    const codes: string[] = [];
+    for (const t of item.tindakan_rows) {
+      const raw = (t.icd9 || "").trim();
+      if (!raw) continue;
+      const matches = raw.match(/[0-9]{2}(?:\.[0-9]{1,2})?/g) ?? [raw];
+      for (const m of matches) {
+        if (m && !codes.includes(m)) codes.push(m);
+      }
+    }
+    if (codes.length === 0) return;
+    setCaseSeedRows(null);
+    setCaseSeedIcd9Codes(codes);
     setCaseSeedLabel(`SEP ${item.no_sep}`);
     setActiveTab("uji-kaidah");
   }
@@ -1015,6 +1090,58 @@ export default function KodingPage() {
             )}
           </div>
         ))}
+        {!isEditing && item.kaidah_kasus_icd9?.status_kasus && (
+          <div
+            className={`rounded-lg border px-2.5 py-1.5 text-[11px] leading-snug ${
+              item.kaidah_kasus_icd9.status_kasus === "VALID"
+                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                : "border-amber-300 bg-amber-50 text-amber-800"
+            }`}
+          >
+            <div className="font-semibold">
+              Uji Kaidah Kasus ICD-9: {item.kaidah_kasus_icd9.status_kasus}
+            </div>
+            {(item.kaidah_kasus_icd9.konflik_excludes?.length ?? 0) > 0 && (
+              <div className="mt-0.5">
+                Konflik Excludes:{" "}
+                <span className="font-mono font-bold">
+                  {item.kaidah_kasus_icd9.konflik_excludes
+                    ?.map((e) => `${e.kode_sumber} vs ${e.kode_konflik}`)
+                    .join(", ")}
+                </span>
+              </div>
+            )}
+            {(item.kaidah_kasus_icd9.catatan_code_also?.length ?? 0) > 0 && (
+              <div className="mt-0.5">
+                Code Also:{" "}
+                <span className="font-mono font-bold">
+                  {item.kaidah_kasus_icd9.catatan_code_also
+                    ?.map((c) => c.kode)
+                    .join(", ")}
+                </span>
+              </div>
+            )}
+            {(item.kaidah_kasus_icd9.peringatan_ina_cbg?.length ?? 0) > 0 && (
+              <div className="mt-0.5 space-y-0.5">
+                {item.kaidah_kasus_icd9.peringatan_ina_cbg?.map((p, idx) => (
+                  <div key={idx}>{p}</div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+        {!isEditing && tindList.some((t) => t.icd9 && t.icd9.trim() !== "-") && (
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => openSepInIcd9CaseValidator(item)}
+              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+              Cek Kaidah ICD-9 SEP Ini
+            </button>
+          </div>
+        )}
       </div>
     );
   }
@@ -1170,7 +1297,7 @@ export default function KodingPage() {
     { id: "rekam-medis", label: "Data Koding Rekam Medis" },
     { id: "kamus-who", label: "Kamus ICD-10 (Vol. 1 & Vol. 3)" },
     { id: "kamus-icd9", label: "Kamus ICD-9-CM (Index & Tabular)" },
-    { id: "uji-kaidah", label: "Uji Kaidah Kasus ICD-10" },
+    { id: "uji-kaidah", label: "Uji Kaidah Kasus (ICD-10+IM & ICD-9)" },
   ];
 
   return (
@@ -1259,6 +1386,22 @@ export default function KodingPage() {
                 </span>
               </button>
             </>
+          )}
+          {canEdit && (
+            <button
+              type="button"
+              disabled={kaidahBatchMutation.isPending || aiBatchMutation.isPending}
+              onClick={() => kaidahBatchMutation.mutate()}
+              title="Jalankan Uji Kaidah Kasus ICD-10 + IM dan ICD-9-CM tanpa memakai token AI"
+              className="inline-flex min-h-[44px] max-w-full items-center gap-1.5 whitespace-normal rounded-lg border border-emerald-600 bg-emerald-50 px-3.5 py-2 text-left text-xs font-semibold text-emerald-900 shadow-sm hover:bg-emerald-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-600 focus-visible:ring-offset-1 disabled:opacity-50 sm:min-h-[36px] sm:whitespace-nowrap sm:py-1.5"
+            >
+              <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                {kaidahBatchMutation.isPending
+                  ? "Menjalankan Uji Kaidah..."
+                  : "Uji Kaidah (ICD-10+IM & ICD-9)"}
+              </span>
+            </button>
           )}
           {canEdit && (
             <button
@@ -1403,9 +1546,12 @@ export default function KodingPage() {
         >
           <Icd10CaseValidatorTab
             seedRows={caseSeedRows}
+            seedIcd9Codes={caseSeedIcd9Codes}
             seedLabel={caseSeedLabel}
             onClearSeed={() => setCaseSeedRows(null)}
+            onClearSeedIcd9={() => setCaseSeedIcd9Codes(null)}
             onOpenCodeInDict={(kode) => openCodeInWhoDict(kode)}
+            onOpenCodeInIcd9Dict={(kode) => openCodeInIcd9Dict(kode)}
           />
         </section>
       )}

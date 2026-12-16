@@ -22,6 +22,7 @@ ICD10_RULES: List[Tuple[List[str], str, str]] = [
     (["gbe", "gangguan bicara ekspresif", "gangguan bahasa ekspresif"], "F80.1", "Expressive language disorder"),
     (["gbre", "gangguan bahasa reseptif", "gangguan bicara dan bahasa reseptif"], "F80.2", "Receptive language disorder"),
     (["gdd", "global developmental delay"], "F88", "Other disorders of psychological development"),
+    (["intellectual disability", "mental retardation", "retardasi mental", "disabilitas intelektual"], "F71.1", "Significant impairment of behaviour requiring attention or"),
     (["delayed speech", "speech delayed", "terlambat bicara", "gangguan bicara dan bahasa"], "F80.9", "Developmental disorder of speech and language, unspecified"),
     (["autism spectrum disorder", "autisme", "autism"], "F84.0", "Childhood autism"),
     (["omsk", "chronic suppurative otitis media", "otitis media supuratif"], "H66.3", "Other chronic suppurative otitis media"),
@@ -297,7 +298,7 @@ SINGKATAN_DIAGNOSA = sorted(
         "IMPAKSI", "STEMI", "NSTEMI", "GERD", "ISPA", "PPOK", "COPD", "OMSK", "GBRE", "ADHD", "BPPV", "BPH",
         "CHF", "CAD", "CKD", "HHD", "DHF", "SLE", "CVD", "AMI", "UAP", "SNH", "ICH", "STT",
         "LBP", "HNP", "CTS", "ISK", "GDD", "GBE", "ASD", "VSD", "KME", "KMD", "KMP",
-        "OA", "RA", "HF", "HT", "DM", "TB", "AF", "PH", "DS",
+        "OA", "RA", "HF", "HT", "DM", "TB", "AF", "PH", "DS", "ID",
     ],
     key=len,
     reverse=True,
@@ -620,21 +621,29 @@ def _apply_rehab_diagnosa_corrections(
     diagnosa_rows: List[Dict[str, Any]],
     raw_diag_text: str,
     is_rehab: bool,
+    koding_manual: bool = False,
 ) -> List[Dict[str, Any]]:
     """Apply rehab-specific shorthand rules that override stale AI translations.
 
     Rehab Medik: GBE = Gangguan Bahasa Ekspresif (F80.1), ASD = Autism Spectrum
-    Disorder (F84.0), never atrial septal defect (Q21.1).
+    Disorder (F84.0), never atrial septal defect (Q21.1), and ID = Intellectual
+    Disability (F71.1).
     """
     if not is_rehab or not diagnosa_rows:
         return diagnosa_rows
-    raw = (raw_diag_text or "").lower()
+    raw = split_merged_diagnosa(raw_diag_text or "").lower()
     if not raw:
         return diagnosa_rows
 
     has_gbe = bool(re.search(r"\bgbe\b", raw))
     has_gastro = bool(re.search(r"gastro|diare|diarrh|colitis", raw))
     has_asd = bool(re.search(r"\basd|autis", raw))
+    has_id = bool(
+        re.search(
+            r"\bid\b|intellectual\s+disability|mental\s+retardation|retardasi\s+mental|disabilitas\s+intelektual",
+            raw,
+        )
+    )
     has_cardiac_asd = bool(
         re.search(r"defek\s*septum|septum\s*atrium|atrial\s*septal|jantung|cardiac|q21", raw)
     )
@@ -676,6 +685,91 @@ def _apply_rehab_diagnosa_corrections(
                     row["diagnosa"] = "ASD"
                 row["sumber"] = "kaidah_rehab"
 
+        # In Rehab Medik, ID = Intellectual Disability (F71.1).
+        if has_id:
+            is_id_row = bool(
+                re.fullmatch(
+                    r"\s*(?:id|intellectual\s+disability|mental\s+retardation|retardasi\s+mental|disabilitas\s+intelektual)\s*",
+                    txt,
+                )
+                or (re.search(r"\bid\b", txt) and not re.search(r"\basd\b|\bgbe\b|\bgdd\b|\badhd\b|\bgbre\b", txt))
+            )
+            if is_id_row and (not re.match(r"^F7[0-9]", code) or code in {"F79", "F79.9"}):
+                row["icd10"] = "F71.1"
+                row["deskripsi_icd10"] = "Significant impairment of behaviour requiring attention or"
+                row["sumber"] = "kaidah_rehab"
+
+    # Restore dropped "ID" diagnosis when stale AI override omitted it from Rehab diagnosis list,
+    # or when unsplit single-sheet "ASD ; ID" has not yet been split into separate rows.
+    if has_id and not koding_manual:
+        split_expanded: List[Dict[str, Any]] = []
+        for row in diagnosa_rows:
+            d_raw = str(row.get("diagnosa") or "").strip()
+            if ";" in d_raw and re.search(r"\bid\b", d_raw.lower()):
+                segs = [s.strip() for s in re.split(r"\s*;\s*|\n+", d_raw) if s.strip()]
+                if len(segs) > 1:
+                    for seg in segs:
+                        seg_l = seg.lower()
+                        if re.fullmatch(
+                            r"id|intellectual\s+disability|mental\s+retardation|retardasi\s+mental|disabilitas\s+intelektual",
+                            seg_l,
+                        ):
+                            split_expanded.append({
+                                "poli": row.get("poli") or "-",
+                                "diagnosa": seg,
+                                "icd10": "F71.1",
+                                "deskripsi_icd10": "Significant impairment of behaviour requiring attention or",
+                                "sumber": "kaidah_rehab",
+                            })
+                        elif has_asd and not has_cardiac_asd and re.search(r"\basd\b|autis", seg_l):
+                            target = "Z03.8" if re.match(r"^\s*(?:susp|obs)", seg_l) else "F84.0"
+                            split_expanded.append({
+                                "poli": row.get("poli") or "-",
+                                "diagnosa": seg,
+                                "icd10": target,
+                                "deskripsi_icd10": (
+                                    "Observation for other suspected diseases and conditions"
+                                    if target == "Z03.8"
+                                    else "Childhood autism"
+                                ),
+                                "sumber": "kaidah_rehab",
+                            })
+                        else:
+                            hits = suggest_icd10_for_text(seg)
+                            split_expanded.append({
+                                "poli": row.get("poli") or "-",
+                                "diagnosa": seg,
+                                "icd10": hits[0]["kode"] if hits else "",
+                                "deskripsi_icd10": hits[0]["deskripsi"] if hits else "",
+                                "sumber": hits[0]["sumber"] if hits else (row.get("sumber") or "kaidah_rehab"),
+                            })
+                    continue
+            split_expanded.append(row)
+        diagnosa_rows = split_expanded
+
+        already_has_id = any(
+            bool(
+                re.search(
+                    r"\bid\b|intellectual\s+disability|mental\s+retardation|retardasi\s+mental|disabilitas\s+intelektual",
+                    str(r.get("diagnosa") or "").lower(),
+                )
+                or str(r.get("icd10") or "").strip().upper().startswith("F7")
+            )
+            for r in diagnosa_rows
+        )
+        if not already_has_id:
+            default_poli = next(
+                (str(r.get("poli") or "").strip() for r in diagnosa_rows if str(r.get("poli") or "").strip()),
+                "-",
+            )
+            diagnosa_rows.append({
+                "poli": default_poli,
+                "diagnosa": "ID",
+                "icd10": "F71.1",
+                "deskripsi_icd10": "Significant impairment of behaviour requiring attention or",
+                "sumber": "kaidah_rehab",
+            })
+
     # Remove duplicate rows produced when stale AI split one shorthand into two rows
     # (e.g. "ASD" -> "Defek septum atrium (ASD)" + "AUTISM SPECTRUM DISORDER").
     deduped: List[Dict[str, Any]] = []
@@ -693,6 +787,21 @@ def _apply_rehab_diagnosa_corrections(
 def _normalize_tindakan_match_text(value: str) -> str:
     base = re.sub(r"\s*\([^()]*\)\s*", " ", value or "")
     return re.sub(r"[^a-z0-9]+", " ", base.lower()).strip()
+
+
+def _is_cerumen_irrigation_proc(text: str) -> bool:
+    """True when procedure text is ear cerumen extraction/irrigation (96.52), excluding foreign body removal."""
+    low = (text or "").lower()
+    if not low or re.search(r"\b(?:benda\s+asing|foreign\s+body)\b", low):
+        return False
+    return bool(
+        re.search(
+            r"\b(?:ekstraksi|irigasi|extraction|irrigation|syringing|toilet)\b.*\b(?:serumen|cerumen|ear\s*wax)\b"
+            r"|\b(?:serumen|cerumen)\b.*\b(?:ekstraksi|irigasi|extraction|irrigation)\b"
+            r"|\birigasi\s+telinga\b",
+            low,
+        )
+    )
 
 
 def _match_doctor_tindakan_override(
@@ -972,6 +1081,40 @@ def _resolve_stt_region_code(combined_low: str) -> Optional[Tuple[str, str]]:
     return None
 
 
+def _has_positive_hnp_radiculopathy(diag_text: str, clinical_context: str = "") -> bool:
+    """True when HNP diagnosis or positive (non-negated) clinical findings indicate radiculopathy."""
+    # Strip "[Uji Fungsi KFR ...] <ICD>- <Title> |" template header so old KFR title labels
+    # don't override current Diagnosa (A); keep actual Hasil/Kesimpulan findings.
+    cleaned_ctx = re.sub(
+        r"\[uji\s+fungsi[^\]]*\][^|]*\|",
+        " ",
+        clinical_context or "",
+        flags=re.IGNORECASE,
+    )
+    combined = normalize_clinical_diagnosis_text(
+        f"{diag_text or ''} {cleaned_ctx}".strip(),
+        include_dental_expand=True,
+    ).lower()
+    # Strip negated findings like "radicular pain -", "radiculopathy (-)", "tanpa radikulopati"
+    combined = re.sub(
+        r"\b(?:radikulopati|radiculopathy|radicular(?:\s+pain)?|nyeri\s+menjalar|sciatica|ischialgia)\s*(?:\(\s*-\s*\)|-(?=\s|$|,|;|\|))",
+        " ",
+        combined,
+    )
+    combined = re.sub(
+        r"\b(?:tanpa|tidak|bukan|non|no|without|negatif)\s+(?:ada\s+)?(?:radikulopati|radiculopathy|radicular(?:\s+pain)?|nyeri\s+menjalar|sciatica|ischialgia)\b",
+        " ",
+        combined,
+    )
+    return bool(
+        re.search(
+            r"\b(?:radikulopati|radiculopathy|nyeri\s+menjalar|radicular|sciatica|ischialgia)\b"
+            r"|\bnyeri\b[^.;|]{0,40}\bmenjalar\b",
+            combined,
+        )
+    )
+
+
 def apply_clinical_im_decision_rules(
     code_str: str,
     diag_text: str,
@@ -1050,12 +1193,12 @@ def apply_clinical_im_decision_rules(
             return raw[:5], "", False
         return None
 
-    # HNP myelopathy / radiculopathy
-    if raw in {"M51", "M51.2", "M51.9"}:
+    # HNP myelopathy / radiculopathy (M51.0† G99.2* / M51.1† G55.1*)
+    if raw in {"M51", "M51.0", "M51.1", "M51.2", "M51.9"}:
         if re.search(r"\b(?:mielopati|myelopathy)\b", combined_low):
-            return "M51.0", "Lumbar and other intervertebral disc disorders with myelopathy", False
-        if re.search(r"\b(?:radikulopati|radiculopathy|nyeri\s+menjalar|radicular|sciatica)\b", combined_low):
-            return "M51.1", "Lumbar and other intervertebral disc disorders with radiculopathy", False
+            return "M51.0† G99.2*", "Lumbar and other intervertebral disc disorders with myelopathy", False
+        if _has_positive_hnp_radiculopathy(diag_text or "", clinical_context=clinical_context):
+            return "M51.1† G55.1*", "Lumbar and other intervertebral disc disorders with radiculopathy", False
 
     # H90.* hearing loss IM splits (mild/ringan, mod-sev/sedang/berat, profound/sangat berat)
     h90_hit = _resolve_h90_im_subcode(combined_low, raw)
@@ -1075,6 +1218,17 @@ def apply_clinical_im_decision_rules(
     ):
         if raw != "F84.0" and not re.match(r"^Z03", raw):
             return "F84.0", "Childhood autism (Autism Spectrum Disorder)", False
+
+    # Pediatric / Rehab Medik ID = Intellectual Disability (F71.1)
+    if is_pediatric_or_rehab and (
+        re.fullmatch(r"id", diag_low.strip())
+        or re.search(
+            r"\b(?:intellectual\s+disability|mental\s+retardation|retardasi\s+mental|disabilitas\s+intelektual)\b",
+            diag_low,
+        )
+    ):
+        if not re.match(r"^F7[0-9](?:\.[0-9])?$", raw) or raw in {"F79", "F79.9"}:
+            return "F71.1", "Significant impairment of behaviour requiring attention or", False
 
     # Pemicu C: unspecified IM rule fallback
     unspec_im = apply_icd10_im_unspecified_rule(raw, diag_text, ref_index=ref_index)
@@ -1922,6 +2076,7 @@ def build_koding_entry(
         diagnosa_rows,
         _raw_diagnosa_blob(meta),
         is_rehab_poli,
+        koding_manual=bool(meta.get("koding_manual")),
     )
     diagnosa_rows = _apply_oa_genu_and_site_rules(diagnosa_rows, meta)
     diagnosa_rows = _apply_susp_and_riwayat_rules(diagnosa_rows, age_ctx, meta)
@@ -1931,9 +2086,23 @@ def build_koding_entry(
         for dr in diagnosa_rows:
             if dr.get("sumber") == "manual" or "," in str(dr.get("icd10") or ""):
                 continue
+            cur_c = str(dr.get("icd10") or "").strip().upper()
+            diag_s = str(dr.get("diagnosa") or "")
+            # Restore M51.2 when an earlier DB pass erroneously replaced AI M51.2 with M51.1 without positive radiculopathy.
+            if (
+                cur_c in {"M51.1", "M51.1† G55.1*"}
+                and dr.get("icd10_replaced_by_db")
+                and str(dr.get("icd10_ai_awal") or "").strip().upper() == "M51.2"
+                and not _has_positive_hnp_radiculopathy(diag_s, clinical_context=clinical_context_text)
+            ):
+                dr["icd10"] = "M51.2"
+                dr["deskripsi_icd10"] = "Other specified intervertebral disc displacement"
+                dr["icd10_replaced_by_db"] = False
+                dr["icd10_ai_awal"] = ""
+                continue
             im_up = apply_clinical_im_decision_rules(
-                str(dr.get("icd10") or ""),
-                str(dr.get("diagnosa") or ""),
+                cur_c,
+                diag_s,
                 clinical_context=clinical_context_text,
                 ref_index=im_idx_row,
                 is_pediatric_or_rehab=is_ped_or_rehab,
@@ -1993,6 +2162,11 @@ def build_koding_entry(
                 if re.search(r"\bt[iy]mpanometr[iy]|tympanogram\b", t_low) and c_cur in {"", "95.45"}:
                     tr["icd9"] = "95.41"
                     tr["deskripsi_icd9"] = "Audiometry"
+                elif _is_cerumen_irrigation_proc(t_low) and c_cur not in {"96.52", "98.11"}:
+                    tr["icd9"] = "96.52"
+                    tr["deskripsi_icd9"] = "Irrigation of ear"
+                    tr["icd9_replaced_by_db"] = False
+                    tr["icd9_ai_awal"] = ""
         tindakan_rows, _, _ = validate_doctor_icd9_rows(
             tindakan_rows,
             icd9_refs=icd9_refs,
@@ -3027,6 +3201,8 @@ def reconcile_icd9_with_db(
         working_code = "88.78"
     if re.search(r"\bt[iy]mpanometr[iy]|tympanogram\b", proc_clean.lower()) and working_code in {"", "95.45"}:
         working_code = "95.41"
+    elif _is_cerumen_irrigation_proc(proc_clean) and working_code not in {"96.52", "98.11"}:
+        working_code = "96.52"
 
     try:
         from app.services.icd9 import get_icd9_service

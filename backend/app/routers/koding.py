@@ -306,6 +306,88 @@ def run_collective_ai_coding(
     return res
 
 
+@router.post("/validate-kaidah-batch")
+def run_kaidah_validation_batch(
+    payload: AiBatchCodingIn,
+    request: Request,
+    current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Run Uji Kaidah Kasus (ICD-10 + IM & ICD-9-CM) across matching MedicalRecordCheck records without AI calls."""
+    from app.services.ai_coder import _normalize_periode_filter, validate_upload_batch_with_who
+
+    q = db.query(MedicalRecordCheck).filter(
+        MedicalRecordCheck.facility_id == current_user.facility_id
+    )
+    if payload.check_id is not None:
+        q = q.filter(MedicalRecordCheck.id == payload.check_id)
+    elif payload.check_ids:
+        q = q.filter(MedicalRecordCheck.id.in_(payload.check_ids))
+    elif payload.periode and not (payload.tanggal_awal or payload.tanggal_akhir):
+        q = q.filter(MedicalRecordCheck.periode == _normalize_periode_filter(payload.periode))
+
+    records = q.order_by(MedicalRecordCheck.id.desc()).limit(5000).all()
+    if (
+        (payload.tanggal_awal or payload.tanggal_akhir)
+        and payload.check_id is None
+        and not payload.check_ids
+    ):
+        date_map = resolve_mr_dates(db, current_user.facility_id, records)
+        records = filter_mr_by_date_range(records, date_map, payload.tanggal_awal, payload.tanggal_akhir)
+
+    updated = validate_upload_batch_with_who(
+        db,
+        facility_id=current_user.facility_id,
+        upload_batch_id=None,
+        records_override=records,
+    )
+
+    icd10_valid = 0
+    icd10_review = 0
+    icd10_im_rows = 0
+    icd9_valid = 0
+    icd9_review = 0
+    for mr in records:
+        ovr = (mr.extracted_metadata or {}).get("koding_override") or {}
+        k10 = ovr.get("kaidah_kasus_icd10") or {}
+        if k10.get("status_kasus") == "VALID":
+            icd10_valid += 1
+        elif k10.get("status_kasus"):
+            icd10_review += 1
+        for dr in ovr.get("diagnosa_rows") or []:
+            if isinstance(dr, dict) and dr.get("icd10_db_is_im"):
+                icd10_im_rows += 1
+        k9 = ovr.get("kaidah_kasus_icd9") or {}
+        if k9.get("status_kasus") == "VALID":
+            icd9_valid += 1
+        elif k9.get("status_kasus"):
+            icd9_review += 1
+
+    log_audit(
+        db,
+        facility_id=current_user.facility_id,
+        action="VALIDATE_KAIDAH_BATCH",
+        resource_type="medical_record_check",
+        resource_id=str(payload.check_id or payload.periode or "semua"),
+        detail=(
+            f"Uji Kaidah Massal (ICD-10+IM & ICD-9): {updated}/{len(records)} SEP, "
+            f"ICD-10 VALID={icd10_valid} (IM={icd10_im_rows}), ICD-9 VALID={icd9_valid}"
+        ),
+        user_id=current_user.id,
+        username=current_user.username,
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "patients_scanned": len(records),
+        "patients_updated": updated,
+        "icd10_valid": icd10_valid,
+        "icd10_review": icd10_review,
+        "icd10_im_rows": icd10_im_rows,
+        "icd9_valid": icd9_valid,
+        "icd9_review": icd9_review,
+    }
+
+
 @router.get("/icd-dictionary/stats")
 def get_icd_dictionary_stats(
     current_user: User = Depends(get_current_user),

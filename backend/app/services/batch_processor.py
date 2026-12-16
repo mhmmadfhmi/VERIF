@@ -228,11 +228,54 @@ def _sync_koding_from_eklaim(
                 }
             )
 
+        kaidah10_ek = None
+        kaidah9_ek = None
+        try:
+            from app.services.coding_helper import validate_doctor_icd9_rows
+            from app.services.icd10 import get_icd10_service
+            from app.services.icd9 import get_icd9_service
+
+            ek_items = [
+                {
+                    "diagnosis_text": "" if (r.get("diagnosa") or "-") == "-" else str(r.get("diagnosa") or ""),
+                    "code": str(r.get("icd10") or "").strip(),
+                }
+                for r in new_diag_rows
+                if str(r.get("icd10") or "").strip()
+            ]
+            if ek_items:
+                res10 = get_icd10_service().suggest_batch(ek_items, enable_ba_rules=True)
+                hasil10 = res10.get("hasil") or []
+                coded_rows = [r for r in new_diag_rows if str(r.get("icd10") or "").strip()]
+                for r, h10 in zip(coded_rows, hasil10):
+                    r["icd10_kaidah_status"] = h10.get("status") or ""
+                    r["icd10_kaidah_alasan"] = h10.get("alasan") or ""
+                kaidah10_ek = {
+                    "status_kasus": res10.get("status_kasus") or "",
+                    "kode_terkumpul": res10.get("kode_terkumpul") or [],
+                    "konflik_excludes": res10.get("konflik_excludes") or [],
+                    "isu_dagger_asterisk": res10.get("isu_dagger_asterisk") or [],
+                    "saran_kode_gabungan": res10.get("saran_kode_gabungan") or [],
+                    "kode_gabungan_diterapkan": [],
+                    "no_sitb": str(raw_meta.get("matched_no_sitb") or raw_meta.get("no_sitb") or "").strip(),
+                }
+            new_tind_rows, _, _ = validate_doctor_icd9_rows(
+                new_tind_rows,
+                icd9_refs=icd9_refs,
+                fill_missing=False,
+            )
+            if eklaim_icd9:
+                kaidah9_ek = get_icd9_service().validate_case(eklaim_icd9)
+        except Exception:
+            pass
+
         raw_meta["koding_manual"] = True
         raw_meta["koding_source"] = "eklaim_upload"
         raw_meta["koding_override"] = {
             "diagnosa_rows": new_diag_rows,
             "tindakan_rows": new_tind_rows,
+            "kaidah_kasus_icd10": kaidah10_ek,
+            "kaidah_kasus_icd9": kaidah9_ek,
         }
         mr.extracted_metadata = raw_meta
         flag_modified(mr, "extracted_metadata")
@@ -293,6 +336,44 @@ def _finalize_upload_batch(
                 facility_id=batch.facility_id,
                 upload_batch_id=batch.id,
             )
+        else:
+            # Ensure records skipped by AI (e.g., Konsul 2-poli SEPs, Rehab/already-coded SEPs)
+            # still get full Uji Kaidah Kasus ICD-10+IM and ICD-9-CM validation immediately on upload.
+            batch_records = (
+                db.query(MedicalRecordCheck)
+                .filter(
+                    MedicalRecordCheck.facility_id == batch.facility_id,
+                    MedicalRecordCheck.upload_batch_id == batch.id,
+                )
+                .all()
+            )
+            need_kaidah = []
+            for mr_b in batch_records:
+                ovr_b = (mr_b.extracted_metadata or {}).get("koding_override") or {}
+                k10_ok = bool((ovr_b.get("kaidah_kasus_icd10") or {}).get("status_kasus"))
+                trows_b = ovr_b.get("tindakan_rows") or []
+                has_t9 = any(
+                    str(t.get("icd9") or "").strip()
+                    for t in trows_b
+                    if isinstance(t, dict)
+                )
+                k9_ok = (not has_t9) or bool(
+                    (ovr_b.get("kaidah_kasus_icd9") or {}).get("status_kasus")
+                )
+                t9_val_ok = all(
+                    t.get("icd9_valid_db") is not None
+                    for t in trows_b
+                    if isinstance(t, dict) and str(t.get("icd9") or "").strip()
+                )
+                if not (k10_ok and k9_ok and t9_val_ok):
+                    need_kaidah.append(mr_b)
+            if need_kaidah:
+                validate_upload_batch_with_who(
+                    db,
+                    facility_id=batch.facility_id,
+                    upload_batch_id=batch.id,
+                    records_override=need_kaidah,
+                )
 
     batch.progress = 90
     db.commit()

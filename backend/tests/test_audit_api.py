@@ -4908,3 +4908,327 @@ def test_cross_clinic_abbreviations_dental_fdi_and_im_decision_rules(client: Tes
     assert v_res.json()["status_kasus"] == "VALID"
     assert all(h["status"] == "VALID" for h in v_res.json()["hasil"])
 
+
+def test_rehab_asd_and_id_split_and_restore():
+    from types import SimpleNamespace
+    from app.services.coding_helper import build_koding_entry, split_merged_diagnosa
+    from app.services.icd10 import get_icd10_service
+
+    assert split_merged_diagnosa("ASDID") == "ASD ; ID"
+
+    # 1. Without koding_override, single-sheet Rehab "ASD; ID" splits into ASD (F84.0) and ID (F71.1)
+    mr_fresh = SimpleNamespace(
+        id=90591,
+        periode="2026-12",
+        no_sep="0290R0271226V90591",
+        no_rm="0055072",
+        nama_pasien="MUHAMMAD YUSUF",
+        catatan="",
+        extracted_metadata={
+            "tgl_sep_pdf": "2026-12-16",
+            "poli_pdf": "Instalasi Rehab Medik",
+            "pengkajian_medis": {
+                "poli": "Instalasi Rehab Medik",
+                "diagnosis_a": "ASD; ID",
+                "tindakan": "(94.33); TERAPI PERILAKU (Rehab Medik)",
+            },
+        },
+    )
+    e_fresh = build_koding_entry(mr_fresh)
+    assert e_fresh["diagnosa_bawaan"] == [{"poli": "Instalasi Rehab Medik", "diagnosa": "ASD ; ID"}]
+    assert [(r["diagnosa"], r["icd10"]) for r in e_fresh["diagnosa_rows"]] == [
+        ("ASD", "F84.0"),
+        ("ID", "F71.1"),
+    ]
+
+    # 2. Stale AI koding_override that dropped ID still restores ID -> F71.1
+    mr_stale = SimpleNamespace(
+        id=90592,
+        periode="2026-12",
+        no_sep="0290R0271226V90592",
+        no_rm="0055072",
+        nama_pasien="MUHAMMAD YUSUF",
+        catatan="",
+        extracted_metadata={
+            "tgl_sep_pdf": "2026-12-16",
+            "poli_pdf": "Instalasi Rehab Medik",
+            "diagnosa_pengkajian_pdf": "ASD; ID",
+            "pengkajian_medis": {
+                "poli": "Instalasi Rehab Medik",
+                "diagnosis_a": "ASD; ID",
+                "tindakan": "(94.33); TERAPI PERILAKU (Rehab Medik)",
+            },
+            "koding_override": {
+                "diagnosa_rows": [
+                    {
+                        "poli": "Instalasi Rehab Medik",
+                        "diagnosa": "ASD",
+                        "icd10": "F84.0",
+                        "deskripsi_icd10": "Childhood autism",
+                        "sumber": "ai",
+                    }
+                ],
+            },
+        },
+    )
+    e_stale = build_koding_entry(mr_stale)
+    assert [(r["diagnosa"], r["icd10"]) for r in e_stale["diagnosa_rows"]] == [
+        ("ASD", "F84.0"),
+        ("ID", "F71.1"),
+    ]
+
+    case_res = get_icd10_service().suggest_batch([
+        {"diagnosis_text": r["diagnosa"], "code": r["icd10"]}
+        for r in e_stale["diagnosa_rows"]
+    ])
+    assert case_res["status_kasus"] == "VALID"
+
+
+def test_cerumen_irrigation_icd9_and_hnp_lumbal_m51_2_vs_m51_1():
+    from types import SimpleNamespace
+    from app.services.coding_helper import (
+        apply_clinical_im_decision_rules,
+        build_koding_entry,
+        reconcile_icd9_with_db,
+    )
+    from app.services.icd9 import get_icd9_service
+
+    svc9 = get_icd9_service()
+    for label in (
+        "Ekstraksi/Irigasi Serumen Dengan Unilateral (THT)",
+        "Ekstraksi/Irigasi Serumen Dengan Bilateral (THT)",
+    ):
+        sug = svc9.suggest_code(label)
+        assert sug["kode_otomatis"] == "96.52", f"{label} -> {sug}"
+        rec = reconcile_icd9_with_db("96.1", label, "Nonoperative irrigation of ear")
+        assert rec["kode"] == "96.52"
+        rec_unilat = reconcile_icd9_with_db("07.01", label, "Unilateral exploration")
+        assert rec_unilat["kode"] == "96.52"
+
+    # HNP Lumbal without radiculopathy restores M51.2 when stale DB override replaced it with bare M51.1
+    mr_hnp = SimpleNamespace(
+        id=90270,
+        periode="2026-12",
+        no_sep="0290R0271226V90270",
+        no_rm="009027",
+        nama_pasien="NONI, NY",
+        catatan="",
+        extracted_metadata={
+            "tgl_sep_pdf": "2026-12-16",
+            "poli_pdf": "Instalasi Rehab Medik",
+            "pengkajian_medis": {
+                "poli": "Instalasi Rehab Medik",
+                "diagnosis_a": "HNP Lumbal; Spondilosis Lumbal",
+                "subyektif_s": "Nyeri area pinggang di sertai kesemutan",
+                "tindakan": "(93.35); Rawat Jalan - SWD (Rehab Medik)",
+            },
+            "koding_override": {
+                "diagnosa_rows": [
+                    {
+                        "poli": "Instalasi Rehab Medik",
+                        "diagnosa": "HNP Lumbal",
+                        "icd10": "M51.1",
+                        "deskripsi_icd10": "Lumbar and other intervertebral disc disorders with radiculopathy (G55.1*)",
+                        "sumber": "ai",
+                        "icd10_replaced_by_db": True,
+                        "icd10_ai_awal": "M51.2",
+                    }
+                ],
+                "tindakan_rows": [
+                    {
+                        "poli": "Instalasi Rehab Medik",
+                        "tindakan": "Rawat Jalan - SWD (Rehab Medik)",
+                        "icd9": "93.35",
+                        "sumber": "teks_dokter",
+                    }
+                ],
+            },
+        },
+    )
+    e_hnp = build_koding_entry(mr_hnp)
+    assert e_hnp["diagnosa_rows"][0]["icd10"] == "M51.2"
+    assert e_hnp["diagnosa_rows"][0]["icd10_replaced_by_db"] is False
+
+    mr_tht = SimpleNamespace(
+        id=87450,
+        periode="2026-12",
+        no_sep="0290R0271226V87450",
+        no_rm="008745",
+        nama_pasien="SITI AMINAH, NY",
+        catatan="",
+        extracted_metadata={
+            "tgl_sep_pdf": "2026-12-16",
+            "poli_pdf": "Poli THT",
+            "pengkajian_medis": {
+                "poli": "Poli THT",
+                "diagnosis_a": "OMSK AS tipe aman",
+                "tindakan": "Ekstraksi/Irigasi Serumen Dengan Unilateral (THT)",
+            },
+            "koding_override": {
+                "diagnosa_rows": [
+                    {"poli": "Poli THT", "diagnosa": "OMSK AS tipe aman", "icd10": "H66.1", "sumber": "ai"}
+                ],
+                "tindakan_rows": [
+                    {
+                        "poli": "Poli THT",
+                        "tindakan": "Ekstraksi/Irigasi Serumen Dengan Unilateral (THT)",
+                        "icd9": "07.01",
+                        "sumber": "ai",
+                    }
+                ],
+            },
+        },
+    )
+    e_tht = build_koding_entry(mr_tht)
+    assert e_tht["tindakan_rows"][0]["icd9"] == "96.52"
+
+    # When Uji Fungsi KFR has negative "Radicular pain -" and header "M54.1- Radiculopathy", keep M51.2
+    neg_rad = apply_clinical_im_decision_rules(
+        "M51.2",
+        "HNP Lumbal",
+        clinical_context="Nyeri area pinggang di sertai kesemutan [Uji Fungsi KFR 25/11/26] M54.1- Radiculopathy | Hasil: Radicular pain - sesual L5-S1, SLR - | Kesimpulan: ggn nyeri neuropatik",
+    )
+    assert neg_rad is None
+
+    # When explicit positive radicular pain / radiculopathy is present, upgrade returns complete dagger+asterisk pair
+    rad_hit = apply_clinical_im_decision_rules(
+        "M51.2",
+        "HNP Lumbal",
+        clinical_context="Nyeri dari bokong menjalar ke tungkai, radicular pain +",
+    )
+    assert rad_hit is not None and rad_hit[0] == "M51.1† G55.1*"
+
+
+def test_validate_kaidah_batch_and_icd9_case_hasil(client: TestClient):
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+
+    # 1. ICD-9 validate-case returns per-code hasil and flags unspecific/missing codes
+    r_valid = client.post(
+        "/koding/icd9/validate-case",
+        json={"text": "93.35, 93.39, 96.52"},
+        headers=headers,
+    )
+    assert r_valid.status_code == 200, r_valid.text
+    b_valid = r_valid.json()
+    assert b_valid["status_kasus"] == "VALID"
+    assert len(b_valid["hasil"]) == 3
+    assert all(h["valid"] is True for h in b_valid["hasil"])
+
+    r_unspec = client.post(
+        "/koding/icd9/validate-case",
+        json={"text": "93.3, 99.99"},
+        headers=headers,
+    )
+    assert r_unspec.status_code == 200, r_unspec.text
+    b_unspec = r_unspec.json()
+    assert b_unspec["status_kasus"] == "PERLU_REVIEW"
+    assert any(h["status"] in {"KURANG_SPESIFIK", "KODE_TIDAK_DITEMUKAN"} for h in b_unspec["hasil"])
+
+    # 2. Batch Uji Kaidah endpoint runs ICD-10+IM and ICD-9 validation without AI calls
+    r_batch = client.post(
+        "/koding/validate-kaidah-batch",
+        json={},
+        headers=headers,
+    )
+    assert r_batch.status_code == 200, r_batch.text
+    b_batch = r_batch.json()
+    assert b_batch["patients_scanned"] >= 1
+    assert b_batch["patients_updated"] >= 1
+    assert "icd10_valid" in b_batch and "icd9_valid" in b_batch and "icd10_im_rows" in b_batch
+
+
+def test_upload_auto_runs_kaidah_for_konsul_and_eklaim_sync(client: TestClient, monkeypatch):
+    import openpyxl
+    from app.config import settings
+    from app.database import SessionLocal
+    from app.models import MedicalRecordCheck
+    from app.services.batch_processor import _sync_koding_from_eklaim
+    from app.services.coding_helper import build_koding_entry
+
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Rekap Pelayanan"
+    ws["A1"] = "REKAPITULASI PELAYANAN, KODING ICD-10/ICD-9 & VERIFIKASI BERKAS PASIEN"
+    cols = [
+        "Nama", "No RM", "No SEP", "Tgl SEP", "Umur / JK", "Sub/Spesialis",
+        "DPJP", "Poliklinik Asal", "Poliklinik Tujuan", "Diagnosa Awal SEP",
+        "Diagnosa", "ICD 10 Dokter", "Keluhan & Anamnesis (S)",
+        "Obyektif & Vital (O)", "Resep & Riwayat Obat", "ICD 9 Dokter",
+        "Tindakan", "Rencana & Instruksi (P/I)", "Tindakan Medis JKN",
+        "Hasil Penunjang", "Rincian Billing", "Keterangan",
+        "Status Verifikasi", "Verifikasi Berkas & Billing",
+        "Petunjuk Koding (ICD-10 & 9)",
+    ]
+    for ci, h in enumerate(cols, 1):
+        ws.cell(row=3, column=ci, value=h)
+    # Row 1: Konsul 2-poli SEP (skipped by AI, must still get Uji Kaidah ICD-10+IM & ICD-9 on upload!)
+    ws.append([
+        "PASIEN KONSUL KAIDAH", "0-66-12-34", "0290R0271226V909955", "16-12-2026",
+        "Laki-Laki (45 Th)", "THT", "dr. ALEX, Sp.THT",
+        "Poli THT", "Poli Penyakit Dalam", "J02.9",
+        "Faringitis ; HT", "", "Nyeri tenggorok",
+        "TD 150/90", "", "",
+        "Konsul Dokter Rawat Jalan Dengan Rujukan (Spesialis)", "",
+        "", "", "[Poli THT] Konsul Dokter Rawat Jalan Dengan Rujukan (Spesialis) (Rp 60.000)",
+        "", "SESUAI", "Lengkap", "",
+    ])
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    monkeypatch.setattr(settings, "AI_API_KEY", "sk-test-konsul-upload")
+    monkeypatch.setattr("app.services.ai_coder._call_ai_batch", lambda chunk: ({}, 0))
+
+    up = client.post(
+        "/uploads",
+        data={"periode": "2026-12", "source_system": "auto", "auto_process": "true"},
+        files={
+            "files": (
+                "KONSUL_KAIDAH_UPLOAD.xlsx",
+                buf.getvalue(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+        headers=headers,
+    )
+    assert up.status_code == 200, up.text
+
+    kres = client.get("/koding?search=0290R0271226V909955", headers=headers)
+    assert kres.status_code == 200, kres.text
+    item = kres.json()["items"][0]
+    assert item["kaidah_kasus_icd10"]["status_kasus"] == "VALID"
+    assert item["kaidah_kasus_icd9"]["status_kasus"] == "VALID"
+    assert item["tindakan_rows"][0]["icd9_valid_db"] is True
+
+    # E-Klaim TXT sync also preserves Uji Kaidah ICD-10 and ICD-9 summaries
+    db = SessionLocal()
+    try:
+        updated = _sync_koding_from_eklaim(
+            db,
+            facility_id=1,
+            claims=[
+                {
+                    "no_sep": "0290R0271226V909955",
+                    "icd10_utama": "J02.9",
+                    "icd10_sekunder": ["I10"],
+                    "icd9_prosedur": ["89.07", "96.52"],
+                }
+            ],
+        )
+        db.commit()
+        assert updated == 1
+        mr = db.query(MedicalRecordCheck).filter(MedicalRecordCheck.no_sep == "0290R0271226V909955").first()
+        e_ek = build_koding_entry(mr)
+        assert e_ek["kaidah_kasus_icd10"]["status_kasus"] == "VALID"
+        assert e_ek["kaidah_kasus_icd9"]["status_kasus"] == "VALID"
+        assert all(t.get("icd9_valid_db") is True for t in e_ek["tindakan_rows"])
+    finally:
+        db.close()
+
+
+
+
+

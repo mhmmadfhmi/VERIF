@@ -29,7 +29,8 @@ ICD9_ABBREVIATION_MAP = [
     (r"\bterapi\s+perilaku\b", "behavior therapy"),
     (r"\bkonsul(?:tasi)?\s+dokter\b", "consultation"),
     (r"\btonsil+ektomi\b", "tonsillectomy"),
-    (r"\bekstraksi\s+serumen\b", "removal cerumen"),
+    (r"\b(?:ekstraksi\s*/\s*irigasi|irigasi\s*/\s*ekstraksi|ekstraksi|irigasi)\s+(?:serumen|cerumen)\b", "irrigation ear"),
+    (r"\bekstraksi\s+serumen\b", "irrigation ear"),
     (r"\birigasi\s+telinga\b", "irrigation ear"),
     (r"\bnebulizer\b", "nebulizer therapy"),
     (r"\bfisioterapi\b", "physical therapy"),
@@ -179,7 +180,7 @@ class ICD9Service:
                 "provider": "empty",
                 "cached": False,
             }
-        text_hash = hashlib.sha256(f"icd9v4:{raw.lower()}".encode("utf-8")).hexdigest()
+        text_hash = hashlib.sha256(f"icd9v5:{raw.lower()}".encode("utf-8")).hexdigest()
         cached = self.repo.get_cache(text_hash)
         if cached:
             return cached
@@ -438,18 +439,27 @@ class ICD9Service:
         codes: List[str],
         is_pregnancy: bool = False,
     ) -> dict:
-        """Step 3 & 4: Check Tabular Excludes, Code Also, and INA-CBG clinical context across a SEP."""
-        clean_codes = []
-        for c in codes:
-            nc = _normalize_icd9_code(c)
-            if nc and nc not in clean_codes:
-                clean_codes.append(nc)
+        """Step 3 & 4: Check Tabular specificity, Excludes, Code Also, and INA-CBG clinical context across a SEP."""
+        clean_codes: List[str] = []
+        for raw in codes:
+            parts = re.findall(r"[0-9]{2}(?:\.[0-9]{1,2})?", str(raw or ""))
+            if not parts:
+                nc = _normalize_icd9_code(str(raw or ""))
+                if nc and nc not in clean_codes:
+                    clean_codes.append(nc)
+                continue
+            for p in parts:
+                nc = _normalize_icd9_code(p)
+                if nc and nc not in clean_codes:
+                    clean_codes.append(nc)
 
+        hasil: List[dict] = []
         konflik_excludes: List[dict] = []
         catatan_code_also: List[dict] = []
         seen_pairs = set()
 
         for src in clean_codes:
+            hasil.append(self.validate_code(src))
             detail = self.lookup_code(src)
             if detail and detail.get("catatan") and "code also" in detail["catatan"].lower():
                 catatan_code_also.append({"kode": src, "catatan": detail["catatan"]})
@@ -479,11 +489,17 @@ class ICD9Service:
         if is_pregnancy and "88.79" in clean_codes:
             peringatan_ina_cbg.append("Pasien hamil/obstetri: USG 88.79 harus disesuaikan ke 88.78 (gravid uterus).")
 
-        status_kasus = "VALID" if not konflik_excludes and not peringatan_ina_cbg else "PERLU_REVIEW"
+        has_invalid = any(not h.get("valid") for h in hasil)
+        status_kasus = (
+            "VALID"
+            if not konflik_excludes and not peringatan_ina_cbg and not has_invalid
+            else "PERLU_REVIEW"
+        )
         return {
             "status_kasus": status_kasus,
             "kode_terkumpul": clean_codes,
             "konflik_excludes": konflik_excludes,
             "catatan_code_also": catatan_code_also,
             "peringatan_ina_cbg": peringatan_ina_cbg,
+            "hasil": hasil,
         }

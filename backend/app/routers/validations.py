@@ -17,7 +17,14 @@ from app.models import (
     ValidationRule,
     VclaimVisit,
 )
-from app.schemas import RunValidationRequest, ValidationRuleIn, ValidationRuleToggle, ValidationStatusUpdate
+from app.schemas import (
+    LaporanTindakanAiResolveRequest,
+    RunValidationRequest,
+    ValidationBulkStatusUpdate,
+    ValidationRuleIn,
+    ValidationRuleToggle,
+    ValidationStatusUpdate,
+)
 from app.security import get_current_user, require_roles, sanitize_excel_rows, sanitize_filename
 from app.services.audit_service import log_audit
 from app.services.coding_helper import _to_iso_date, classify_excluded_tindakan
@@ -378,6 +385,51 @@ def update_finding_status(
     return {"id": item.id, "status_tindak_lanjut": item.status_tindak_lanjut}
 
 
+@router.post("/results/bulk-status")
+def bulk_update_finding_status(
+    payload: ValidationBulkStatusUpdate,
+    request: Request,
+    current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    new_status = (payload.status_tindak_lanjut or "").strip().lower()
+    if new_status not in ALLOWED_FINDING_STATUSES:
+        raise HTTPException(status_code=400, detail="Status tindak lanjut tidak valid.")
+    clean_ids = list(dict.fromkeys(int(i) for i in (payload.ids or []) if i is not None))
+    if not clean_ids:
+        raise HTTPException(status_code=400, detail="Pilih minimal satu temuan validasi.")
+
+    items = (
+        db.query(ValidationResult)
+        .filter(
+            ValidationResult.facility_id == current_user.facility_id,
+            ValidationResult.id.in_(clean_ids),
+        )
+        .all()
+    )
+    if not items:
+        raise HTTPException(status_code=404, detail="Temuan validasi tidak ditemukan.")
+
+    for it in items:
+        it.status_tindak_lanjut = new_status
+        if payload.catatan_tindak_lanjut is not None:
+            it.catatan_tindak_lanjut = payload.catatan_tindak_lanjut
+    db.commit()
+
+    log_audit(
+        db,
+        facility_id=current_user.facility_id,
+        action="BULK_UPDATE_FINDING_STATUS",
+        resource_type="validation_result",
+        resource_id=f"{len(items)} items",
+        detail=f"Memperbarui status {len(items)} temuan validasi menjadi '{new_status}'",
+        user_id=current_user.id,
+        username=current_user.username,
+        ip_address=request.client.host if request.client else "",
+    )
+    return {"updated": len(items), "status_tindak_lanjut": new_status}
+
+
 def _query_validation_results(
     db: Session,
     facility_id: int,
@@ -387,6 +439,7 @@ def _query_validation_results(
     tanggal_akhir: Optional[str] = None,
     severity: Optional[str] = None,
     status_tindak_lanjut: Optional[str] = None,
+    kode_aturan: Optional[str] = None,
     search: Optional[str] = None,
 ):
     if kategori != "semua" and kategori not in CATEGORY_LABELS:
@@ -400,7 +453,12 @@ def _query_validation_results(
     if severity and severity != "all":
         q = q.filter(ValidationResult.tingkat_keparahan == severity)
     if status_tindak_lanjut and status_tindak_lanjut != "all":
-        q = q.filter(ValidationResult.status_tindak_lanjut == status_tindak_lanjut)
+        if status_tindak_lanjut == "belum_selesai":
+            q = q.filter(ValidationResult.status_tindak_lanjut.in_(["baru", "ditinjau"]))
+        else:
+            q = q.filter(ValidationResult.status_tindak_lanjut == status_tindak_lanjut)
+    if kode_aturan and kode_aturan != "all":
+        q = q.filter(ValidationResult.kode_aturan == kode_aturan.strip().upper())
     if search:
         like = f"%{search.strip()}%"
         q = q.filter(
@@ -587,6 +645,8 @@ def _build_laporan_tindakan_matches(
         "sudah_terkoding": 0,
         "belum_terkoding": 0,
         "belum_ada_eklaim": 0,
+        "unresolved_tindakan": 0,
+        "ai_resolved_tindakan": 0,
     }
 
     q_search = (search or "").strip().lower()
@@ -640,6 +700,11 @@ def _build_laporan_tindakan_matches(
                     has_missing = True
                     missing_tindakan.append(t_name)
 
+            if not is_vital and not expected:
+                summary["unresolved_tindakan"] += 1
+            if str(it.get("sumber_icd9") or "") == "ai_kamus":
+                summary["ai_resolved_tindakan"] += 1
+
             clean_items.append({
                 "tindakan": t_name,
                 "tarif": float(it.get("tarif") or 0),
@@ -647,6 +712,9 @@ def _build_laporan_tindakan_matches(
                 "dokter": it.get("dokter") or lt.dokter or "",
                 "expected_icd9": expected,
                 "deskripsi_icd9": it.get("deskripsi_icd9") or "",
+                "lead_term": it.get("lead_term") or "",
+                "istilah_klinis": it.get("istilah_klinis") or "",
+                "sumber_icd9": it.get("sumber_icd9") or ("kamus_lokal" if expected else ""),
                 "matched_icd9": matched_codes,
                 "status": item_status,
             })
@@ -742,6 +810,48 @@ def get_underklaim_tindakan_match(
     }
 
 
+@router.post("/underklaim/tindakan-match/ai-resolve")
+def ai_resolve_laporan_tindakan_icd9(
+    payload: LaporanTindakanAiResolveRequest,
+    request: Request,
+    current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    from app.services.ai_coder import run_ai_laporan_tindakan_icd9
+
+    res = run_ai_laporan_tindakan_icd9(
+        db,
+        facility_id=current_user.facility_id,
+        periode=payload.periode,
+        tanggal_awal=payload.tanggal_awal,
+        tanggal_akhir=payload.tanggal_akhir,
+        overwrite_existing=bool(payload.overwrite_existing),
+    )
+    if res.get("records_updated", 0) > 0:
+        month_str, _ = _parse_periode_filter(payload.periode)
+        run_all_validations(
+            db,
+            facility_id=current_user.facility_id,
+            periode=month_str,
+            categories=["underklaim"],
+        )
+    log_audit(
+        db,
+        facility_id=current_user.facility_id,
+        action="AI_RESOLVE_LAPORAN_TINDAKAN_ICD9",
+        resource_type="laporan_tindakan",
+        resource_id=payload.periode or "semua",
+        detail=(
+            f"AI Lead Term → Kamus ICD-9 Laporan Tindakan: "
+            f"{res.get('items_resolved', 0)} tindakan pada {res.get('records_updated', 0)} SEP berhasil dipetakan"
+        ),
+        user_id=current_user.id,
+        username=current_user.username,
+        ip_address=request.client.host if request.client else "",
+    )
+    return res
+
+
 @router.get("/underklaim/tindakan-match/export")
 def export_underklaim_tindakan_match(
     request: Request,
@@ -773,6 +883,11 @@ def export_underklaim_tindakan_match(
             f"{it['tindakan']} [{', '.join(it['expected_icd9']) or '-'}]"
             for it in r["tindakan_items"]
         )
+        lead_txt = "; ".join(
+            f"{it['tindakan']}: {it['lead_term']}"
+            for it in r["tindakan_items"]
+            if it.get("lead_term")
+        )
         rows.append({
             "No": idx,
             "No. SEP": r["no_sep"],
@@ -782,6 +897,7 @@ def export_underklaim_tindakan_match(
             "Unit / Ruang": r["unit_ruang"],
             "Dokter": r["dokter"],
             "Tindakan (Non-Obat & Non-Konsul)": tind_txt,
+            "Lead Term AI": lead_txt or "-",
             "Tarif Tindakan": r["total_tarif"],
             "ICD-9 di E-Klaim": ", ".join(r["eklaim_icd9_prosedur"]) or "-",
             "ICD-9 Belum Terkoding": ", ".join(r["missing_icd9"]) or "-",
@@ -819,6 +935,93 @@ def export_underklaim_tindakan_match(
     )
 
 
+@router.get("/{kategori}/quick-summary")
+def get_category_quick_summary(
+    kategori: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if kategori != "semua" and kategori not in CATEGORY_LABELS:
+        raise HTTPException(
+            status_code=404, detail=f"Kategori validasi '{kategori}' tidak dikenal."
+        )
+    fid = current_user.facility_id
+    q = db.query(ValidationResult).filter(ValidationResult.facility_id == fid)
+    if kategori != "semua":
+        q = q.filter(ValidationResult.kategori == kategori)
+
+    rows = q.with_entities(
+        ValidationResult.no_sep,
+        ValidationResult.tingkat_keparahan,
+        ValidationResult.status_tindak_lanjut,
+        ValidationResult.kode_aturan,
+    ).all()
+
+    total = len(rows)
+    belum_selesai = sum(1 for r in rows if r[2] in {"baru", "ditinjau"})
+    baru = sum(1 for r in rows if r[2] == "baru")
+    diperbaiki = sum(1 for r in rows if r[2] == "diperbaiki")
+    kritis = sum(1 for r in rows if r[1] == "kritis")
+    tinggi = sum(1 for r in rows if r[1] == "tinggi")
+
+    rule_counts: dict[str, int] = {}
+    seps: set[str] = set()
+    for r in rows:
+        if r[0]:
+            seps.add(r[0])
+        if r[3]:
+            rule_counts[r[3]] = rule_counts.get(r[3], 0) + 1
+
+    latest_date = ""
+    if seps:
+        sep_list = list(seps)
+        cand_dates: list[str] = []
+        for i in range(0, len(sep_list), 500):
+            chunk = sep_list[i : i + 500]
+            for (d_val,) in (
+                db.query(EklaimClaim.tgl_masuk)
+                .filter(
+                    EklaimClaim.facility_id == fid,
+                    EklaimClaim.no_sep.in_(chunk),
+                    EklaimClaim.tgl_masuk != "",
+                )
+                .all()
+            ):
+                iso = _to_iso_date(d_val)
+                if iso:
+                    cand_dates.append(iso)
+            for (d_val,) in (
+                db.query(VclaimVisit.tgl_sep)
+                .filter(
+                    VclaimVisit.facility_id == fid,
+                    VclaimVisit.no_sep.in_(chunk),
+                    VclaimVisit.tgl_sep != "",
+                )
+                .all()
+            ):
+                iso = _to_iso_date(d_val)
+                if iso:
+                    cand_dates.append(iso)
+        if cand_dates:
+            latest_date = max(cand_dates)
+
+    by_rule = [
+        {"kode_aturan": k, "count": v}
+        for k, v in sorted(rule_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    ]
+    return {
+        "kategori": kategori,
+        "total": total,
+        "belum_ditindaklanjuti": belum_selesai,
+        "baru": baru,
+        "diperbaiki": diperbaiki,
+        "kritis": kritis,
+        "tinggi": tinggi,
+        "latest_date": latest_date,
+        "by_rule": by_rule,
+    }
+
+
 @router.get("/{kategori}/export")
 def export_validations_by_category(
     kategori: str,
@@ -828,6 +1031,7 @@ def export_validations_by_category(
     tanggal_akhir: Optional[str] = None,
     severity: Optional[str] = None,
     status_tindak_lanjut: Optional[str] = None,
+    kode_aturan: Optional[str] = None,
     search: Optional[str] = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -841,6 +1045,7 @@ def export_validations_by_category(
         tanggal_akhir=tanggal_akhir,
         severity=severity,
         status_tindak_lanjut=status_tindak_lanjut,
+        kode_aturan=kode_aturan,
         search=search,
     )
     items = q.order_by(ValidationResult.id.desc()).limit(5000).all()
@@ -952,6 +1157,7 @@ def list_validations_by_category(
     tanggal_akhir: Optional[str] = None,
     severity: Optional[str] = None,
     status_tindak_lanjut: Optional[str] = None,
+    kode_aturan: Optional[str] = None,
     search: Optional[str] = None,
     limit: int = Query(20, ge=1, le=20),
     offset: int = 0,
@@ -967,6 +1173,7 @@ def list_validations_by_category(
         tanggal_akhir=tanggal_akhir,
         severity=severity,
         status_tindak_lanjut=status_tindak_lanjut,
+        kode_aturan=kode_aturan,
         search=search,
     )
 

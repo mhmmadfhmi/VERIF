@@ -72,6 +72,19 @@ class ValidationStatusUpdate(BaseModel):
     catatan_tindak_lanjut: Optional[str] = ""
 
 
+class ValidationBulkStatusUpdate(BaseModel):
+    ids: List[int]
+    status_tindak_lanjut: str
+    catatan_tindak_lanjut: Optional[str] = None
+
+
+class LaporanTindakanAiResolveRequest(BaseModel):
+    periode: Optional[str] = None
+    tanggal_awal: Optional[str] = None
+    tanggal_akhir: Optional[str] = None
+    overwrite_existing: bool = False
+
+
 class ValidationRuleIn(BaseModel):
     kategori: str
     kode_aturan: str

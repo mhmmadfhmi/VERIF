@@ -1,5 +1,6 @@
 import re
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
@@ -14,16 +15,19 @@ from app.models import (
     EklaimClaim,
     LaporanTindakan,
     MedicalRecordCheck,
+    SitbRecord,
     UploadBatch,
     User,
     VclaimDeathRecord,
     VclaimVisit,
 )
 from app.security import decrypt_file, encrypt_and_save_file, get_current_user, require_roles, sanitize_filename
+from app.services.ai_coder import clear_ai_runtime_event, get_ai_runtime_event, sync_sitb_to_medical_records
 from app.services.audit_service import log_audit
-from app.services.batch_processor import process_upload_batch
+from app.services.batch_processor import clear_live_batch_progress, get_live_batch_progress, process_upload_batch
 from app.services.parsers import is_gabungan_excel, is_laporan_tindakan_excel, is_sitb_excel, is_vclaim_meninggal_excel
 from app.services.seed_service import build_sample_eklaim_txt, build_sample_vclaim_xlsx
+from app.services.validator import run_all_validations
 
 router = APIRouter(prefix="/uploads", tags=["Upload File"])
 
@@ -47,6 +51,50 @@ def _bg_process(batch_id: int, auto_validate: bool = True, excel_password: str =
 
 
 def _serialize_batch(b: UploadBatch) -> dict:
+    live = get_live_batch_progress(b.id) if b.status in {"antrean", "diproses"} else None
+    cm = b.column_mapping or {}
+    eff_progress = max(int(b.progress or 0), int(live["progress"])) if live else int(b.progress or 0)
+    if live and live.get("stage_label"):
+        stage_label = live["stage_label"]
+    elif b.status == "antrean":
+        stage_label = "Menunggu antrean proses..."
+    elif b.status == "diproses":
+        if eff_progress >= 90:
+            stage_label = "Menjalankan validasi klaim & dokumen..."
+        elif eff_progress >= 82:
+            stage_label = "Menjalankan Auto-Koding AI..."
+        elif eff_progress >= 35:
+            stage_label = "Mengekstrak & mengimpor data..."
+        else:
+            stage_label = "Membaca file unggahan..."
+    elif b.status == "selesai":
+        stage_label = "Selesai"
+    elif b.status == "gagal":
+        stage_label = "Gagal diproses"
+    else:
+        stage_label = b.status
+
+    elapsed_seconds: Optional[int] = None
+    if live and live.get("elapsed_seconds") is not None:
+        elapsed_seconds = int(live["elapsed_seconds"])
+    elif isinstance(cm, dict) and cm.get("processing_duration_seconds") is not None:
+        elapsed_seconds = int(cm["processing_duration_seconds"])
+    elif b.created_at is not None:
+        created_dt = (
+            b.created_at.replace(tzinfo=timezone.utc)
+            if b.created_at.tzinfo is None
+            else b.created_at
+        )
+        if b.completed_at is not None:
+            comp_dt = (
+                b.completed_at.replace(tzinfo=timezone.utc)
+                if b.completed_at.tzinfo is None
+                else b.completed_at
+            )
+            elapsed_seconds = max(0, int(round((comp_dt - created_dt).total_seconds())))
+        elif b.status in {"antrean", "diproses"}:
+            elapsed_seconds = max(0, int(round((datetime.now(timezone.utc) - created_dt).total_seconds())))
+
     return {
         "id": b.id,
         "filename": b.filename,
@@ -55,12 +103,17 @@ def _serialize_batch(b: UploadBatch) -> dict:
         "periode": b.periode,
         "file_size": b.file_size,
         "status": b.status,
-        "progress": b.progress,
+        "progress": eff_progress,
+        "stage_label": stage_label,
+        "ai_chunks_done": live.get("ai_chunks_done") if live else None,
+        "ai_chunks_total": live.get("ai_chunks_total") if live else None,
+        "ai_terms_total": live.get("ai_terms_total") if live else None,
+        "elapsed_seconds": elapsed_seconds,
         "total_rows": b.total_rows,
         "success_rows": b.success_rows,
         "error_rows": b.error_rows,
         "error_report": b.error_report or [],
-        "column_mapping": b.column_mapping or {},
+        "column_mapping": cm,
         "created_at": b.created_at.isoformat() if b.created_at else None,
         "completed_at": b.completed_at.isoformat() if b.completed_at else None,
     }
@@ -229,6 +282,9 @@ def clear_upload_history(
     db.query(LaporanTindakan).filter(LaporanTindakan.upload_batch_id.in_(batch_ids)).update(
         {LaporanTindakan.upload_batch_id: None}, synchronize_session=False
     )
+    db.query(SitbRecord).filter(SitbRecord.upload_batch_id.in_(batch_ids)).update(
+        {SitbRecord.upload_batch_id: None}, synchronize_session=False
+    )
     db.query(DocumentMatch).filter(DocumentMatch.source_pdf_batch_id.in_(batch_ids)).update(
         {DocumentMatch.source_pdf_batch_id: None}, synchronize_session=False
     )
@@ -293,6 +349,142 @@ def get_upload_detail(
     if not batch:
         raise HTTPException(status_code=404, detail="Riwayat upload tidak ditemukan.")
     return _serialize_batch(batch)
+
+
+@router.delete("/{batch_id}")
+def rollback_upload_batch(
+    batch_id: int,
+    request: Request,
+    current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Rollback/delete a single upload batch and ONLY the records imported by that batch."""
+    fid = current_user.facility_id
+    batch = (
+        db.query(UploadBatch)
+        .filter(UploadBatch.id == batch_id, UploadBatch.facility_id == fid)
+        .first()
+    )
+    if not batch:
+        raise HTTPException(status_code=404, detail="Riwayat batch upload tidak ditemukan.")
+    if batch.status in {"antrean", "diproses"}:
+        raise HTTPException(
+            status_code=409,
+            detail="Batch sedang diproses. Tunggu sampai proses selesai sebelum menghapus/rollback.",
+        )
+
+    filename = batch.filename
+    source_system = batch.source_system
+    affected_periods = {batch.periode} if (batch.periode or "").strip() else set()
+    for (per_val,) in (
+        db.query(LaporanTindakan.periode)
+        .filter(LaporanTindakan.facility_id == fid, LaporanTindakan.upload_batch_id == batch.id)
+        .distinct()
+        .all()
+    ):
+        if (per_val or "").strip():
+            affected_periods.add(per_val.strip())
+    for (tgl_m,) in (
+        db.query(VclaimDeathRecord.tgl_meninggal)
+        .filter(VclaimDeathRecord.facility_id == fid, VclaimDeathRecord.upload_batch_id == batch.id)
+        .distinct()
+        .all()
+    ):
+        if len((tgl_m or "").strip()) >= 7:
+            affected_periods.add(tgl_m.strip()[:7])
+
+    del_mr = (
+        db.query(MedicalRecordCheck)
+        .filter(MedicalRecordCheck.facility_id == fid, MedicalRecordCheck.upload_batch_id == batch.id)
+        .delete(synchronize_session=False)
+    )
+    del_eklaim = (
+        db.query(EklaimClaim)
+        .filter(EklaimClaim.facility_id == fid, EklaimClaim.upload_batch_id == batch.id)
+        .delete(synchronize_session=False)
+    )
+    del_vclaim = (
+        db.query(VclaimVisit)
+        .filter(VclaimVisit.facility_id == fid, VclaimVisit.upload_batch_id == batch.id)
+        .delete(synchronize_session=False)
+    )
+    del_death = (
+        db.query(VclaimDeathRecord)
+        .filter(VclaimDeathRecord.facility_id == fid, VclaimDeathRecord.upload_batch_id == batch.id)
+        .delete(synchronize_session=False)
+    )
+    del_lt = (
+        db.query(LaporanTindakan)
+        .filter(LaporanTindakan.facility_id == fid, LaporanTindakan.upload_batch_id == batch.id)
+        .delete(synchronize_session=False)
+    )
+    del_sitb = (
+        db.query(SitbRecord)
+        .filter(SitbRecord.facility_id == fid, SitbRecord.upload_batch_id == batch.id)
+        .delete(synchronize_session=False)
+    )
+    del_doc = (
+        db.query(DocumentMatch)
+        .filter(DocumentMatch.facility_id == fid, DocumentMatch.source_pdf_batch_id == batch.id)
+        .delete(synchronize_session=False)
+    )
+
+    try:
+        upload_root = Path(settings.UPLOAD_DIR).resolve()
+        enc_path = Path(batch.encrypted_path).resolve()
+        if enc_path.is_relative_to(upload_root) and enc_path.exists():
+            enc_path.unlink()
+    except Exception:
+        pass
+
+    clear_live_batch_progress(batch.id)
+    runtime_ev = get_ai_runtime_event(fid) or {}
+    if (runtime_ev.get("alert") or {}).get("batch_id") == batch.id:
+        clear_ai_runtime_event(fid)
+
+    db.delete(batch)
+    db.commit()
+
+    # Re-sync SITB / validations for affected periods so Dashboard, Validasi, and DocumentMatch stay accurate
+    try:
+        if del_sitb > 0:
+            sync_sitb_to_medical_records(db, fid)
+        for per in sorted(affected_periods):
+            run_all_validations(db, fid, periode=per)
+    except Exception:
+        db.rollback()
+
+    deleted_rows = {
+        "medical_records": int(del_mr or 0),
+        "eklaim_claims": int(del_eklaim or 0),
+        "vclaim_visits": int(del_vclaim or 0),
+        "vclaim_deaths": int(del_death or 0),
+        "laporan_tindakan": int(del_lt or 0),
+        "sitb_records": int(del_sitb or 0),
+        "document_matches": int(del_doc or 0),
+    }
+    total_deleted = sum(deleted_rows.values())
+    log_audit(
+        db,
+        facility_id=fid,
+        action="ROLLBACK_UPLOAD_BATCH",
+        resource_type="upload_batch",
+        resource_id=str(batch_id),
+        detail=(
+            f"Rollback batch #{batch_id} ({filename}, {source_system}): "
+            f"{total_deleted} baris data dihapus"
+        ),
+        user_id=current_user.id,
+        username=current_user.username,
+        ip_address=request.client.host if request.client else "",
+    )
+    return {
+        "batch_id": batch_id,
+        "filename": filename,
+        "source_system": source_system,
+        "deleted_rows": deleted_rows,
+        "total_deleted_rows": total_deleted,
+    }
 
 
 @router.get("/{batch_id}/file")

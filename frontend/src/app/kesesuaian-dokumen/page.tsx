@@ -1,8 +1,9 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import Link from "next/link";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, AlertTriangle, CheckCircle2, RefreshCw, Search } from "lucide-react";
+import { AlertCircle, AlertTriangle, CheckCircle2, ExternalLink, RefreshCw, Search } from "lucide-react";
 import { apiFetch, formatRupiah } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { Card, QueryErrorState, SeverityBadge, StatusBadge } from "@/components/ui/Primitives";
@@ -99,8 +100,8 @@ export default function KesesuaianDokumenPage() {
           <p className="mt-1 text-sm text-slate-600">
             Sinkronisasi 3 sumber data: <strong>E-Klaim (TXT)</strong>,{" "}
             <strong>V-Claim (Excel &amp; PCare)</strong>, dan{" "}
-            <strong>Berkas PDF</strong> (SEP, Pengkajian, Tindakan, Penunjang,
-            Resep, Rincian Biaya).
+            <strong>Rekam Medis (Excel Ekstrak / PDF)</strong> (SEP, Pengkajian,
+            Tindakan, Penunjang, Resep, Rincian Biaya).
           </p>
         </div>
         {canEdit && (
@@ -259,7 +260,23 @@ export default function KesesuaianDokumenPage() {
                         {activeItem.periode}
                       </p>
                     </div>
-                    <StatusBadge status={activeItem.status_kesesuaian} />
+                    <div className="flex flex-wrap items-center gap-2">
+                      {activeItem.resume_medis_data.source_type === "excel_gabungan" && (
+                        <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+                          Mode Excel Ekstrak (Tanpa PDF)
+                        </span>
+                      )}
+                      {activeItem.no_sep && (
+                        <Link
+                          href={`/koding?q=${encodeURIComponent(activeItem.no_sep)}`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-bpjs-200 bg-bpjs-50 px-2.5 py-1 text-xs font-semibold text-bpjs-800 hover:bg-bpjs-100"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                          Buka di Koding
+                        </Link>
+                      )}
+                      <StatusBadge status={activeItem.status_kesesuaian} />
+                    </div>
                   </div>
 
                   {/* 4-column side by side cards */}
@@ -297,52 +314,72 @@ export default function KesesuaianDokumenPage() {
                       </dl>
                     </div>
 
-                    {/* 2. Berkas PDF */}
-                    <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 text-xs">
-                      <div className="font-bold uppercase text-bpjs-700">
-                        2. Berkas PDF Rekam Medis
-                      </div>
-                      <dl className="mt-2 space-y-1.5">
-                        <div>
-                          <dt className="text-slate-600">Status Kelengkapan PDF</dt>
-                          <dd className="font-semibold text-slate-900">
-                            {String(activeItem.resume_medis_data.status_rm || "-")}
-                          </dd>
+                    {/* 2. Rekam Medis (Excel Ekstrak / PDF) */}
+                    {(() => {
+                      const isExcelRm =
+                        activeItem.resume_medis_data.source_type === "excel_gabungan" ||
+                        Boolean(activeItem.resume_medis_data.non_pdf_mode);
+                      const kodingCodes =
+                        (activeItem.resume_medis_data.koding_icd10_codes as string[]) || [];
+                      return (
+                        <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 text-xs">
+                          <div className="font-bold uppercase text-bpjs-700">
+                            {isExcelRm ? "2. Rekam Medis (Excel Ekstrak)" : "2. Berkas PDF Rekam Medis"}
+                          </div>
+                          <dl className="mt-2 space-y-1.5">
+                            <div>
+                              <dt className="text-slate-600">
+                                {isExcelRm ? "Status Kelengkapan RM" : "Status Kelengkapan PDF"}
+                              </dt>
+                              <dd className="font-semibold text-slate-900">
+                                {String(activeItem.resume_medis_data.status_rm || "-")}
+                              </dd>
+                            </div>
+                            <div>
+                              <dt className="text-slate-600">
+                                {isExcelRm ? "Diagnosa RM / Hasil Koding" : "Diagnosa SEP PDF / Pengkajian"}
+                              </dt>
+                              <dd className="font-mono font-bold text-slate-900">
+                                {isExcelRm && kodingCodes.length > 0
+                                  ? kodingCodes.join(", ")
+                                  : `${String(activeItem.sep_data.diagnosa_sep_pdf || "-")} / ${String(
+                                      activeItem.resume_medis_data.diagnosa_pengkajian_pdf ||
+                                        activeItem.resume_medis_data.diagnosa_resume ||
+                                        "-"
+                                    )}`}
+                              </dd>
+                              {isExcelRm && Boolean(activeItem.resume_medis_data.diagnosa_pengkajian_pdf) && (
+                                <dd className="mt-0.5 text-[11px] font-normal text-slate-600">
+                                  {String(activeItem.resume_medis_data.diagnosa_pengkajian_pdf)}
+                                </dd>
+                              )}
+                            </div>
+                            <div>
+                              <dt className="text-slate-600">
+                                {isExcelRm ? "Tindakan / Penunjang RM" : "Tindakan / Penunjang PDF"}
+                              </dt>
+                              <dd className="font-mono text-slate-800">
+                                {String(activeItem.resume_medis_data.tindakan_pdf || "") ||
+                                  ((
+                                    (activeItem.resume_medis_data
+                                      .tindakan_resume as string[]) || []
+                                  ).join(", ") || "-")}
+                              </dd>
+                            </div>
+                            <div>
+                              <dt className="text-slate-600">
+                                {isExcelRm ? "Total Biaya RS (Rincian Excel)" : "Total Biaya RS (Rincian PDF)"}
+                              </dt>
+                              <dd className="font-semibold tabular-nums text-slate-900">
+                                {Number(activeItem.resume_medis_data.total_biaya_pdf || 0) > 0
+                                  ? formatRupiah(Number(activeItem.resume_medis_data.total_biaya_pdf))
+                                  : "-"}
+                              </dd>
+                            </div>
+                          </dl>
                         </div>
-                        <div>
-                          <dt className="text-slate-600">Diagnosa SEP PDF / Pengkajian</dt>
-                          <dd className="font-mono font-bold text-slate-900">
-                            {String(
-                              activeItem.sep_data.diagnosa_sep_pdf || "-"
-                            )}{" "}
-                            /{" "}
-                            {String(
-                              activeItem.resume_medis_data.diagnosa_pengkajian_pdf ||
-                                activeItem.resume_medis_data.diagnosa_resume ||
-                                "-"
-                            )}
-                          </dd>
-                        </div>
-                        <div>
-                          <dt className="text-slate-600">Tindakan / Penunjang PDF</dt>
-                          <dd className="font-mono text-slate-800">
-                            {String(activeItem.resume_medis_data.tindakan_pdf || "") ||
-                              ((
-                                (activeItem.resume_medis_data
-                                  .tindakan_resume as string[]) || []
-                              ).join(", ") || "-")}
-                          </dd>
-                        </div>
-                        <div>
-                          <dt className="text-slate-600">Total Biaya RS (Rincian PDF)</dt>
-                          <dd className="font-semibold tabular-nums text-slate-900">
-                            {Number(activeItem.resume_medis_data.total_biaya_pdf || 0) > 0
-                              ? formatRupiah(Number(activeItem.resume_medis_data.total_biaya_pdf))
-                              : "-"}
-                          </dd>
-                        </div>
-                      </dl>
-                    </div>
+                      );
+                    })()}
 
                     {/* 3. Bukti Pelayanan / E-Klaim */}
                     <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 text-xs">

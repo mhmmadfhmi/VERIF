@@ -105,6 +105,20 @@ def _parse_code_range(expr: str) -> Optional[Tuple[int, int]]:
     return (min(lo, hi), max(lo, hi))
 
 
+MICROSCOPIC_EXAM_4TH_LABELS: Dict[str, str] = {
+    "1": "Bacterial smear",
+    "2": "Culture",
+    "3": "Culture and sensitivity",
+    "4": "Parasitology",
+    "5": "Toxicology",
+    "6": "Cell block and Papanicolaou smear",
+    "8": "Other microscopic examination",
+    "9": "Unspecified microscopic examination",
+}
+
+_MICROSCOPIC_EXAM_SUBCODE_RE = re.compile(r"^(9[01]\.[0-9])([1-689])$")
+
+
 class ICD9Service:
     """Service layer implementing the 4-step ICD-9-CM coding & validation workflow."""
 
@@ -114,11 +128,30 @@ class ICD9Service:
     def get_meta(self) -> Dict[str, str]:
         return self.repo.get_meta()
 
+    def _resolve_microscopic_exam_detail(self, norm: str) -> Optional[dict]:
+        """Support official ICD-9-CM shared 4th-digit table (1-6, 8, 9) for 90.0-91.9 microscopic exams."""
+        m = _MICROSCOPIC_EXAM_SUBCODE_RE.match(norm or "")
+        if not m:
+            return None
+        parent_code, sub_digit = m.group(1), m.group(2)
+        parent_detail = self.repo.lookup_code(parent_code)
+        if not parent_detail:
+            return None
+        sub_label = MICROSCOPIC_EXAM_4TH_LABELS.get(sub_digit, "")
+        detail = dict(parent_detail)
+        detail["kode"] = norm
+        detail["parent"] = parent_code
+        detail["judul"] = (
+            f"{parent_detail['judul']} — {sub_label}" if sub_label else parent_detail["judul"]
+        )
+        detail["children"] = []
+        return detail
+
     def lookup_code(self, kode: str) -> Optional[dict]:
         norm = _normalize_icd9_code(kode)
         if not norm:
             return None
-        return self.repo.lookup_code(norm)
+        return self.repo.lookup_code(norm) or self._resolve_microscopic_exam_detail(norm)
 
     def search_dictionary(self, query: str) -> dict:
         q = (query or "").strip()
@@ -131,7 +164,7 @@ class ICD9Service:
 
     def validate_code(self, kode: str) -> dict:
         norm = _normalize_icd9_code(kode)
-        detail = self.repo.lookup_code(norm)
+        detail = self.repo.lookup_code(norm) or self._resolve_microscopic_exam_detail(norm)
         if not detail:
             return {
                 "kode": norm,

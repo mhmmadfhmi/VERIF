@@ -12,9 +12,16 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from app.config import settings
 from app.database import get_db
-from app.models import AiCodingCache, IcdReference, MedicalRecordCheck, User, ValidationRule
+from app.models import AiCodingCache, IcdReference, MedicalRecordCheck, UploadBatch, User, ValidationRule
 from app.security import get_current_user, require_roles, sanitize_excel_rows, sanitize_filename
-from app.services.ai_coder import run_ai_batch_coding
+from app.services.ai_coder import (
+    classify_ai_error,
+    clear_ai_runtime_event,
+    get_ai_runtime_event,
+    record_ai_runtime_event,
+    run_ai_batch_coding,
+    test_ai_connection,
+)
 from app.services.audit_service import log_audit
 from app.services.coding_helper import (
     build_koding_entry,
@@ -54,6 +61,7 @@ class AiBatchCodingIn(BaseModel):
     tanggal_akhir: Optional[str] = None
     check_id: Optional[int] = None
     check_ids: Optional[List[int]] = None
+    upload_batch_id: Optional[int] = None
     overwrite_existing: bool = False
     target_system: str = "ALL"  # ALL, ICD10, ICD9
 
@@ -108,8 +116,20 @@ class KodingExportIn(BaseModel):
     tanggal_awal: Optional[str] = None
     tanggal_akhir: Optional[str] = None
     search: Optional[str] = None
+    poli: Optional[str] = None
+    status_filter: Optional[str] = None
+    review_filter: Optional[str] = None
     check_ids: Optional[List[int]] = None
     only_unexported: bool = False
+
+
+class KodingReviewIn(BaseModel):
+    reviewed: bool = True
+
+
+class KodingReviewBatchIn(BaseModel):
+    check_ids: List[int] = []
+    reviewed: bool = True
 
 
 class WhoSuggestIn(BaseModel):
@@ -192,13 +212,67 @@ def get_ai_coding_status(
         .scalar()
         or 0
     )
+    configured = bool(settings.AI_API_KEY)
+    runtime_ev = get_ai_runtime_event(current_user.facility_id)
+    last_error = (runtime_ev or {}).get("alert")
+
+    # Also check the most recent medical-record / PDF upload batch for persisted AI warnings
+    latest_upload_alert: Optional[Dict[str, Any]] = None
+    latest_batch = (
+        db.query(UploadBatch)
+        .filter(
+            UploadBatch.facility_id == current_user.facility_id,
+            or_(UploadBatch.source_system == "rekam_medis", UploadBatch.file_type == "pdf"),
+        )
+        .order_by(UploadBatch.id.desc())
+        .first()
+    )
+    if latest_batch:
+        cm = latest_batch.column_mapping or {}
+        if isinstance(cm, dict) and (cm.get("ai_alert") or cm.get("ai_warning")):
+            raw_al = cm.get("ai_alert")
+            if isinstance(raw_al, dict):
+                latest_upload_alert = {
+                    **raw_al,
+                    "batch_id": latest_batch.id,
+                    "filename": latest_batch.filename,
+                    "created_at": latest_batch.created_at.isoformat() if latest_batch.created_at else None,
+                }
+            else:
+                classified = classify_ai_error(cm.get("ai_warning"))
+                latest_upload_alert = {
+                    **classified,
+                    "batch_id": latest_batch.id,
+                    "filename": latest_batch.filename,
+                    "created_at": latest_batch.created_at.isoformat() if latest_batch.created_at else None,
+                }
+
+    active_alert = last_error or latest_upload_alert
+    if not configured:
+        health_status = "unconfigured"
+    elif active_alert:
+        health_status = active_alert.get("severity") or "error"
+    else:
+        health_status = "ok"
+
     return {
-        "configured": bool(settings.AI_API_KEY),
+        "configured": configured,
+        "mode": "split_leadterm_dictionary",
         "model": settings.AI_MODEL,
         "base_url": settings.AI_BASE_URL,
         "key_hint": _mask_api_key(settings.AI_API_KEY),
         "cache_count": cache_count,
+        "health_status": health_status,
+        "last_error": last_error,
+        "latest_upload_alert": latest_upload_alert,
     }
+
+
+@router.post("/ai-test")
+def test_ai_coding_connection(
+    current_user: User = Depends(require_roles("admin")),
+):
+    return test_ai_connection(current_user.facility_id)
 
 
 @router.post("/ai-config")
@@ -239,6 +313,7 @@ def update_ai_coding_config(
 
     if updates:
         _persist_env_updates(updates)
+    clear_ai_runtime_event(current_user.facility_id)
 
     log_audit(
         db,
@@ -282,13 +357,60 @@ def run_collective_ai_coding(
             tanggal_akhir=payload.tanggal_akhir,
             check_id=payload.check_id,
             check_ids=payload.check_ids,
+            upload_batch_id=payload.upload_batch_id,
             overwrite_existing=payload.overwrite_existing,
             target_system=payload.target_system,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        err_info = classify_ai_error(exc)
+        record_ai_runtime_event(current_user.facility_id, status="error", alert=err_info, source="ai_batch")
+        http_status = 400 if err_info["code"] in {"unconfigured", "auth_invalid"} else 502
+        raise HTTPException(
+            status_code=http_status,
+            detail=f"{err_info['title']}: {err_info['message']}",
+        ) from exc
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Gagal menghubungi layanan AI: {exc}") from exc
+        err_info = classify_ai_error(exc)
+        record_ai_runtime_event(current_user.facility_id, status="error", alert=err_info, source="ai_batch")
+        raise HTTPException(
+            status_code=502,
+            detail=f"{err_info['title']}: {err_info['message']}",
+        ) from exc
+
+    # If re-running AI for a specific upload batch succeeded cleanly, clear its warning banner
+    if payload.upload_batch_id is not None:
+        ub = (
+            db.query(UploadBatch)
+            .filter(
+                UploadBatch.id == payload.upload_batch_id,
+                UploadBatch.facility_id == current_user.facility_id,
+            )
+            .first()
+        )
+        if ub:
+            cm = dict(ub.column_mapping or {})
+            prev_stats = dict(cm.get("ai_koding_stats") or {})
+            cm["ai_koding_stats"] = {
+                "patients_updated": int(prev_stats.get("patients_updated", 0)) + int(res.get("patients_updated", 0)),
+                "icd10_filled": int(prev_stats.get("icd10_filled", 0)) + int(res.get("icd10_filled", 0)),
+                "icd9_filled": int(prev_stats.get("icd9_filled", 0)) + int(res.get("icd9_filled", 0)),
+                "tokens_used": int(prev_stats.get("tokens_used", 0)) + int(res.get("tokens_used", 0)),
+                "ai_failed_terms": int(res.get("ai_failed_terms", 0)),
+            }
+            if int(res.get("ai_failed_terms", 0)) == 0:
+                cm.pop("ai_warning", None)
+                cm.pop("ai_alert", None)
+                clear_ai_runtime_event(current_user.facility_id)
+            elif res.get("ai_alert"):
+                cm["ai_alert"] = {
+                    **res["ai_alert"],
+                    "batch_id": ub.id,
+                    "filename": ub.filename,
+                }
+                cm["ai_warning"] = f"{res['ai_alert']['title']}: {res['ai_alert']['message']}"
+            ub.column_mapping = cm
+            flag_modified(ub, "column_mapping")
+            db.commit()
 
     sys_lbl = (payload.target_system or "ALL").strip().upper()
     log_audit(
@@ -1059,6 +1181,146 @@ def _is_mr_unexported(mr: MedicalRecordCheck) -> bool:
     return not bool((mr.extracted_metadata or {}).get("excel_exported_at"))
 
 
+def _is_mr_reviewed(mr: MedicalRecordCheck) -> bool:
+    return bool((mr.extracted_metadata or {}).get("reviewed_at"))
+
+
+def _matches_review_filter(mr: MedicalRecordCheck, review_filter: Optional[str]) -> bool:
+    rf = (review_filter or "").strip().lower()
+    if not rf or rf == "all":
+        return True
+    rev = _is_mr_reviewed(mr)
+    if rf == "reviewed":
+        return rev
+    if rf == "unreviewed":
+        return not rev
+    return True
+
+
+def _mr_poliklinik_list(mr: MedicalRecordCheck) -> List[str]:
+    meta = mr.extracted_metadata or {}
+    ovr = meta.get("koding_override") or {}
+    raw_names: List[str] = []
+    for row in ovr.get("diagnosa_rows") or []:
+        if isinstance(row, dict) and row.get("poli"):
+            raw_names.append(str(row.get("poli")))
+    if not raw_names:
+        for sheet in meta.get("pengkajian_harian") or []:
+            if isinstance(sheet, dict) and sheet.get("poli"):
+                raw_names.append(str(sheet.get("poli")))
+    if not raw_names:
+        for key in ("poli_pdf", "poliklinik", "poli"):
+            val = meta.get(key)
+            if isinstance(val, str) and val.strip():
+                raw_names.append(val)
+            elif isinstance(val, list):
+                raw_names.extend(str(v) for v in val if v)
+
+    seen: set = set()
+    out: List[str] = []
+    for name in raw_names:
+        clean = re.sub(r"\s+", " ", str(name or "").strip())
+        if not clean or clean in {"-", "--"}:
+            continue
+        k = clean.lower()
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append(clean)
+    return out
+
+
+def _matches_poli_filter(mr: MedicalRecordCheck, poli_query: str) -> bool:
+    target = re.sub(r"\s+", " ", (poli_query or "").strip())
+    if not target:
+        return True
+    target_low = target.lower()
+    target_norm = _normalize_poli_key(target)
+    for p in _mr_poliklinik_list(mr):
+        if p.lower() == target_low:
+            return True
+        if target_norm and _normalize_poli_key(p) == target_norm:
+            return True
+    return False
+
+
+def _collect_available_polis(records: List[MedicalRecordCheck]) -> List[str]:
+    by_norm: Dict[str, str] = {}
+    for m in records:
+        for p in _mr_poliklinik_list(m):
+            key = _normalize_poli_key(p) or p.lower()
+            prev = by_norm.get(key)
+            if not prev or len(p) > len(prev):
+                by_norm[key] = p
+    return sorted(by_norm.values(), key=lambda s: s.lower())
+
+
+def _mr_needs_review(mr: MedicalRecordCheck) -> bool:
+    meta = mr.extracted_metadata or {}
+    ovr = meta.get("koding_override") or {}
+    if not ovr:
+        has_raw_diag = bool(
+            (meta.get("diagnosa_sep_pdf") or "").strip()
+            or any(
+                isinstance(s, dict) and str(s.get("diagnosa") or "").strip() not in {"", "-"}
+                for s in (meta.get("pengkajian_harian") or [])
+            )
+        )
+        return has_raw_diag
+
+    k10 = ovr.get("kaidah_kasus_icd10") or {}
+    if isinstance(k10, dict):
+        st10 = str(k10.get("status_kasus") or "").strip().upper()
+        if st10 and st10 != "VALID":
+            return True
+    k9 = ovr.get("kaidah_kasus_icd9") or {}
+    if isinstance(k9, dict):
+        st9 = str(k9.get("status_kasus") or "").strip().upper()
+        if st9 and st9 != "VALID":
+            return True
+
+    for d in ovr.get("diagnosa_rows") or []:
+        if not isinstance(d, dict):
+            continue
+        diag_txt = str(d.get("diagnosa") or "").strip()
+        if not diag_txt or diag_txt in {"-", "--"}:
+            continue
+        code = str(d.get("icd10") or "").strip()
+        if not code or code in {"-", "--"}:
+            return True
+        if d.get("icd10_valid_db") is False:
+            return True
+        if str(d.get("icd10_db_status") or "").strip().lower() in {
+            "not_found",
+            "partial",
+            "upgrade_bab_xv",
+        }:
+            return True
+
+    for t in ovr.get("tindakan_rows") or []:
+        if not isinstance(t, dict):
+            continue
+        tind_txt = str(t.get("tindakan") or "").strip()
+        if not tind_txt or tind_txt in {"-", "--"}:
+            continue
+        if t.get("icd9_valid_db") is False:
+            return True
+
+    return False
+
+
+def _matches_status_filter(mr: MedicalRecordCheck, status_filter: Optional[str]) -> bool:
+    sf = (status_filter or "").strip().lower()
+    if not sf or sf == "all":
+        return True
+    needs = _mr_needs_review(mr)
+    if sf == "needs_review":
+        return needs
+    if sf == "valid":
+        return not needs
+    return True
+
+
 def _count_unexported_query(query_obj) -> int:
     return query_obj.filter(
         or_(
@@ -1076,6 +1338,9 @@ def _export_koding_excel(
     tanggal_awal: Optional[str] = None,
     tanggal_akhir: Optional[str] = None,
     search: Optional[str] = None,
+    poli: Optional[str] = None,
+    status_filter: Optional[str] = None,
+    review_filter: Optional[str] = None,
     check_ids: Optional[List[int]] = None,
     only_unexported: bool = False,
 ) -> Response:
@@ -1109,6 +1374,12 @@ def _export_koding_excel(
         if tanggal_awal or tanggal_akhir:
             date_map = resolve_mr_dates(db, current_user.facility_id, records)
             records = filter_mr_by_date_range(records, date_map, tanggal_awal, tanggal_akhir)
+        if poli and poli.strip():
+            records = [m for m in records if _matches_poli_filter(m, poli)]
+        if status_filter and status_filter.strip():
+            records = [m for m in records if _matches_status_filter(m, status_filter)]
+        if review_filter and review_filter.strip():
+            records = [m for m in records if _matches_review_filter(m, review_filter)]
         built = [
             build_koding_entry(m, icd10_refs=icd10_refs, icd9_refs=icd9_refs)
             for m in records
@@ -1299,6 +1570,9 @@ def export_koding_excel_get(
     tanggal_awal: Optional[str] = None,
     tanggal_akhir: Optional[str] = None,
     search: Optional[str] = None,
+    poli: Optional[str] = None,
+    status_filter: Optional[str] = None,
+    review_filter: Optional[str] = None,
     only_unexported: bool = False,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -1311,6 +1585,9 @@ def export_koding_excel_get(
         tanggal_awal=tanggal_awal,
         tanggal_akhir=tanggal_akhir,
         search=search,
+        poli=poli,
+        status_filter=status_filter,
+        review_filter=review_filter,
         only_unexported=only_unexported,
     )
 
@@ -1330,9 +1607,143 @@ def export_koding_excel_post(
         tanggal_awal=payload.tanggal_awal,
         tanggal_akhir=payload.tanggal_akhir,
         search=payload.search,
+        poli=payload.poli,
+        status_filter=payload.status_filter,
+        review_filter=payload.review_filter,
         check_ids=payload.check_ids,
         only_unexported=payload.only_unexported,
     )
+
+
+@router.get("/quick-summary")
+def get_koding_quick_summary(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    rows = (
+        db.query(MedicalRecordCheck)
+        .filter(MedicalRecordCheck.facility_id == current_user.facility_id)
+        .options(defer(MedicalRecordCheck.extracted_text_preview))
+        .order_by(MedicalRecordCheck.id.desc())
+        .limit(5000)
+        .all()
+    )
+    unexported_total = sum(1 for m in rows if _is_mr_unexported(m))
+    needs_review_total = sum(1 for m in rows if _mr_needs_review(m))
+    reviewed_total = sum(1 for m in rows if _is_mr_reviewed(m))
+    unreviewed_total = len(rows) - reviewed_total
+    available_polis = _collect_available_polis(rows)
+    latest_date = ""
+    if rows:
+        date_map = resolve_mr_dates(db, current_user.facility_id, rows)
+        valid_dates = [d for d in date_map.values() if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d or "")]
+        if valid_dates:
+            latest_date = max(valid_dates)
+    return {
+        "total": len(rows),
+        "unexported_total": unexported_total,
+        "needs_review_total": needs_review_total,
+        "reviewed_total": reviewed_total,
+        "unreviewed_total": unreviewed_total,
+        "latest_date": latest_date,
+        "available_polis": available_polis,
+    }
+
+
+@router.post("/review-batch")
+def batch_mark_koding_reviewed(
+    payload: KodingReviewBatchIn,
+    request: Request,
+    current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    ids = [int(cid) for cid in (payload.check_ids or []) if cid]
+    if not ids:
+        return {"updated": 0, "reviewed": bool(payload.reviewed)}
+    rows = (
+        db.query(MedicalRecordCheck)
+        .filter(
+            MedicalRecordCheck.facility_id == current_user.facility_id,
+            MedicalRecordCheck.id.in_(ids),
+        )
+        .all()
+    )
+    now_iso = datetime.now(timezone.utc).isoformat()
+    reviewer = (current_user.nama_lengkap or current_user.username or "").strip()
+    updated = 0
+    for mr in rows:
+        meta = dict(mr.extracted_metadata or {})
+        if payload.reviewed:
+            meta["reviewed_at"] = now_iso
+            meta["reviewed_by"] = reviewer
+        else:
+            meta.pop("reviewed_at", None)
+            meta.pop("reviewed_by", None)
+        mr.extracted_metadata = meta
+        flag_modified(mr, "extracted_metadata")
+        updated += 1
+    if updated:
+        db.commit()
+        log_audit(
+            db,
+            facility_id=current_user.facility_id,
+            action="REVIEW_KODING_BATCH",
+            resource_type="medical_record_check",
+            resource_id=",".join(str(i) for i in ids[:20]),
+            detail=(
+                f"{'Menandai Sudah OK' if payload.reviewed else 'Membatalkan status OK'} "
+                f"pada {updated} SEP"
+            ),
+            user_id=current_user.id,
+            username=current_user.username,
+            ip_address=request.client.host if request.client else "",
+        )
+    return {"updated": updated, "reviewed": bool(payload.reviewed), "reviewed_by": reviewer if payload.reviewed else ""}
+
+
+@router.patch("/{check_id}/review")
+def toggle_koding_review_status(
+    check_id: int,
+    payload: KodingReviewIn,
+    request: Request,
+    current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    mr = db.query(MedicalRecordCheck).filter(
+        MedicalRecordCheck.id == check_id,
+        MedicalRecordCheck.facility_id == current_user.facility_id,
+    ).first()
+    if not mr:
+        raise HTTPException(status_code=404, detail="Data Rekam Medis tidak ditemukan.")
+    meta = dict(mr.extracted_metadata or {})
+    reviewer = (current_user.nama_lengkap or current_user.username or "").strip()
+    if payload.reviewed:
+        meta["reviewed_at"] = datetime.now(timezone.utc).isoformat()
+        meta["reviewed_by"] = reviewer
+    else:
+        meta.pop("reviewed_at", None)
+        meta.pop("reviewed_by", None)
+    mr.extracted_metadata = meta
+    flag_modified(mr, "extracted_metadata")
+    db.commit()
+    db.refresh(mr)
+    log_audit(
+        db,
+        facility_id=current_user.facility_id,
+        action="REVIEW_KODING",
+        resource_type="medical_record_check",
+        resource_id=str(mr.id),
+        detail=(
+            f"{'Menandai Sudah Direview / OK' if payload.reviewed else 'Membatalkan status review OK'} "
+            f"pada SEP {mr.no_sep}"
+        ),
+        user_id=current_user.id,
+        username=current_user.username,
+        ip_address=request.client.host if request.client else "",
+    )
+    icd10_refs = get_cached_icd_refs(db, current_user.facility_id, "ICD10")
+    icd9_refs = get_cached_icd_refs(db, current_user.facility_id, "ICD9")
+    return build_koding_entry(mr, icd10_refs=icd10_refs, icd9_refs=icd9_refs)
 
 
 @router.get("")
@@ -1341,6 +1752,10 @@ def list_koding_from_rekam_medis(
     tanggal_awal: Optional[str] = None,
     tanggal_akhir: Optional[str] = None,
     search: Optional[str] = None,
+    poli: Optional[str] = None,
+    only_unexported: bool = False,
+    status_filter: Optional[str] = None,
+    review_filter: Optional[str] = None,
     limit: int = Query(20, ge=1, le=20),
     offset: int = 0,
     current_user: User = Depends(get_current_user),
@@ -1349,7 +1764,14 @@ def list_koding_from_rekam_medis(
     q = db.query(MedicalRecordCheck).filter(
         MedicalRecordCheck.facility_id == current_user.facility_id
     )
-    if periode and not (tanggal_awal or tanggal_akhir or (search and search.strip())):
+    has_date_range = bool(tanggal_awal or tanggal_akhir)
+    has_search = bool(search and search.strip())
+    has_poli = bool(poli and poli.strip())
+    has_status_filter = bool(status_filter and status_filter.strip() and status_filter.strip().lower() != "all")
+    has_review_filter = bool(review_filter and review_filter.strip() and review_filter.strip().lower() != "all")
+    has_extra_filter = bool(has_poli or only_unexported or has_status_filter or has_review_filter)
+
+    if periode and not (has_date_range or has_search or has_extra_filter):
         q = q.filter(MedicalRecordCheck.periode == _normalize_koding_periode(periode))
 
     icd10_refs = get_cached_icd_refs(db, current_user.facility_id, "ICD10")
@@ -1358,10 +1780,7 @@ def list_koding_from_rekam_medis(
         MedicalRecordCheck.id.desc()
     )
 
-    has_date_range = bool(tanggal_awal or tanggal_akhir)
-    has_search = bool(search and search.strip())
-
-    if has_date_range or has_search:
+    if has_date_range or has_search or has_extra_filter:
         q_low = (search or "").strip().lower()
         is_sep_query = bool(
             has_search
@@ -1372,83 +1791,82 @@ def list_koding_from_rekam_medis(
         )
         if is_sep_query:
             ordered = ordered.filter(MedicalRecordCheck.no_sep.ilike(f"%{q_low}%"))
-            if not has_date_range:
-                total = ordered.count()
-                unexported_total = _count_unexported_query(ordered)
-                sliced = ordered.offset(offset).limit(limit).all()
-                sliced_dates = resolve_mr_dates(db, current_user.facility_id, sliced)
-                return {
-                    "total": total,
-                    "unexported_total": unexported_total,
-                    "items": [
-                        {
-                            **build_koding_entry(m, icd10_refs=icd10_refs, icd9_refs=icd9_refs),
-                            "tgl_sep": sliced_dates.get(m.id, ""),
-                        }
-                        for m in sliced
-                    ],
-                }
 
         all_rows = ordered.limit(5000).all()
         all_dates = resolve_mr_dates(db, current_user.facility_id, all_rows) if has_date_range else {}
         if has_date_range:
             all_rows = filter_mr_by_date_range(all_rows, all_dates, tanggal_awal, tanggal_akhir)
-        if not has_search or is_sep_query:
-            total = len(all_rows)
-            unexported_total = sum(1 for m in all_rows if _is_mr_unexported(m))
-            sliced = all_rows[offset : offset + limit]
-            if not has_date_range:
-                all_dates = resolve_mr_dates(db, current_user.facility_id, sliced)
-            return {
-                "total": total,
-                "unexported_total": unexported_total,
-                "items": [
-                    {
-                        **build_koding_entry(m, icd10_refs=icd10_refs, icd9_refs=icd9_refs),
-                        "tgl_sep": all_dates.get(m.id, ""),
-                    }
-                    for m in sliced
-                ],
-            }
-        matched_rows = []
-        for m in all_rows:
-            if (
-                q_low in (m.no_sep or "").lower()
-                or q_low in (m.nama_pasien or "").lower()
-                or q_low in (m.no_rm or "").lower()
-            ):
-                matched_rows.append(m)
-                continue
-            raw_meta = m.extracted_metadata or {}
-            ovr = raw_meta.get("koding_override") or {}
-            if ovr.get("diagnosa_rows") or ovr.get("tindakan_rows"):
-                fast_entry = {
-                    "no_sep": m.no_sep or "",
-                    "no_rm": m.no_rm or "",
-                    "poliklinik": [raw_meta.get("poli_pdf") or ""],
-                    "diagnosa_sep": raw_meta.get("diagnosa_sep_pdf") or "",
-                    "diagnosa_rows": ovr.get("diagnosa_rows") or [],
-                    "tindakan_rows": ovr.get("tindakan_rows") or [],
-                }
-                if _matches_koding_search(fast_entry, q_low):
+
+        if has_search and not is_sep_query:
+            matched_rows = []
+            for m in all_rows:
+                if (
+                    q_low in (m.no_sep or "").lower()
+                    or q_low in (m.nama_pasien or "").lower()
+                    or q_low in (m.no_rm or "").lower()
+                ):
                     matched_rows.append(m)
-                continue
-            entry = build_koding_entry(
-                m,
-                icd10_refs=None,
-                icd9_refs=None,
-                include_db_saran=False,
-            )
-            if _matches_koding_search(entry, q_low):
-                matched_rows.append(m)
-        total = len(matched_rows)
-        unexported_total = sum(1 for m in matched_rows if _is_mr_unexported(m))
-        sliced = matched_rows[offset : offset + limit]
+                    continue
+                raw_meta = m.extracted_metadata or {}
+                ovr = raw_meta.get("koding_override") or {}
+                if ovr.get("diagnosa_rows") or ovr.get("tindakan_rows"):
+                    fast_entry = {
+                        "no_sep": m.no_sep or "",
+                        "no_rm": m.no_rm or "",
+                        "poliklinik": _mr_poliklinik_list(m),
+                        "diagnosa_sep": raw_meta.get("diagnosa_sep_pdf") or "",
+                        "diagnosa_rows": ovr.get("diagnosa_rows") or [],
+                        "tindakan_rows": ovr.get("tindakan_rows") or [],
+                    }
+                    if _matches_koding_search(fast_entry, q_low):
+                        matched_rows.append(m)
+                    continue
+                entry = build_koding_entry(
+                    m,
+                    icd10_refs=None,
+                    icd9_refs=None,
+                    include_db_saran=False,
+                )
+                if _matches_koding_search(entry, q_low):
+                    matched_rows.append(m)
+            base_rows = matched_rows
+        else:
+            base_rows = all_rows
+
+        available_polis = _collect_available_polis(base_rows)
+        poli_rows = (
+            [m for m in base_rows if _matches_poli_filter(m, poli or "")]
+            if has_poli
+            else base_rows
+        )
+        scope_total = len(poli_rows)
+        scope_unexported_total = sum(1 for m in poli_rows if _is_mr_unexported(m))
+        needs_review_total = sum(1 for m in poli_rows if _mr_needs_review(m))
+        reviewed_total = sum(1 for m in poli_rows if _is_mr_reviewed(m))
+        unreviewed_total = scope_total - reviewed_total
+
+        final_rows = poli_rows
+        if only_unexported:
+            final_rows = [m for m in final_rows if _is_mr_unexported(m)]
+        if has_status_filter:
+            final_rows = [m for m in final_rows if _matches_status_filter(m, status_filter)]
+        if has_review_filter:
+            final_rows = [m for m in final_rows if _matches_review_filter(m, review_filter)]
+
+        total = len(final_rows)
+        unexported_total = sum(1 for m in final_rows if _is_mr_unexported(m))
+        sliced = final_rows[offset : offset + limit]
         if not has_date_range:
             all_dates = resolve_mr_dates(db, current_user.facility_id, sliced)
         return {
             "total": total,
             "unexported_total": unexported_total,
+            "scope_total": scope_total,
+            "scope_unexported_total": scope_unexported_total,
+            "needs_review_total": needs_review_total,
+            "reviewed_total": reviewed_total,
+            "unreviewed_total": unreviewed_total,
+            "available_polis": available_polis,
             "items": [
                 {
                     **build_koding_entry(m, icd10_refs=icd10_refs, icd9_refs=icd9_refs),
@@ -1462,9 +1880,16 @@ def list_koding_from_rekam_medis(
     unexported_total = _count_unexported_query(q)
     items = ordered.offset(offset).limit(limit).all()
     date_map = resolve_mr_dates(db, current_user.facility_id, items)
+    reviewed_items = sum(1 for m in items if _is_mr_reviewed(m))
     return {
         "total": total,
         "unexported_total": unexported_total,
+        "scope_total": total,
+        "scope_unexported_total": unexported_total,
+        "needs_review_total": sum(1 for m in items if _mr_needs_review(m)),
+        "reviewed_total": reviewed_items,
+        "unreviewed_total": max(0, len(items) - reviewed_items),
+        "available_polis": _collect_available_polis(items),
         "items": [
             {
                 **build_koding_entry(m, icd10_refs=icd10_refs, icd9_refs=icd9_refs),

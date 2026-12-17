@@ -227,9 +227,9 @@ DEFAULT_RULES = [
         "kategori": "indikasi-pending",
         "kode_aturan": "PND-003",
         "nama_aturan": "Rekam Medis Tidak Lengkap / Dokumen Tidak Sesuai",
-        "deskripsi": "Hasil pemeriksaan PDF menunjukkan rekam medis belum lengkap/tidak terbaca atau ada ketidaksesuaian antar dokumen SEP, Resume, dan PCare.",
+        "deskripsi": "Data Rekam Medis (Excel ekstrak / PDF) belum lengkap/tidak terbaca atau ada ketidaksesuaian antar dokumen SEP, Rekam Medis, E-Klaim, dan PCare.",
         "tingkat_keparahan": "kritis",
-        "saran_perbaikan": "Lengkapi komponen rekam medis yang kurang dan sinkronkan dokumen sebelum diajukan.",
+        "saran_perbaikan": "Lengkapi komponen klinis Rekam Medis yang kurang (SOAP, penunjang, rincian biaya) dan sinkronkan dokumen sebelum diajukan.",
     },
     {
         "kategori": "indikasi-pending",
@@ -319,6 +319,14 @@ DEFAULT_RULES = [
         "tingkat_keparahan": "tinggi",
         "saran_perbaikan": "Pastikan prosedur MSCT Scan / CT Scan telah dikoding pada ICD-9-CM dan di-grouping ulang di E-Klaim sehingga nilai klaim > Rp 1.000.000.",
     },
+    {
+        "kategori": "underklaim",
+        "kode_aturan": "UK-006",
+        "nama_aturan": "Potensi Naik Severity Level (CC/MCC) — Diagnosis Komorbid/Komplikasi Belum Masuk E-Klaim",
+        "deskripsi": "Pada klaim Rawat Inap Severity Level I/II, hasil koding Rekam Medis (/koding) mencatat diagnosis sekunder komorbid/komplikasi bermakna (CC/MCC seperti anemia, hipokalemia, hipoalbuminemia, malnutrisi, CKD, sepsis, gagal napas, gagal jantung, DM komplikasi, pneumonia) yang belum diinput ke E-Klaim.",
+        "tingkat_keparahan": "tinggi",
+        "saran_perbaikan": "Verifikasi bukti klinis/penunjang diagnosis komorbid/komplikasi (CC/MCC) pada Rekam Medis, lengkapi diagnosis sekunder yang terkonfirmasi di E-Klaim, lalu lakukan re-grouping untuk mengecek kenaikan Severity Level (I -> II/III).",
+    },
 ]
 
 
@@ -392,7 +400,188 @@ DEFAULT_REG_REFS = {
     "UK-003": "PMK 3/2023 & Juknis E-Klaim (Special CMG)",
     "UK-004": "PMK 3/2023 (Tarif INA-CBG Z-3-23-0)",
     "UK-005": "PMK 3/2023 (Tarif INA-CBG Prosedur CT/MSCT)",
+    "UK-006": "PMK 26/2021 Bab II & PMK 3/2023 (Severity Level INA-CBG CC/MCC)",
 }
+
+
+# Curated high-impact INA-CBG secondary diagnoses (Major CC -> Severity III, CC -> Severity II).
+# Ordered from most specific prefix to 3-char prefix so exact subcodes match first.
+MCC_SEVERITY_PREFIXES: List[Tuple[str, str]] = [
+    ("A40", "Sepsis Streptokokus"),
+    ("A41", "Sepsis"),
+    ("J96", "Gagal Napas (Respiratory Failure)"),
+    ("R57", "Syok (Kardiogenik/Hipovolemik/Septik)"),
+    ("I46", "Henti Jantung (Cardiac Arrest)"),
+    ("N17", "Gagal Ginjal Akut (AKI)"),
+    ("N18.4", "CKD Stadium 4"),
+    ("N18.5", "CKD Stadium 5 / ESRD"),
+    ("E40", "Kwashiorkor / Malnutrisi Berat"),
+    ("E41", "Marasmus / Malnutrisi Berat"),
+    ("E43", "Malnutrisi Energi-Protein Berat"),
+    ("D65", "Koagulasi Intravaskular Diseminata (DIC)"),
+    ("K72", "Gagal Hati (Hepatic Failure)"),
+    ("I50", "Gagal Jantung (CHF/ADHF)"),
+    ("G93.4", "Ensefalopati"),
+    ("G93.5", "Kompresi Otak / Herniasi"),
+    ("G93.6", "Edema Serebri"),
+    ("J81", "Edema Paru Akut"),
+    ("E10.0", "Koma Diabetikum (DM Tipe 1)"),
+    ("E10.1", "Ketoasidosis Diabetikum (DM Tipe 1)"),
+    ("E11.0", "Koma / HHS Diabetikum (DM Tipe 2)"),
+    ("E11.1", "Ketoasidosis Diabetikum (DM Tipe 2)"),
+    ("E14.0", "Koma Diabetikum"),
+    ("E14.1", "Ketoasidosis Diabetikum"),
+    ("J15", "Pneumonia Bakterial"),
+    ("J18", "Pneumonia"),
+    ("J69", "Pneumonia Aspirasi"),
+    ("I21", "Infark Miokard Akut (STEMI/NSTEMI)"),
+    ("I22", "Infark Miokard Berulang"),
+    ("I61", "Stroke Perdarahan Intraserebral (ICH)"),
+    ("I63", "Stroke Infark Serebri"),
+    ("K92.0", "Hematemesis"),
+    ("K92.1", "Melena"),
+    ("K92.2", "Perdarahan Saluran Cerna"),
+    ("C77", "Metastasis Kelenjar Getah Bening"),
+    ("C78", "Metastasis Organ Respirasi/Digesti"),
+    ("C79", "Metastasis Organ Lain"),
+]
+
+CC_SEVERITY_PREFIXES: List[Tuple[str, str]] = [
+    ("D50", "Anemia Defisiensi Besi"),
+    ("D51", "Anemia Defisiensi B12"),
+    ("D52", "Anemia Defisiensi Folat"),
+    ("D53", "Anemia Nutrisional"),
+    ("D62", "Anemia Pasca Perdarahan Akut"),
+    ("D63", "Anemia pada Penyakit Kronis"),
+    ("D64", "Anemia"),
+    ("D69.5", "Trombositopenia Sekunder"),
+    ("D69.6", "Trombositopenia"),
+    ("D70", "Neutropenia / Agranulositosis"),
+    ("E87.0", "Hiperosmolalitas / Hipernatremia"),
+    ("E87.1", "Hiponatremia"),
+    ("E87.2", "Asidosis Metabolik/Respiratorik"),
+    ("E87.5", "Hiperkalemia"),
+    ("E87.6", "Hipokalemia"),
+    ("E86", "Dehidrasi / Deplesi Volume"),
+    ("E88.0", "Hipoalbuminemia / Gangguan Protein Plasma"),
+    ("E44", "Malnutrisi Energi-Protein Sedang/Ringan"),
+    ("E45", "Retardasi Perkembangan akibat Malnutrisi"),
+    ("E46", "Malnutrisi Energi-Protein"),
+    ("N18.1", "CKD Stadium 1"),
+    ("N18.2", "CKD Stadium 2"),
+    ("N18.3", "CKD Stadium 3"),
+    ("N18.9", "Penyakit Ginjal Kronis (CKD)"),
+    ("N19", "Gagal Ginjal Tidak Spesifik"),
+    ("N39.0", "Infeksi Saluran Kemih (ISK)"),
+    ("E10.2", "DM Tipe 1 dengan Komplikasi Ginjal"),
+    ("E10.3", "DM Tipe 1 dengan Komplikasi Mata"),
+    ("E10.4", "DM Tipe 1 dengan Komplikasi Neurologis"),
+    ("E10.5", "DM Tipe 1 dengan Komplikasi Sirkulasi Perifer"),
+    ("E10.6", "DM Tipe 1 dengan Komplikasi Lain"),
+    ("E10.7", "DM Tipe 1 dengan Komplikasi Multipel"),
+    ("E11.2", "DM Tipe 2 dengan Komplikasi Ginjal"),
+    ("E11.3", "DM Tipe 2 dengan Komplikasi Mata"),
+    ("E11.4", "DM Tipe 2 dengan Komplikasi Neurologis"),
+    ("E11.5", "DM Tipe 2 dengan Komplikasi Sirkulasi Perifer"),
+    ("E11.6", "DM Tipe 2 dengan Komplikasi Lain"),
+    ("E11.7", "DM Tipe 2 dengan Komplikasi Multipel"),
+    ("I11", "Penyakit Jantung Hipertensif"),
+    ("I12", "Penyakit Ginjal Hipertensif"),
+    ("I13", "Penyakit Jantung & Ginjal Hipertensif"),
+    ("I48", "Fibrilasi / Flutter Atrium"),
+    ("J44", "PPOK / COPD"),
+    ("J90", "Efusi Pleura"),
+    ("R18", "Asites"),
+    ("K74", "Sirosis / Fibrosis Hati"),
+    ("K76", "Penyakit Hati Kronis"),
+    ("L89", "Ulkus Dekubitus"),
+    ("E16.2", "Hipoglikemia"),
+]
+
+
+def _classify_cc_mcc_code(code: str) -> Optional[Tuple[str, str]]:
+    """Classify an ICD-10 code into ('MCC', label) or ('CC', label) if clinically significant for INA-CBG severity."""
+    c = re.sub(r"[†*+]", "", (code or "").strip().upper())
+    if not c:
+        return None
+    for pref, lbl in MCC_SEVERITY_PREFIXES:
+        if c == pref or c.startswith(pref):
+            return ("MCC", lbl)
+    for pref, lbl in CC_SEVERITY_PREFIXES:
+        if c == pref or c.startswith(pref):
+            return ("CC", lbl)
+    return None
+
+
+def _resolve_claim_severity_level(claim: EklaimClaim) -> str:
+    """Resolve normalized INA-CBG severity level ('I', 'II', 'III') from severity_level or kode_inacbg suffix."""
+    raw = (claim.severity_level or "").strip().upper()
+    if raw in {"I", "1"}:
+        return "I"
+    if raw in {"II", "2"}:
+        return "II"
+    if raw in {"III", "3"}:
+        return "III"
+    cbg = (claim.kode_inacbg or "").strip().upper()
+    m = re.search(r"-(III|II|I)$", cbg)
+    return m.group(1) if m else ""
+
+
+def _extract_icd10_code_only(val: str) -> str:
+    """Extract only a genuine ICD-10 / ICD-10-IM code token from text; return '' for plain prose."""
+    if not val:
+        return ""
+    m = re.search(r"\b([A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,3})?)\b", str(val).upper())
+    return m.group(1) if m else ""
+
+
+def _extract_koding_codes_from_mr(mr: Optional[MedicalRecordCheck]) -> Tuple[List[str], List[str]]:
+    """Extract coded ICD-10 and non-excluded ICD-9 codes stored in MedicalRecordCheck.koding_override."""
+    if not mr:
+        return [], []
+    meta = mr.extracted_metadata if isinstance(mr.extracted_metadata, dict) else {}
+    ovr = meta.get("koding_override") if isinstance(meta.get("koding_override"), dict) else {}
+    icd10_codes: List[str] = []
+    icd9_codes: List[str] = []
+
+    for dr in ovr.get("diagnosa_rows") or []:
+        if not isinstance(dr, dict):
+            continue
+        if dr.get("icd10_valid_db") is False:
+            continue
+        raw_c = str(dr.get("icd10") or "").strip().upper()
+        for tok in re.findall(r"[A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,3})?", raw_c):
+            if tok not in icd10_codes:
+                icd10_codes.append(tok)
+
+    for tr in ovr.get("tindakan_rows") or []:
+        if not isinstance(tr, dict):
+            continue
+        t_name = str(tr.get("tindakan") or "").strip()
+        if t_name and (classify_excluded_tindakan(t_name) or "vital sign" in t_name.lower()):
+            continue
+        raw_p = str(tr.get("icd9") or "").strip().upper()
+        for tok in re.findall(r"[0-9]{2}(?:\.[0-9]{1,2})?", raw_p):
+            if tok != "89.07" and tok not in icd9_codes:
+                icd9_codes.append(tok)
+
+    return icd10_codes, icd9_codes
+
+
+def _has_non_excluded_tindakan_text(tindakan_text: str) -> bool:
+    """Return True if tindakan text contains at least one active procedure (excluding Biaya Obat, Konsul, Vital Sign)."""
+    if not tindakan_text:
+        return False
+    parts = [p.strip() for p in re.split(r"[;\n]+", tindakan_text) if p.strip()]
+    for p in parts:
+        if _is_empty_tindakan(p):
+            continue
+        if classify_excluded_tindakan(p):
+            continue
+        if "vital sign" in p.lower():
+            continue
+        return True
+    return False
 
 
 def ensure_default_rules(db: Session, facility_id: int) -> None:
@@ -951,6 +1140,29 @@ def rebuild_document_matches(db: Session, facility_id: int, periode: Optional[st
     visits = {v.no_sep: v for v in q_visits.all()}
     mrs = {m.no_sep: m for m in q_mr.all()}
 
+    # Detect non-PDF Excel-extracted RM mode (e.g., user uploads GABUNGAN.xlsx instead of raw PDFs)
+    scope_excel_mrs = sum(
+        1 for mr_obj in mrs.values()
+        if isinstance(mr_obj.extracted_metadata, dict)
+        and mr_obj.extracted_metadata.get("source_type") == "excel_gabungan"
+    )
+    scope_raw_pdf_mrs = len(mrs) - scope_excel_mrs
+    if not mrs:
+        fac_mr_metas = [
+            row[0]
+            for row in db.query(MedicalRecordCheck.extracted_metadata)
+            .filter(MedicalRecordCheck.facility_id == facility_id)
+            .all()
+        ]
+        fac_excel = sum(
+            1 for mt in fac_mr_metas
+            if isinstance(mt, dict) and mt.get("source_type") == "excel_gabungan"
+        )
+        fac_pdf = len(fac_mr_metas) - fac_excel
+        non_pdf_excel_mode = fac_excel > 0 and (fac_pdf == 0 or fac_excel >= fac_pdf)
+    else:
+        non_pdf_excel_mode = scope_excel_mrs > 0 and (scope_raw_pdf_mrs == 0 or scope_excel_mrs >= scope_raw_pdf_mrs)
+
     # Clear existing matches for scope
     del_q = db.query(DocumentMatch).filter(DocumentMatch.facility_id == facility_id)
     if periode:
@@ -966,13 +1178,22 @@ def rebuild_document_matches(db: Session, facility_id: int, periode: Optional[st
         eff_periode = (c.periode if c else (v.periode if v else (m.periode if m else (periode or "2026-12"))))
         nama = (c.nama_pasien if c else (v.nama_pasien if v else (m.nama_pasien if m else "")))
 
-        # Extract structured PDF metadata (fallback to regex on preview if legacy seeded row)
+        # Extract structured RM metadata (supports both Excel-extracted RM and raw PDF)
         mr_preview = (m.extracted_text_preview or "") if m else ""
         mr_meta = (m.extracted_metadata or {}) if m else {}
         mr_sheets = (m.sheet_checks or {}) if m else {}
-        import re
+        is_excel_mr = bool(m and mr_meta.get("source_type") == "excel_gabungan")
+        rm_source_label = "Rekam Medis (Excel Ekstrak)" if is_excel_mr else "Berkas PDF"
+
+        koding_icds, koding_procs = _extract_koding_codes_from_mr(m)
         pdf_icds = mr_meta.get("icd_codes") or (re.findall(r"\b([A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,2})?)\b", mr_preview.upper()) if mr_preview else [])
         pdf_procs = mr_meta.get("proc_codes") or (re.findall(r"\b([0-9]{2}\.[0-9]{1,2})\b", mr_preview) if mr_preview else [])
+        rm_coded_icds = list(dict.fromkeys([*koding_icds, *[str(x).strip().upper() for x in pdf_icds if str(x).strip()]]))
+        rm_coded_procs = list(
+            dict.fromkeys(
+                [p for p in [*koding_procs, *[str(x).strip().upper() for x in pdf_procs if str(x).strip()]] if p and p != "89.07"]
+            )
+        )
         pdf_date_match = re.search(r"([0-9]{4}-[0-9]{2}-[0-9]{2})", mr_preview)
         pdf_date = mr_meta.get("tgl_sep_pdf") or (pdf_date_match.group(1) if pdf_date_match else "")
 
@@ -985,14 +1206,9 @@ def rebuild_document_matches(db: Session, facility_id: int, periode: Optional[st
         poli_pdf = (mr_meta.get("poli_pdf") or "").strip()
         tindakan_pdf = (mr_meta.get("tindakan_pdf") or "").strip()
 
-        def _extract_code_token(val: str) -> str:
-            if not val:
-                return ""
-            m_icd = re.search(r"\b([A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,2})?)\b", val.upper())
-            return m_icd.group(1) if m_icd else val.strip().upper()
-
-        diag_sep_pdf_tok = _extract_code_token(diag_sep_pdf)
-        diag_pengkajian_tok = _extract_code_token(diag_pengkajian_pdf)
+        diag_sep_pdf_tok = _extract_icd10_code_only(diag_sep_pdf)
+        diag_pengkajian_tok = _extract_icd10_code_only(diag_pengkajian_pdf) or (koding_icds[0] if koding_icds else "")
+        rm_icd10_prefixes = {_icd_prefix(code) for code in rm_coded_icds if _extract_icd10_code_only(code)}
 
         sep_data = {
             "tersedia": bool(v or c or (m and mr_sheets.get("sep"))),
@@ -1006,13 +1222,17 @@ def rebuild_document_matches(db: Session, facility_id: int, periode: Optional[st
         }
         resume_data = {
             "tersedia": bool(m),
-            "status_rm": m.status if m else "Belum Diunggah",
-            "diagnosa_resume": diag_pengkajian_tok or (pdf_icds[0] if pdf_icds else (c.icd10_utama if c and m else "")),
+            "source_type": "excel_gabungan" if is_excel_mr else ("pdf" if m else ("excel_gabungan" if non_pdf_excel_mode else "none")),
+            "source_label": rm_source_label if m else ("Belum Ada di Excel RM" if non_pdf_excel_mode else "Belum Diunggah"),
+            "non_pdf_mode": non_pdf_excel_mode or is_excel_mr,
+            "status_rm": m.status if m else ("Belum Ada di Excel RM" if non_pdf_excel_mode else "Belum Diunggah"),
+            "diagnosa_resume": diag_pengkajian_tok or (rm_coded_icds[0] if rm_coded_icds else (c.icd10_utama if c and m else "")),
             "diagnosa_pengkajian_pdf": diag_pengkajian_pdf,
             "diagnosa_tindakan_pdf": diag_tindakan_pdf,
             "diagnosa_rincian_pdf": diag_rincian_pdf,
-            "diagnosa_sekunder_resume": pdf_icds[1:] if len(pdf_icds) > 1 else [],
-            "tindakan_resume": pdf_procs if pdf_procs else ([tindakan_pdf] if tindakan_pdf else (c.icd9_prosedur if c and m else [])),
+            "diagnosa_sekunder_resume": rm_coded_icds[1:] if len(rm_coded_icds) > 1 else [],
+            "koding_icd10_codes": rm_coded_icds,
+            "tindakan_resume": rm_coded_procs if rm_coded_procs else ([tindakan_pdf] if tindakan_pdf and _has_non_excluded_tindakan_text(tindakan_pdf) else (c.icd9_prosedur if c and m else [])),
             "tindakan_pdf": tindakan_pdf,
             "resep_items": mr_meta.get("resep_items", []),
             "total_biaya_pdf": total_biaya_pdf,
@@ -1041,11 +1261,16 @@ def rebuild_document_matches(db: Session, facility_id: int, periode: Optional[st
 
         discrepancies: List[Dict[str, str]] = []
 
-        # 1. Diagnosis V-Claim vs E-Klaim & PDF (SEP vs Pengkajian/Resume)
-        diag_vclaim = (v.diagnosa_awal if v else "").upper()
-        diag_sep = sep_data["diagnosa_sep"].upper()
-        diag_resume = resume_data["diagnosa_resume"].upper()
-        diag_klaim = bukti_data["icd10_klaim"].upper()
+        # 1. Diagnosis V-Claim vs E-Klaim & Rekam Medis (hanya membandingkan token kode ICD-10 yang valid)
+        diag_vclaim = _extract_icd10_code_only(v.diagnosa_awal if v else "")
+        diag_sep = _extract_icd10_code_only(sep_data["diagnosa_sep"])
+        diag_resume = _extract_icd10_code_only(resume_data["diagnosa_resume"])
+        diag_klaim = _extract_icd10_code_only(bukti_data["icd10_klaim"])
+        eklaim_prefixes = {
+            _icd_prefix(tok)
+            for tok in [diag_klaim] + [_extract_icd10_code_only(x) for x in (bukti_data["icd10_sekunder_klaim"] or [])]
+            if tok
+        }
 
         if diag_vclaim and diag_klaim and _icd_prefix(diag_vclaim) != _icd_prefix(diag_klaim):
             discrepancies.append({
@@ -1058,78 +1283,92 @@ def rebuild_document_matches(db: Session, facility_id: int, periode: Optional[st
                 "penjelasan": f"Diagnosis awal di V-Claim ({diag_vclaim}) berbeda dengan diagnosis utama di E-Klaim ({diag_klaim}).",
             })
 
-        if diag_sep_pdf_tok and diag_pengkajian_tok and _icd_prefix(diag_sep_pdf_tok) != _icd_prefix(diag_pengkajian_tok):
+        if (
+            diag_sep_pdf_tok
+            and diag_pengkajian_tok
+            and _icd_prefix(diag_sep_pdf_tok) != _icd_prefix(diag_pengkajian_tok)
+            and _icd_prefix(diag_sep_pdf_tok) not in rm_icd10_prefixes
+        ):
             discrepancies.append({
-                "field": "Diagnosis SEP PDF vs Pengkajian/Klinis PDF",
-                "sumber_a": "PDF SEP & Rincian Biaya",
+                "field": f"Diagnosis SEP vs Pengkajian/Klinis ({rm_source_label})",
+                "sumber_a": f"SEP ({rm_source_label})",
                 "nilai_a": diag_sep_pdf or diag_sep_pdf_tok,
-                "sumber_b": "PDF Pengkajian / Tindakan",
-                "nilai_b": diag_pengkajian_pdf or diag_pengkajian_tok,
+                "sumber_b": f"Pengkajian / Koding ({rm_source_label})",
+                "nilai_b": (f"{diag_pengkajian_tok} ({diag_pengkajian_pdf})" if is_excel_mr and diag_pengkajian_pdf else (diag_pengkajian_pdf or diag_pengkajian_tok)),
                 "tingkat": "tinggi",
-                "penjelasan": f"Diagnosis pada lembar SEP PDF ({diag_sep_pdf}) berbeda dengan diagnosis klinis pada Pengkajian Harian/Tindakan PDF ({diag_pengkajian_pdf}).",
+                "penjelasan": f"Diagnosis pada lembar SEP ({diag_sep_pdf or diag_sep_pdf_tok}) berbeda dengan diagnosis klinis pada {rm_source_label} ({diag_pengkajian_tok}).",
             })
-        elif diag_sep and diag_resume and _icd_prefix(diag_sep) != _icd_prefix(diag_resume):
+        elif (
+            diag_sep
+            and diag_resume
+            and _icd_prefix(diag_sep) != _icd_prefix(diag_resume)
+            and _icd_prefix(diag_sep) not in rm_icd10_prefixes
+        ):
             discrepancies.append({
-                "field": "Diagnosis SEP vs Resume Medis (PDF)",
+                "field": f"Diagnosis SEP vs {rm_source_label}",
                 "sumber_a": "SEP / V-Claim",
                 "nilai_a": diag_sep,
-                "sumber_b": "Berkas PDF (Pengkajian/Resume)",
+                "sumber_b": rm_source_label,
                 "nilai_b": diag_resume,
                 "tingkat": "tinggi",
-                "penjelasan": f"Diagnosis pada SEP ({diag_sep}) tidak cocok dengan diagnosis pada Berkas PDF ({diag_resume}).",
+                "penjelasan": f"Diagnosis pada SEP ({diag_sep}) tidak cocok dengan diagnosis pada {rm_source_label} ({diag_resume}).",
             })
 
-        if diag_klaim and diag_pengkajian_tok and _icd_prefix(diag_klaim) != _icd_prefix(diag_pengkajian_tok):
-            # Ignore when E-Klaim already encodes BPH as N40 and PDF says BPH
-            if not (diag_pengkajian_tok == "BPH" and _icd_prefix(diag_klaim) == "N40"):
-                discrepancies.append({
-                    "field": "Diagnosis E-Klaim vs Pengkajian PDF",
-                    "sumber_a": "E-Klaim",
-                    "nilai_a": diag_klaim,
-                    "sumber_b": "Berkas PDF",
-                    "nilai_b": diag_pengkajian_pdf or diag_pengkajian_tok,
-                    "tingkat": "tinggi",
-                    "penjelasan": f"Diagnosis utama E-Klaim ({diag_klaim}) berbeda dengan Pengkajian/Resume PDF ({diag_pengkajian_pdf or diag_pengkajian_tok}).",
-                })
+        if (
+            diag_klaim
+            and diag_pengkajian_tok
+            and _icd_prefix(diag_klaim) != _icd_prefix(diag_pengkajian_tok)
+            and _icd_prefix(diag_klaim) not in rm_icd10_prefixes
+            and not (rm_icd10_prefixes & eklaim_prefixes)
+        ):
+            discrepancies.append({
+                "field": f"Diagnosis E-Klaim vs {rm_source_label}",
+                "sumber_a": "E-Klaim",
+                "nilai_a": diag_klaim,
+                "sumber_b": rm_source_label,
+                "nilai_b": (f"{', '.join(rm_coded_icds)} ({diag_pengkajian_pdf})" if is_excel_mr and rm_coded_icds else (diag_pengkajian_pdf or diag_pengkajian_tok)),
+                "tingkat": "tinggi",
+                "penjelasan": f"Diagnosis utama E-Klaim ({diag_klaim}) berbeda dengan diagnosis pada {rm_source_label} ({', '.join(rm_coded_icds) or diag_pengkajian_tok}).",
+            })
 
-        # 2. Tindakan diklaim vs Berkas PDF
-        if c and c.icd9_prosedur and m and pdf_procs:
-            missing_in_resume = [p for p in c.icd9_prosedur if p not in pdf_procs]
+        # 2. Tindakan diklaim vs Rekam Medis (abaikan Konsul Dokter & Biaya Obat)
+        eklaim_procs_non_consult = [p.strip().upper() for p in (c.icd9_prosedur or []) if p and p.strip().upper() != "89.07"] if c else []
+        if c and eklaim_procs_non_consult and m and rm_coded_procs:
+            missing_in_resume = [p for p in eklaim_procs_non_consult if p not in rm_coded_procs]
             if missing_in_resume:
                 discrepancies.append({
                     "field": "Tindakan / Prosedur",
                     "sumber_a": "Bukti Pelayanan / E-Klaim",
                     "nilai_a": ", ".join(missing_in_resume),
-                    "sumber_b": "Berkas PDF (Tindakan/Resume)",
-                    "nilai_b": ", ".join(pdf_procs) or "-",
+                    "sumber_b": rm_source_label,
+                    "nilai_b": ", ".join(rm_coded_procs) or "-",
                     "tingkat": "kritis",
-                    "penjelasan": f"Tindakan yang diklaim ({', '.join(missing_in_resume)}) tidak tercatat di berkas PDF.",
+                    "penjelasan": f"Tindakan yang diklaim ({', '.join(missing_in_resume)}) tidak tercatat di {rm_source_label}.",
                 })
-        elif m and tindakan_pdf and c and not c.icd9_prosedur:
+        elif m and _has_non_excluded_tindakan_text(tindakan_pdf) and c and not eklaim_procs_non_consult:
             discrepancies.append({
-                "field": "Tindakan Medis PDF vs E-Klaim",
-                "sumber_a": "Berkas PDF (Tindakan Medis)",
+                "field": f"Tindakan Medis ({rm_source_label}) vs E-Klaim",
+                "sumber_a": rm_source_label,
                 "nilai_a": tindakan_pdf,
                 "sumber_b": "E-Klaim (Proclist)",
                 "nilai_b": "Kosong (-)",
                 "tingkat": "sedang",
-                "penjelasan": f"Berkas PDF mencatat tindakan ({tindakan_pdf}), namun belum terkoding pada PROCLIST E-Klaim.",
+                "penjelasan": f"{rm_source_label} mencatat tindakan aktif ({tindakan_pdf}), namun belum terkoding pada PROCLIST E-Klaim.",
             })
 
-        # 3. Tarif RS Rincian Biaya PDF vs E-Klaim
+        # 3. Tarif RS Rincian Biaya RM vs E-Klaim
         if c and c.tarif_rs > 0 and total_biaya_pdf > 0 and abs(c.tarif_rs - total_biaya_pdf) > 1000:
             discrepancies.append({
-                "field": "Total Tarif RS (E-Klaim vs PDF Rincian Biaya)",
+                "field": f"Total Tarif RS (E-Klaim vs Rincian Biaya {rm_source_label})",
                 "sumber_a": "E-Klaim (TARIF_RS)",
                 "nilai_a": f"Rp {c.tarif_rs:,.0f}",
-                "sumber_b": "PDF Rincian Biaya",
+                "sumber_b": f"Rincian Biaya ({rm_source_label})",
                 "nilai_b": f"Rp {total_biaya_pdf:,.0f}",
                 "tingkat": "tinggi",
-                "penjelasan": f"Total biaya RS di E-Klaim (Rp {c.tarif_rs:,.0f}) berbeda dengan Rincian Biaya Pelayanan Pasien PDF (Rp {total_biaya_pdf:,.0f}).",
+                "penjelasan": f"Total biaya RS di E-Klaim (Rp {c.tarif_rs:,.0f}) berbeda dengan Rincian Biaya Pelayanan Pasien pada {rm_source_label} (Rp {total_biaya_pdf:,.0f}).",
             })
 
-        # 4. Tanggal pelayanan tidak sinkron (V-Claim vs E-Klaim vs PDF)
-        tgl_sep = sep_data["tgl_pelayanan"]
+        # 4. Tanggal pelayanan tidak sinkron (V-Claim vs E-Klaim vs RM)
         tgl_klaim = bukti_data["tgl_masuk"]
         if v and v.tgl_sep and tgl_klaim and _dates_differ(v.tgl_sep, tgl_klaim):
             discrepancies.append({
@@ -1143,16 +1382,16 @@ def rebuild_document_matches(db: Session, facility_id: int, periode: Optional[st
             })
         if pdf_date and tgl_klaim and _dates_differ(pdf_date, tgl_klaim):
             discrepancies.append({
-                "field": "Tanggal Pelayanan (PDF vs E-Klaim)",
-                "sumber_a": "Berkas PDF",
+                "field": f"Tanggal Pelayanan ({rm_source_label} vs E-Klaim)",
+                "sumber_a": rm_source_label,
                 "nilai_a": pdf_date,
                 "sumber_b": "E-Klaim",
                 "nilai_b": tgl_klaim,
                 "tingkat": "tinggi",
-                "penjelasan": f"Tanggal pelayanan di Berkas PDF ({pdf_date}) berbeda dengan tanggal masuk E-Klaim ({tgl_klaim}).",
+                "penjelasan": f"Tanggal pelayanan di {rm_source_label} ({pdf_date}) berbeda dengan tanggal masuk E-Klaim ({tgl_klaim}).",
             })
 
-        # 5. DPJP sinkronisasi V-Claim / E-Klaim / PDF
+        # 5. DPJP sinkronisasi V-Claim / E-Klaim
         dpjp_v = (v.dpjp if v else "").strip().lower()
         dpjp_c = (c.dpjp if c else "").strip().lower()
         if dpjp_v and dpjp_c and dpjp_v.split(",")[0] != dpjp_c.split(",")[0] and dpjp_v not in dpjp_c and dpjp_c not in dpjp_v:
@@ -1167,7 +1406,8 @@ def rebuild_document_matches(db: Session, facility_id: int, periode: Optional[st
             })
 
         # 6. Data PCare vs SEP / Klaim
-        if pcare_data["diagnosa_pcare"] and diag_sep and _icd_prefix(pcare_data["diagnosa_pcare"]) != _icd_prefix(diag_sep):
+        diag_pcare_tok = _extract_icd10_code_only(pcare_data["diagnosa_pcare"])
+        if diag_pcare_tok and diag_sep and _icd_prefix(diag_pcare_tok) != _icd_prefix(diag_sep):
             discrepancies.append({
                 "field": "Diagnosis Rujukan PCare",
                 "sumber_a": "PCare (FKTP)",
@@ -1178,26 +1418,35 @@ def rebuild_document_matches(db: Session, facility_id: int, periode: Optional[st
                 "penjelasan": f"Diagnosis rujukan PCare ({pcare_data['diagnosa_pcare']}) berbeda dengan SEP ({diag_sep}).",
             })
 
+        # 7. Kelengkapan Rekam Medis — pada mode Excel Ekstrak (non-PDF), jangan buat peringatan palsu "PDF belum diunggah"
         if not m:
-            discrepancies.append({
-                "field": "Berkas PDF Rekam Medis",
-                "sumber_a": "Berkas PDF (SEP - Rincian Biaya)",
-                "nilai_a": "Belum Diunggah",
-                "sumber_b": "Klaim E-Klaim / V-Claim",
-                "nilai_b": sep,
-                "tingkat": "sedang",
-                "penjelasan": "PDF Rekam Medis (SEP sampai Rincian Biaya) untuk SEP ini belum diunggah untuk pencocokan silang.",
-            })
+            if not non_pdf_excel_mode:
+                discrepancies.append({
+                    "field": "Berkas PDF Rekam Medis",
+                    "sumber_a": "Berkas PDF (SEP - Rincian Biaya)",
+                    "nilai_a": "Belum Diunggah",
+                    "sumber_b": "Klaim E-Klaim / V-Claim",
+                    "nilai_b": sep,
+                    "tingkat": "sedang",
+                    "penjelasan": "PDF Rekam Medis (SEP sampai Rincian Biaya) untuk SEP ini belum diunggah untuk pencocokan silang.",
+                })
         elif m.status != "Lengkap":
-            discrepancies.append({
-                "field": "Kelengkapan Rekam Medis (PDF)",
-                "sumber_a": "Berkas PDF",
-                "nilai_a": f"{m.status} ({', '.join(m.komponen_kurang or [])})",
-                "sumber_b": "Standar Verifikasi BPJS",
-                "nilai_b": "Wajib Lengkap & Terbaca",
-                "tingkat": "kritis",
-                "penjelasan": f"Rekam medis berstatus {m.status}: komponen kurang {', '.join(m.komponen_kurang or [])}.",
-            })
+            clean_missing = [
+                str(k).strip()
+                for k in (m.komponen_kurang or [])
+                if str(k).strip()
+                and not (is_excel_mr and "pdf" in str(k).lower() and "belum diunggah" in str(k).lower())
+            ]
+            if clean_missing or m.status == "Tidak Terbaca":
+                discrepancies.append({
+                    "field": f"Kelengkapan {rm_source_label}",
+                    "sumber_a": rm_source_label,
+                    "nilai_a": f"{m.status} ({', '.join(clean_missing) or '-'})",
+                    "sumber_b": "Standar Verifikasi BPJS",
+                    "nilai_b": "Wajib Lengkap & Terbaca",
+                    "tingkat": "kritis",
+                    "penjelasan": f"{rm_source_label} berstatus {m.status}: komponen kurang {', '.join(clean_missing) or '-'}.",
+                })
 
         has_critical_or_high = any(d["tingkat"] in {"kritis", "tinggi"} for d in discrepancies)
         if not discrepancies:
@@ -1862,12 +2111,41 @@ def run_all_validations(
                 )
 
             if rule_on("PND-003"):
-                if (mr and mr.status != "Lengkap") or (dm and dm.status_kesesuaian == "Tidak Sesuai"):
+                is_excel_mr = bool(
+                    mr
+                    and isinstance(mr.extracted_metadata, dict)
+                    and mr.extracted_metadata.get("source_type") == "excel_gabungan"
+                )
+                mr_missing_clean = [
+                    str(k).strip()
+                    for k in (mr.komponen_kurang or [])
+                    if str(k).strip()
+                    and not (is_excel_mr and "pdf" in str(k).lower() and "belum diunggah" in str(k).lower())
+                ] if mr else []
+                mr_incomplete = bool(
+                    mr and mr.status != "Lengkap" and (mr_missing_clean or mr.status == "Tidak Terbaca")
+                )
+                dm_discs = [
+                    d for d in (dm.discrepancies or [])
+                    if not (
+                        (is_excel_mr or bool((dm.resume_medis_data or {}).get("non_pdf_mode")))
+                        and str(d.get("field") or "") == "Berkas PDF Rekam Medis"
+                    )
+                ] if dm else []
+                dm_mismatch = bool(
+                    dm
+                    and dm.status_kesesuaian == "Tidak Sesuai"
+                    and any(str(d.get("tingkat") or "") in {"kritis", "tinggi"} for d in dm_discs)
+                )
+                if mr_incomplete or dm_mismatch:
                     reasons = []
-                    if mr and mr.status != "Lengkap":
-                        reasons.append(f"RM {mr.status} (kurang: {', '.join(mr.komponen_kurang or [])})")
-                    if dm and dm.status_kesesuaian == "Tidak Sesuai":
-                        reasons.append(f"{len(dm.discrepancies or [])} ketidaksesuaian dokumen")
+                    rm_lbl = "RM Excel Ekstrak" if is_excel_mr else "RM"
+                    if mr_incomplete:
+                        reasons.append(f"{rm_lbl} {mr.status} (kurang: {', '.join(mr_missing_clean) or '-'})")
+                    disc_fields = list(dict.fromkeys(str(d.get("field") or "").strip() for d in dm_discs if d.get("field")))
+                    if dm_mismatch:
+                        fld_txt = f" [{', '.join(disc_fields[:3])}]" if disc_fields else ""
+                        reasons.append(f"{len(dm_discs)} ketidaksesuaian dokumen{fld_txt}")
                     _add_finding(
                         findings, facility_id, eff_p, "indikasi-pending", rule_sev("PND-003", "kritis"),
                         "PND-003",
@@ -1875,6 +2153,11 @@ def run_all_validations(
                         f"SEP {c.no_sep}: {'; '.join(reasons)}.",
                         active_rules["PND-003"].saran_perbaikan,
                         claim=c, visit=v,
+                        metadata={
+                            "source_type": "excel_gabungan" if is_excel_mr else ("pdf" if mr else "none"),
+                            "komponen_kurang": mr_missing_clean,
+                            "discrepancy_fields": disc_fields,
+                        },
                     )
 
             if rule_on("PND-006") and _is_dpjp_kfr(c, v, mr):
@@ -2087,6 +2370,94 @@ def run_all_validations(
                             "missing_tindakan": missing_tindakan_labels,
                         },
                     )
+
+            if rule_on("UK-006") and c.jenis_rawat == "RI" and mr:
+                sev_norm = _resolve_claim_severity_level(c)
+                if sev_norm in {"I", "II"}:
+                    eklaim_icd10_all_6 = {x for x in [diag_u] + sek if x}
+                    eklaim_icd10_pref_6 = {_icd_prefix(x) for x in eklaim_icd10_all_6}
+
+                    coded_rm_pairs: List[Tuple[str, str]] = []
+                    seen_rm_codes_6: set = set()
+                    for dr in (koding_cache or {}).get("diagnosa_rows", []):
+                        if not isinstance(dr, dict):
+                            continue
+                        if dr.get("icd10_valid_db") is False:
+                            continue
+                        d_label = str(dr.get("diagnosa") or "").strip()
+                        raw_icd = str(dr.get("icd10") or "").strip().upper()
+                        for tok in re.findall(r"[A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,3})?", raw_icd):
+                            if tok not in seen_rm_codes_6:
+                                seen_rm_codes_6.add(tok)
+                                coded_rm_pairs.append((tok, d_label))
+                    for tok in (mr.extracted_metadata or {}).get("icd_codes") or []:
+                        tok_u = _extract_icd10_code_only(str(tok))
+                        if tok_u and tok_u not in seen_rm_codes_6:
+                            seen_rm_codes_6.add(tok_u)
+                            coded_rm_pairs.append((tok_u, ""))
+
+                    mcc_hits: List[Dict[str, str]] = []
+                    cc_hits: List[Dict[str, str]] = []
+                    for code_rm, diag_rm_txt in coded_rm_pairs:
+                        if code_rm in eklaim_icd10_all_6 or _icd_prefix(code_rm) in eklaim_icd10_pref_6:
+                            continue
+                        cls_res = _classify_cc_mcc_code(code_rm)
+                        if not cls_res:
+                            continue
+                        lvl_tag, klinis_lbl = cls_res
+                        entry_hit = {
+                            "kode": code_rm,
+                            "diagnosa_rm": diag_rm_txt or klinis_lbl,
+                            "kategori": lvl_tag,
+                            "label": klinis_lbl,
+                        }
+                        if lvl_tag == "MCC":
+                            mcc_hits.append(entry_hit)
+                        elif sev_norm == "I":
+                            cc_hits.append(entry_hit)
+
+                    if mcc_hits or cc_hits:
+                        target_sev = "III" if mcc_hits else "II"
+                        all_hits = mcc_hits + cc_hits
+                        hit_summary = ", ".join(
+                            f"{h['kode']} [{h['kategori']}: {h['label']}]" for h in all_hits[:5]
+                        )
+                        if len(all_hits) > 5:
+                            hit_summary += f" (+{len(all_hits) - 5} lainnya)"
+                        gap_rs_cbg = max(0.0, float(c.tarif_rs or 0) - float(c.tarif_inacbg or 0))
+                        gap_txt = (
+                            f" Tarif RS Rp {c.tarif_rs:,.0f} vs INA-CBG Rp {c.tarif_inacbg:,.0f} (selisih Rp {gap_rs_cbg:,.0f})."
+                            if gap_rs_cbg > 0
+                            else ""
+                        )
+                        _add_finding(
+                            findings,
+                            facility_id,
+                            eff_p,
+                            "underklaim",
+                            rule_sev("UK-006", "tinggi"),
+                            "UK-006",
+                            f"Potensi naik Severity {sev_norm} → {target_sev} ({len(all_hits)} diagnosis CC/MCC belum masuk E-Klaim)",
+                            (
+                                f"Klaim Rawat Inap {c.no_sep} (INA-CBG {c.kode_inacbg or '-'}, Severity {sev_norm}) "
+                                f"memiliki diagnosis komorbid/komplikasi di /koding yang belum diinput ke E-Klaim: "
+                                f"{hit_summary}.{gap_txt}"
+                            ),
+                            active_rules["UK-006"].saran_perbaikan,
+                            claim=c,
+                            visit=v,
+                            metadata={
+                                "referensi_regulasi": DEFAULT_REG_REFS["UK-006"],
+                                "severity_saat_ini": sev_norm,
+                                "potensi_severity": target_sev,
+                                "kode_inacbg": c.kode_inacbg or "",
+                                "tarif_inacbg": float(c.tarif_inacbg or 0),
+                                "tarif_rs": float(c.tarif_rs or 0),
+                                "selisih_tarif_rs": gap_rs_cbg,
+                                "missing_mcc": mcc_hits,
+                                "missing_cc": cc_hits,
+                            },
+                        )
 
             if rule_on("UK-003"):
                 cbg_code = (c.kode_inacbg or "").strip().upper()

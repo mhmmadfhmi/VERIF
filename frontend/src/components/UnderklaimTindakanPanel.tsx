@@ -1,12 +1,17 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import Link from "next/link";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
+  Cpu,
   Download,
+  ExternalLink,
   FileSpreadsheet,
   Search,
   UploadCloud,
@@ -22,6 +27,9 @@ interface TindakanItemMatch {
   dokter: string;
   expected_icd9: string[];
   deskripsi_icd9: string;
+  lead_term?: string;
+  istilah_klinis?: string;
+  sumber_icd9?: string;
   matched_icd9: string[];
   status: string;
 }
@@ -59,6 +67,8 @@ interface TindakanMatchResponse {
     sudah_terkoding: number;
     belum_terkoding: number;
     belum_ada_eklaim: number;
+    unresolved_tindakan?: number;
+    ai_resolved_tindakan?: number;
   };
   total: number;
   limit: number;
@@ -101,9 +111,64 @@ export function UnderklaimTindakanPanel({
   const [msgError, setMsgError] = useState("");
   const [msgSuccess, setMsgSuccess] = useState("");
   const [pendingBatchId, setPendingBatchId] = useState<number | null>(null);
+  const [copiedSep, setCopiedSep] = useState<string | null>(null);
 
   const canUpload = user?.role === "admin";
   const pageSize = 20;
+
+  function handleCopySep(sep: string) {
+    if (!sep) return;
+    navigator.clipboard?.writeText(sep).catch(() => {});
+    setCopiedSep(sep);
+    setTimeout(() => setCopiedSep((cur) => (cur === sep ? null : cur)), 1600);
+  }
+
+  const aiResolveMutation = useMutation({
+    mutationFn: () =>
+      apiFetch<{
+        records_scanned: number;
+        records_updated: number;
+        items_resolved: number;
+        unique_terms_sent: number;
+        cache_hits: number;
+        tokens_used: number;
+        ai_failed_terms: number;
+        ai_alert?: { title?: string; message?: string } | null;
+      }>("/validations/underklaim/tindakan-match/ai-resolve", {
+        method: "POST",
+        body: JSON.stringify({
+          tanggal_awal: tanggalAwal || null,
+          tanggal_akhir: tanggalAkhir || null,
+          overwrite_existing: false,
+        }),
+      }),
+    onSuccess: (res) => {
+      setMsgError("");
+      if (res.ai_alert?.title) {
+        setMsgError(`${res.ai_alert.title}: ${res.ai_alert.message || ""}`);
+      }
+      if (res.items_resolved > 0) {
+        setMsgSuccess(
+          `AI Lead Term → Kamus ICD-9 selesai: ${res.items_resolved} tindakan pada ${res.records_updated} SEP berhasil dipetakan ke kode ICD-9 resmi (${res.cache_hits} cache, ${res.unique_terms_sent} istilah baru).`
+        );
+      } else if (!res.ai_alert?.title) {
+        setMsgSuccess(
+          "Seluruh tindakan aktif pada filter ini sudah memiliki kode ICD-9 atau tidak ada tindakan baru yang perlu dipetakan AI."
+        );
+      }
+      refetch();
+      queryClient.invalidateQueries({ queryKey: ["validations", "underklaim"] });
+      queryClient.invalidateQueries({ queryKey: ["validation-quick-summary", "underklaim"] });
+      queryClient.invalidateQueries({ queryKey: ["validation-summary"] });
+    },
+    onError: (err: unknown) => {
+      setMsgError(
+        err instanceof Error
+          ? err.message
+          : "Gagal menjalankan AI Lead Term → Kamus ICD-9 untuk Laporan Tindakan."
+      );
+    },
+  });
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedSearch(search), 250);
@@ -273,6 +338,22 @@ export function UnderklaimTindakanPanel({
                 <UploadCloud className="h-4 w-4" aria-hidden="true" />
                 {uploading ? "Memproses Laporan..." : "Upload Laporan Tindakan (.xls/.xlsx)"}
               </button>
+              <button
+                type="button"
+                disabled={aiResolveMutation.isPending || (summary?.total_sep ?? 0) === 0}
+                onClick={() => aiResolveMutation.mutate()}
+                title="Gunakan AI (Split & Lead Term saja) untuk mencari kode ICD-9 resmi dari kamus pada tindakan yang belum terpetakan"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50 sm:min-h-0"
+              >
+                <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
+                {aiResolveMutation.isPending
+                  ? "AI Lead Term..."
+                  : `AI Lead Term → ICD-9${
+                      (summary?.unresolved_tindakan ?? 0) > 0
+                        ? ` (${summary?.unresolved_tindakan})`
+                        : ""
+                    }`}
+              </button>
             </>
           )}
           <button
@@ -396,7 +477,28 @@ export function UnderklaimTindakanPanel({
                     return (
                       <tr key={r.id} className="align-top hover:bg-slate-50/70">
                         <td className="px-3 py-2.5">
-                          <div className="font-mono font-semibold text-slate-900">{r.no_sep}</div>
+                          <div className="flex items-center gap-1.5 whitespace-nowrap">
+                            <span className="font-mono font-semibold text-slate-900">{r.no_sep}</span>
+                            <button
+                              type="button"
+                              onClick={() => handleCopySep(r.no_sep)}
+                              title="Salin No. SEP"
+                              className="rounded p-0.5 text-slate-500 hover:bg-slate-200 hover:text-slate-800"
+                            >
+                              {copiedSep === r.no_sep ? (
+                                <Check className="h-3 w-3 text-emerald-700" />
+                              ) : (
+                                <Copy className="h-3 w-3" />
+                              )}
+                            </button>
+                            <Link
+                              href={`/koding?q=${encodeURIComponent(r.no_sep)}`}
+                              title="Buka SEP di halaman Koding"
+                              className="rounded p-0.5 text-bpjs-700 hover:bg-bpjs-50"
+                            >
+                              <ExternalLink className="h-3 w-3" />
+                            </Link>
+                          </div>
                           <div className="font-medium text-slate-800">{r.nama_pasien || "-"}</div>
                           <div className="text-[11px] text-slate-500">
                             RM: {r.no_rm || "-"} • {r.tgl_masuk || "-"}
@@ -416,6 +518,7 @@ export function UnderklaimTindakanPanel({
                                 <span className="text-slate-900">{it.tindakan}</span>
                                 {it.expected_icd9.length > 0 && (
                                   <span
+                                    title={it.deskripsi_icd9 || undefined}
                                     className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
                                       it.status === "terkoding"
                                         ? "bg-emerald-100 text-emerald-800"
@@ -425,6 +528,19 @@ export function UnderklaimTindakanPanel({
                                     }`}
                                   >
                                     ICD-9: {it.expected_icd9.join(", ")}
+                                  </span>
+                                )}
+                                {it.lead_term && (
+                                  <span
+                                    title={it.istilah_klinis || undefined}
+                                    className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-800"
+                                  >
+                                    LT: {it.lead_term}
+                                  </span>
+                                )}
+                                {it.sumber_icd9 === "ai_kamus" && (
+                                  <span className="rounded bg-slate-100 px-1 py-0.5 text-[9px] font-semibold text-slate-600">
+                                    AI→Kamus
                                   </span>
                                 )}
                               </li>

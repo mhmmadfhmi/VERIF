@@ -112,6 +112,44 @@ ABBREVIATION_MAP = [
     (r"\bsusp(?:ek|ect)?\b", "observation suspected"),
     (r"\bobser[vw]asi\b", "observation suspected"),
     (r"\bhiv\b", "human immunodeficiency virus disease"),
+    (r"\bdown'?s?\s+syndrome\b", "down syndrome"),
+    (r"\bsindrom\s+down\b", "down syndrome"),
+    (r"\bvsd\b", "ventricular septal defect"),
+    (r"\bhipertensi\s+pulmonal\b", "pulmonary hypertension"),
+    (r"\bhipertensi\s+paru\b", "pulmonary hypertension"),
+    (r"\bph\b(?!\s*[0-9])", "pulmonary hypertension"),
+    (r"\badhd\b", "hyperkinetic disorder attention deficit"),
+    (r"\battention[\s-]+deficit\s+hyperactivity\s+disorder\b", "hyperkinetic disorder attention deficit"),
+    (r"\bgdd\b", "global developmental delay"),
+    (r"\bgangguan\s+artikulasi\b", "articulation disorder"),
+    (r"\bskoliosis\b", "scoliosis"),
+    (r"\bafasia\b", "aphasia"),
+    (r"\bhiperurisemia\b", "hyperuricemia"),
+    (r"\bkonstipasi\b", "constipation"),
+    (r"\bepilepsi\b", "epilepsy"),
+    (r"\bmalnutrisi\b", "malnutrition"),
+    (r"\brhinitis\b", "rhinitis"),
+    (r"\bspondylolistesis\b", "spondylolisthesis"),
+    (r"\balergi(?:k|ka)?\b", "allergic"),
+    (r"\bpolineuropati\b", "polyneuropathy"),
+    (r"\bhemipares[ie]s\b", "hemiplegia"),
+    (r"\bhemiparase\b", "hemiplegia"),
+    (r"\b[kc]ardiomegali\b", "cardiomegaly"),
+    (r"\bcerebral\s+infark\b", "cerebral infarction"),
+    (r"\binfark\b", "infarction"),
+    (r"\bfolikulitis\b", "folliculitis"),
+    (r"\bmoluscum\b", "molluscum"),
+    (r"\bbronkhitis\b", "bronchitis"),
+    (r"\btriger\s+finger\b", "trigger finger"),
+    (r"\bparkinson\s+vaskular\b", "vascular parkinsonism"),
+    (r"\bhemoptisis\b", "haemoptysis"),
+    (r"\bmikosis\b", "mycosis"),
+    (r"\bpseudofakia\b", "pseudophakia"),
+    (r"\bpolip\s+nasal\b", "polyp nasal"),
+    (r"\bdry\s+eyes?\b", "dry eye syndrome"),
+    (r"\bgrave'?s?\s+disease\b", "graves disease"),
+    (r"\bhyperthyroid\b", "hyperthyroidism"),
+    (r"\bmuscle\s+weakness\b", "weakness muscle"),
 ]
 
 KNOWN_LEAD_TERMS = [
@@ -276,7 +314,7 @@ class ICD10Service:
                 "cached": False,
             }
 
-        text_hash = hashlib.sha256(f"v4:{raw.lower()}".encode("utf-8")).hexdigest()
+        text_hash = hashlib.sha256(f"v7:{raw.lower()}".encode("utf-8")).hexdigest()
         cached = self.repo.get_cache(text_hash)
         if cached:
             return cached

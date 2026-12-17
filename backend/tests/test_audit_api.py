@@ -5858,6 +5858,1682 @@ def test_ai_json_repair_and_chunk_fault_isolation(monkeypatch):
     assert tok == 300
 
 
+def test_split_first_then_leadterm_for_merged_diagnosa_upload_and_ai(client: TestClient, monkeypatch):
+    import io
+    import openpyxl
+    from app import config
+    from app.database import SessionLocal
+    from app.models import AiCodingCache, MedicalRecordCheck
+    from app.services import ai_coder
+    from app.services.coding_helper import (
+        build_koding_entry,
+        normalize_clinical_diagnosis_text,
+        split_merged_diagnosa,
+    )
+
+    # 1. Glued abbreviation splitter handles mid-phrase, alphanumeric, TitleCase/lowercase tails,
+    #    while preserving anatomical qualifiers and double-Shift typos.
+    assert split_merged_diagnosa("GDDDS") == "GDD ; DS"
+    assert split_merged_diagnosa("GDDDSUnderweight") == "GDD ; DS ; Underweight"
+    assert split_merged_diagnosa("GDDUnderweight; Stunting") == "GDD ; Underweight ; Stunting"
+    assert split_merged_diagnosa("GBRE e.c ASDISPA atas perbaikan ; anorexia") == (
+        "GBRE e.c ASD ; ISPA atas perbaikan ; anorexia"
+    )
+    assert split_merged_diagnosa("GBEgangguan atensi") == "GBE ; gangguan atensi"
+    assert split_merged_diagnosa("LBP susp HNPspondylolisthesis; fr compressi VL5") == (
+        "LBP susp HNP ; spondylolisthesis ; fr compressi VL5"
+    )
+    assert split_merged_diagnosa("DMT2HT") == "DMT2 ; HT"
+    assert split_merged_diagnosa("GANGGUAN ARTIKULASIGANGGUAN BAHASA EKSPRESIF") == (
+        "GANGGUAN ARTIKULASI ; GANGGUAN BAHASA EKSPRESIF"
+    )
+    assert split_merged_diagnosa("HNP Lumbalmuscle weakness") == "HNP Lumbal ; muscle weakness"
+    assert split_merged_diagnosa("OAGenu") == "OA Genu"
+    assert split_merged_diagnosa("HNPLumbal") == "HNP Lumbal"
+    assert split_merged_diagnosa("Post FAsciotomy") == "Post FAsciotomy"
+    assert split_merged_diagnosa("IDiopatik") == "IDiopatik"
+    assert normalize_clinical_diagnosis_text("DS") == "Down Syndrome"
+    assert normalize_clinical_diagnosis_text("Katarak DS") == "Katarak DS"
+    # Bare hospital shorthand "H15" in "post sctp H15" (= hari ke-15) must NOT be extracted as sclera code H15
+    from app.services.coding_helper import suggest_icd10_for_text
+    assert all(h["kode"] != "H15" for h in suggest_icd10_for_text("post sctp H15"))
+
+    # 2. AI batch pipeline pre-splits 'GDDDS; VSD; PH' -> 'GDD ; DS ; VSD ; PH',
+    #    sends per-segment Lead Term analysis ('analisis_segmen'), and safety-net splits
+    #    even if AI returns 'GDDDS' unsplit.
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+
+    db = SessionLocal()
+    try:
+        db.query(MedicalRecordCheck).filter(
+            MedicalRecordCheck.no_sep.in_(["0290R0271226V99101", "0290R0271226V99102", "0290R0271226V99103"])
+        ).delete(synchronize_session=False)
+        db.query(AiCodingCache).filter(
+            AiCodingCache.teks_kunci.like("%gdd%ds%vsd%ph%")
+        ).delete(synchronize_session=False)
+        mr = MedicalRecordCheck(
+            facility_id=1,
+            periode="2026-12",
+            no_sep="0290R0271226V99101",
+            no_rm="RM99101",
+            nama_pasien="ANAK UJI GDDDS",
+            status="Lengkap",
+            extracted_metadata={
+                "tgl_sep_pdf": "2026-12-17",
+                "poli_pdf": "Instalasi Rehab Medik",
+                "pengkajian_medis": {
+                    "poli": "Instalasi Rehab Medik",
+                    "diagnosis_a": "GDDDS; VSD; PH",
+                    "tindakan": "(93.75); Terapi Wicara (Rehab Medik)",
+                },
+            },
+        )
+        db.add(mr)
+        db.commit()
+        db.refresh(mr)
+        check_id = mr.id
+    finally:
+        db.close()
+
+    captured_items = []
+
+    def fake_call_ai_batch(items):
+        captured_items.extend(items)
+        out = {}
+        for it in items:
+            # Simulate an LLM that forgot to split GDDDS despite pre-split hints
+            out[it["idx"]] = {
+                "items": [
+                    {"nama": "GDDDS", "kode": "Q90.9", "deskripsi": "Down's syndrome, unspecified"},
+                    {"nama": "VSD", "kode": "Q21.0", "deskripsi": "Ventricular septal defect"},
+                    {"nama": "PH", "kode": "I27.0", "deskripsi": "Primary pulmonary hypertension"},
+                ]
+            }
+        return out, 65
+
+    orig_key = config.settings.AI_API_KEY
+    monkeypatch.setattr(config.settings, "AI_API_KEY", "sk-test-gddds")
+    monkeypatch.setattr(ai_coder, "_call_ai_batch", fake_call_ai_batch)
+    try:
+        res_ai = client.post(
+            "/koding/ai-batch",
+            json={"check_id": check_id, "overwrite_existing": True, "target_system": "ICD10"},
+            headers=headers,
+        )
+        assert res_ai.status_code == 200, res_ai.text
+        assert len(captured_items) == 1
+        sent0 = captured_items[0]
+        # AI received pre-split text AND per-segment Lead Term analysis
+        assert sent0["teks"] == "GDD ; DS ; VSD ; PH"
+        seg_map = {s["segmen"]: s for s in sent0.get("analisis_segmen") or []}
+        assert set(seg_map.keys()) == {"GDD", "DS", "VSD", "PH"}
+        assert seg_map["GDD"].get("ekspansi") == "Global Developmental Delay"
+        assert seg_map["GDD"].get("kandidat_vol1", "").startswith("F88")
+        assert seg_map["DS"].get("ekspansi") == "Down Syndrome"
+        assert seg_map["DS"].get("lead_term") == "Down"
+        assert seg_map["DS"].get("kandidat_vol1", "").startswith("Q90.9")
+        assert seg_map["VSD"].get("kandidat_vol1", "").startswith("Q21.0")
+        assert seg_map["PH"].get("kandidat_vol1", "").startswith("I27.0")
+    finally:
+        monkeypatch.setattr(config.settings, "AI_API_KEY", orig_key)
+
+    db = SessionLocal()
+    try:
+        mr_refreshed = db.query(MedicalRecordCheck).filter(MedicalRecordCheck.id == check_id).first()
+        entry = build_koding_entry(mr_refreshed)
+        assert [(d["diagnosa"], d["icd10"]) for d in entry["diagnosa_rows"]] == [
+            ("GDD", "F88"),
+            ("DS", "Q90.9"),
+            ("VSD", "Q21.0"),
+            ("PH", "I27.0"),
+        ]
+    finally:
+        db.close()
+
+    # 3. Upload flow (GABUNGAN Excel, even without AI key) splits GDDDS & ASDISPA and validates each segment
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append([
+        "No SEP", "Tgl SEP", "No RM", "Nama Pasien", "Poliklinik",
+        "Diagnosa", "Tindakan", "Keluhan (S)", "Obyektif (O)",
+    ])
+    ws.append([
+        "0290R0271226V99102", "2026-12-17", "RM99102", "BAYI UJI GDDDS",
+        "Instalasi Rehab Medik", "GDDDS", "(93.75); Terapi Wicara (Rehab Medik)",
+        "Keterlambatan perkembangan", "Tanda trisomi 21",
+    ])
+    ws.append([
+        "0290R0271226V99103", "2026-12-17", "RM99103", "ANAK UJI ASDISPA",
+        "Instalasi Rehab Medik", "GBRE e.c ASDISPA atas perbaikan ; anorexia",
+        "(93.75); Terapi Wicara (Rehab Medik)", "Batuk pilek membaik", "Kontak mata kurang",
+    ])
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+
+    monkeypatch.setattr(config.settings, "AI_API_KEY", "")
+    try:
+        up_res = client.post(
+            "/uploads",
+            data={"source_system": "rekam_medis", "periode": "2026-12", "auto_process": "true"},
+            files={"files": ("GABUNGAN_GDDDS_TEST.xlsx", buf.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+            headers=headers,
+        )
+        assert up_res.status_code == 200, up_res.text
+    finally:
+        monkeypatch.setattr(config.settings, "AI_API_KEY", orig_key)
+
+    db = SessionLocal()
+    try:
+        mr2 = db.query(MedicalRecordCheck).filter(MedicalRecordCheck.no_sep == "0290R0271226V99102").first()
+        assert mr2 is not None
+        e2 = build_koding_entry(mr2)
+        assert [(d["diagnosa"], d["icd10"]) for d in e2["diagnosa_rows"]] == [
+            ("GDD", "F88"),
+            ("DS", "Q90.9"),
+        ]
+        assert ((mr2.extracted_metadata or {}).get("koding_override") or {}).get("kaidah_kasus_icd10", {}).get("status_kasus") == "VALID"
+
+        mr3 = db.query(MedicalRecordCheck).filter(MedicalRecordCheck.no_sep == "0290R0271226V99103").first()
+        assert mr3 is not None
+        e3 = build_koding_entry(mr3)
+        diags3 = {d["diagnosa"]: d["icd10"] for d in e3["diagnosa_rows"]}
+        assert "GBRE e.c ASD" in diags3
+        assert diags3.get("ISPA atas perbaikan") == "J06.9"
+        assert diags3.get("anorexia") == "R63.0"
+    finally:
+        db.close()
+
+
+def test_rehab_asd_obs_other_diagnosis_not_z038_and_ai_chunk_recovery(client: TestClient, monkeypatch):
+    import io
+    from types import SimpleNamespace
+    import openpyxl
+    from app import config
+    from app.database import SessionLocal
+    from app.models import AiCodingCache, MedicalRecordCheck
+    from app.services import ai_coder
+    from app.services.coding_helper import build_koding_entry
+
+    # 1. Rehab 'ASDobs Febris': 'obs' belongs to 'obs Febris' (Z03.8), NEVER turns ASD into Z03.8!
+    mr_asd_febris = SimpleNamespace(
+        id=99201,
+        periode="2026-12",
+        no_sep="0290R0271226V99201",
+        no_rm="RM99201",
+        nama_pasien="ANAK ASD FEBRIS",
+        catatan="",
+        extracted_metadata={
+            "tgl_sep_pdf": "2026-12-17",
+            "poli_pdf": "Instalasi Rehab Medik",
+            "pengkajian_medis": {
+                "poli": "Instalasi Rehab Medik",
+                "diagnosis_a": "ASDobs Febris",
+                "tindakan": "(93.75); Terapi Wicara (Rehab Medik)",
+            },
+            "koding_override": {
+                "diagnosa_rows": [
+                    {"poli": "Instalasi Rehab Medik", "diagnosa": "ASD", "icd10": "F84.0", "sumber": "ai"},
+                    {"poli": "Instalasi Rehab Medik", "diagnosa": "obs Febris", "icd10": "Z03.8", "sumber": "ai"},
+                ],
+                "tindakan_rows": [
+                    {"poli": "Instalasi Rehab Medik", "tindakan": "Terapi Wicara (Rehab Medik)", "icd9": "93.75", "sumber": "teks_dokter"},
+                ],
+            },
+        },
+    )
+    e1 = build_koding_entry(mr_asd_febris)
+    assert [(d["diagnosa"], d["icd10"]) for d in e1["diagnosa_rows"]] == [
+        ("ASD", "F84.0"),
+        ("obs Febris", "Z03.8"),
+    ]
+
+    # 2. Rehab 'GBREsusp ASD': explicit 'susp ASD' DOES stay Z03.8, while GBRE stays F80.2
+    mr_susp_asd = SimpleNamespace(
+        id=99202,
+        periode="2026-12",
+        no_sep="0290R0271226V99202",
+        no_rm="RM99202",
+        nama_pasien="ANAK SUSP ASD",
+        catatan="",
+        extracted_metadata={
+            "tgl_sep_pdf": "2026-12-17",
+            "poli_pdf": "Instalasi Rehab Medik",
+            "pengkajian_medis": {
+                "poli": "Instalasi Rehab Medik",
+                "diagnosis_a": "GBREsusp ASD",
+                "tindakan": "(93.75); Terapi Wicara (Rehab Medik)",
+            },
+            "koding_override": {
+                "diagnosa_rows": [
+                    {"poli": "Instalasi Rehab Medik", "diagnosa": "GBRE", "icd10": "F80.1", "sumber": "ai"},
+                    {"poli": "Instalasi Rehab Medik", "diagnosa": "susp ASD", "icd10": "Z03.8", "sumber": "ai"},
+                ],
+                "tindakan_rows": [
+                    {"poli": "Instalasi Rehab Medik", "tindakan": "Terapi Wicara (Rehab Medik)", "icd9": "93.75", "sumber": "teks_dokter"},
+                ],
+            },
+        },
+    )
+    e2 = build_koding_entry(mr_susp_asd)
+    assert [(d["diagnosa"], d["icd10"]) for d in e2["diagnosa_rows"]] == [
+        ("GBRE", "F80.2"),
+        ("susp ASD", "Z03.8"),
+    ]
+
+    # 3. Upload with transient AI chunk failure + LLM omitted idx:
+    #    automatic recovery passes must retry & code 100% of uploaded patients!
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+
+    test_seps = [f"0290R0271226V9921{i}" for i in range(6)]
+    db = SessionLocal()
+    try:
+        db.query(MedicalRecordCheck).filter(MedicalRecordCheck.no_sep.in_(test_seps)).delete(synchronize_session=False)
+        db.query(AiCodingCache).filter(AiCodingCache.teks_kunci.like("%uji_retry_diag%")).delete(synchronize_session=False)
+        db.commit()
+    finally:
+        db.close()
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["No SEP", "Tgl SEP", "No RM", "Nama Pasien", "Poliklinik", "Diagnosa", "Tindakan"])
+    for i, sep in enumerate(test_seps):
+        ws.append([
+            sep, "2026-12-17", f"RM9921{i}", f"PASIEN RETRY {i}",
+            "Poli Saraf", f"uji_retry_diag_{i}", "",
+        ])
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+
+    call_log = {"failed_once": False, "omitted_once": False, "calls": 0}
+
+    def flaky_call_ai_batch(items):
+        call_log["calls"] += 1
+        # First call fails completely (simulates rate-limit 429 / network timeout on a chunk)
+        if not call_log["failed_once"]:
+            call_log["failed_once"] = True
+            raise RuntimeError("Simulated 429 rate limit on chunk")
+        out = {}
+        for pos, it in enumerate(items):
+            # Second call omits the last item (simulates partial LLM response missing an idx)
+            if not call_log["omitted_once"] and len(items) > 1 and pos == len(items) - 1:
+                call_log["omitted_once"] = True
+                continue
+            out[it["idx"]] = {
+                "items": [{"nama": it["teks"], "kode": "M54.5", "deskripsi": "Low back pain"}]
+            }
+        return out, 40
+
+    orig_key = config.settings.AI_API_KEY
+    orig_bs = config.settings.AI_BATCH_SIZE
+    monkeypatch.setattr(config.settings, "AI_API_KEY", "sk-test-flaky-recovery")
+    monkeypatch.setattr(config.settings, "AI_BATCH_SIZE", 4)
+    monkeypatch.setattr(ai_coder, "_call_ai_batch", flaky_call_ai_batch)
+    try:
+        up_res = client.post(
+            "/uploads",
+            data={"source_system": "rekam_medis", "periode": "2026-12", "auto_process": "true"},
+            files={"files": ("GABUNGAN_RETRY_TEST.xlsx", buf.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+            headers=headers,
+        )
+        assert up_res.status_code == 200, up_res.text
+        batch_id = up_res.json()["uploaded"][0]["id"]
+    finally:
+        monkeypatch.setattr(config.settings, "AI_API_KEY", orig_key)
+        monkeypatch.setattr(config.settings, "AI_BATCH_SIZE", orig_bs)
+
+    assert call_log["failed_once"] is True
+    assert call_log["calls"] >= 3  # Initial chunks + recovery pass
+
+    db = SessionLocal()
+    try:
+        for sep in test_seps:
+            mr_r = db.query(MedicalRecordCheck).filter(MedicalRecordCheck.no_sep == sep).first()
+            assert mr_r is not None, f"Missing {sep}"
+            ovr = (mr_r.extracted_metadata or {}).get("koding_override") or {}
+            drows = ovr.get("diagnosa_rows") or []
+            assert len(drows) == 1 and drows[0]["icd10"] == "M54.5" and drows[0]["sumber"] == "ai", (sep, drows)
+            assert (ovr.get("kaidah_kasus_icd10") or {}).get("status_kasus") == "VALID"
+    finally:
+        db.close()
+
+
+def test_ai_error_classification_and_upload_notification_retry(client: TestClient, monkeypatch):
+    import io
+    import httpx
+    import openpyxl
+    from app import config
+    from app.database import SessionLocal
+    from app.models import AiCodingCache, MedicalRecordCheck, UploadBatch
+    from app.services import ai_coder
+
+    # 1. Verify error classification for all 5 AI outage scenarios
+    assert ai_coder.classify_ai_error("HTTP 402: insufficient_quota balance empty")["code"] == "quota_exceeded"
+    assert ai_coder.classify_ai_error("HTTP 401: invalid_api_key")["code"] == "auth_invalid"
+    assert ai_coder.classify_ai_error("HTTP 429: rate limit exceeded")["code"] == "rate_limited"
+    assert ai_coder.classify_ai_error(httpx.ReadTimeout("timed out"))["code"] == "service_down"
+    assert ai_coder.classify_ai_error("HTTP 503: Service Unavailable")["code"] == "service_down"
+    assert ai_coder.classify_ai_error("partial error", failed_terms=2)["code"] == "partial_failure"
+
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+
+    test_sep = "0290R0271226V99301"
+    db = SessionLocal()
+    try:
+        db.query(MedicalRecordCheck).filter(MedicalRecordCheck.no_sep == test_sep).delete(synchronize_session=False)
+        db.query(AiCodingCache).filter(AiCodingCache.teks_kunci.like("%uji_kuota_habis%")).delete(synchronize_session=False)
+        db.commit()
+    finally:
+        db.close()
+    ai_coder.clear_ai_runtime_event(1)
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["No SEP", "Tgl SEP", "No RM", "Nama Pasien", "Poliklinik", "Diagnosa", "Tindakan"])
+    ws.append([test_sep, "2026-12-17", "RM99301", "PASIEN KUOTA HABIS", "Poli Saraf", "uji_kuota_habis_diag", ""])
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+
+    def quota_fail_ai(items):
+        raise ValueError("HTTP 402: insufficient_quota - saldo token habis")
+
+    orig_key = config.settings.AI_API_KEY
+    monkeypatch.setattr(config.settings, "AI_API_KEY", "sk-test-quota")
+    monkeypatch.setattr(ai_coder, "_call_ai_batch", quota_fail_ai)
+    try:
+        # 2. Upload when AI quota is exhausted -> records structured ai_alert & surfaces via /koding/ai-status
+        up_res = client.post(
+            "/uploads",
+            data={"source_system": "rekam_medis", "periode": "2026-12", "auto_process": "true"},
+            files={"files": ("GABUNGAN_QUOTA_TEST.xlsx", buf.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+            headers=headers,
+        )
+        assert up_res.status_code == 200, up_res.text
+        batch_id = up_res.json()["uploaded"][0]["id"]
+
+        st_res = client.get("/koding/ai-status", headers=headers)
+        assert st_res.status_code == 200, st_res.text
+        st = st_res.json()
+        assert st["health_status"] == "error"
+        assert st["last_error"]["code"] == "quota_exceeded"
+        assert st["latest_upload_alert"]["code"] == "quota_exceeded"
+        assert st["latest_upload_alert"]["batch_id"] == batch_id
+
+        # 3. Direct /koding/ai-batch on invalid AI token must NOT return 401 (must not log out app user)
+        monkeypatch.setattr(ai_coder, "_call_ai_batch", lambda items: (_ for _ in ()).throw(ValueError("HTTP 401: invalid_api_key")))
+        err_res = client.post(
+            "/koding/ai-batch",
+            json={"upload_batch_id": batch_id, "overwrite_existing": True},
+            headers=headers,
+        )
+        assert err_res.status_code == 400
+        assert "Tidak Valid" in err_res.json()["detail"]
+
+        # 4. Retry upload batch once AI recovers -> clears ai_alert & restores health_status == "ok"
+        monkeypatch.setattr(
+            ai_coder,
+            "_call_ai_batch",
+            lambda items: (
+                {it["idx"]: {"items": [{"nama": it["teks"], "kode": "M54.5", "deskripsi": "Low back pain"}]} for it in items},
+                30,
+            ),
+        )
+        retry_res = client.post(
+            "/koding/ai-batch",
+            json={"upload_batch_id": batch_id, "overwrite_existing": False},
+            headers=headers,
+        )
+        assert retry_res.status_code == 200, retry_res.text
+        assert retry_res.json()["ai_failed_terms"] == 0
+
+        st_ok = client.get("/koding/ai-status", headers=headers).json()
+        assert st_ok["health_status"] == "ok"
+        assert st_ok["last_error"] is None
+        assert st_ok["latest_upload_alert"] is None
+
+        # 5. Verify /uploads history includes stage_label, elapsed_seconds, and live progress helper
+        from app.services.batch_processor import (
+            clear_live_batch_progress,
+            get_live_batch_progress,
+            set_live_batch_progress,
+        )
+
+        hist_res = client.get("/uploads", headers=headers)
+        assert hist_res.status_code == 200
+        matched_b = next((b for b in hist_res.json()["items"] if b["id"] == batch_id), None)
+        assert matched_b is not None
+        assert matched_b["stage_label"] == "Selesai"
+        assert isinstance(matched_b["elapsed_seconds"], int) and matched_b["elapsed_seconds"] >= 0
+
+        set_live_batch_progress(
+            999999,
+            stage="ai_coding",
+            stage_label="Auto-Koding AI (2/5 batch • 40 istilah)...",
+            progress=87,
+            ai_chunks_done=2,
+            ai_chunks_total=5,
+            ai_terms_total=40,
+        )
+        live_snap = get_live_batch_progress(999999)
+        assert live_snap is not None
+        assert live_snap["progress"] == 87
+        assert live_snap["ai_chunks_done"] == 2 and live_snap["ai_chunks_total"] == 5
+        assert "Auto-Koding AI" in live_snap["stage_label"]
+        clear_live_batch_progress(999999)
+        assert get_live_batch_progress(999999) is None
+    finally:
+        monkeypatch.setattr(config.settings, "AI_API_KEY", orig_key)
+        ai_coder.clear_ai_runtime_event(1)
+
+
+def test_bug_hunt_fixes_cross_system_icd9_microscopic_neonate_and_quota_failfast(client: TestClient, monkeypatch):
+    from types import SimpleNamespace
+    from app import config
+    from app.database import SessionLocal
+    from app.models import AiCodingCache, MedicalRecordCheck
+    from app.services import ai_coder
+    from app.services.coding_helper import is_pregnancy_context
+    from app.services.icd9 import get_icd9_service
+
+    # 1. Cross-system guard: reject ICD-9 codes leaked into ICD-10 and ICD-10 leaked into ICD-9
+    hit_mixed = {
+        "items": [
+            {"nama": "Laparotomi eksplorasi", "kode": "54.11", "deskripsi": "Exploratory laparotomy"},
+            {"nama": "Peritonitis lokal akibat appendisitis perforasi", "kode": "K35.3", "deskripsi": "Acute appendicitis with localized peritonitis"},
+        ]
+    }
+    norm10 = ai_coder._normalize_ai_hit(hit_mixed, "Post laparotomi", sistem="ICD10")
+    assert [x["kode"] for x in norm10] == ["K35.3"]
+
+    norm9 = ai_coder._normalize_ai_hit(
+        {"items": [{"nama": "Appendektomi", "kode": "K35.3"}, {"nama": "Appendektomi", "kode": "47.09"}]},
+        "Appendektomi",
+        sistem="ICD9",
+    )
+    assert [x["kode"] for x in norm9] == ["47.09"]
+
+    # 2. ICD-9-CM 90.0-91.9 shared 4th-digit microscopic examination subcodes validate cleanly
+    svc9 = get_icd9_service()
+    for valid_c in ("90.59", "91.39", "90.71", "90.09", "90.49"):
+        v = svc9.validate_code(valid_c)
+        assert v["valid"] is True and v["status"] == "VALID", (valid_c, v)
+    assert svc9.validate_code("90.10")["valid"] is False
+    assert svc9.validate_code("89.20")["valid"] is False
+
+    # 3. Newborn baby with 'BAYI CUKUP BULAN/ KECIL MASA KEHAMILAN; BAYI LAHIR SC' is NOT pregnant
+    mr_baby = SimpleNamespace(
+        nama_pasien="BY. NY. CONTOH",
+        extracted_metadata={
+            "poli_pdf": "Poli Anak",
+            "pengkajian_medis": {
+                "poli": "Poli Anak",
+                "diagnosis_a": "BAYI BERAT LAHIR RENDAH; BAYI CUKUP BULAN/ KECIL MASA KEHAMILAN; BAYI LAHIR SC",
+            },
+        },
+    )
+    assert is_pregnancy_context(mr_baby, [{"poli": "Poli Anak", "diagnosa": "Bayi cukup bulan dengan kecil masa kehamilan", "icd10": "P05.1"}]) is False
+
+    # 4. Quota exhausted (402) fails fast without running sequential mini-batch recovery loops
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+    seps = [f"0290R0271226V9940{i}" for i in range(5)]
+    db = SessionLocal()
+    try:
+        db.query(MedicalRecordCheck).filter(MedicalRecordCheck.no_sep.in_(seps)).delete(synchronize_session=False)
+        db.query(AiCodingCache).filter(AiCodingCache.teks_kunci.like("%uji_failfast_quota%")).delete(synchronize_session=False)
+        ids = []
+        for i, sep in enumerate(seps):
+            m = MedicalRecordCheck(
+                facility_id=1,
+                periode="2026-12",
+                no_sep=sep,
+                no_rm=f"RM9940{i}",
+                nama_pasien=f"PASIEN FAILFAST {i}",
+                status="Lengkap",
+                extracted_metadata={
+                    "tgl_sep_pdf": "2026-12-17",
+                    "poli_pdf": "Poli Saraf",
+                    "pengkajian_medis": {"poli": "Poli Saraf", "diagnosis_a": f"uji_failfast_quota_{i}", "tindakan": ""},
+                },
+            )
+            db.add(m)
+            db.flush()
+            ids.append(m.id)
+        db.commit()
+    finally:
+        db.close()
+
+    call_count = {"n": 0}
+
+    def fail_quota(items):
+        call_count["n"] += 1
+        raise ValueError("HTTP 402: insufficient_quota")
+
+    orig_key = config.settings.AI_API_KEY
+    orig_bs = config.settings.AI_BATCH_SIZE
+    monkeypatch.setattr(config.settings, "AI_API_KEY", "sk-test-failfast")
+    monkeypatch.setattr(config.settings, "AI_BATCH_SIZE", 4)
+    monkeypatch.setattr(ai_coder, "_call_ai_batch", fail_quota)
+    try:
+        r = client.post(
+            "/koding/ai-batch",
+            json={"check_ids": ids, "overwrite_existing": True, "target_system": "ICD10"},
+            headers=headers,
+        )
+        assert r.status_code == 502
+        assert "Kuota" in r.json()["detail"]
+        # 5 items with batch size 4 -> only 2 initial chunks, 0 wasted recovery loops!
+        assert call_count["n"] == 2
+    finally:
+        monkeypatch.setattr(config.settings, "AI_API_KEY", orig_key)
+        monkeypatch.setattr(config.settings, "AI_BATCH_SIZE", orig_bs)
+        ai_coder.clear_ai_runtime_event(1)
+
+
+def test_koding_quick_filters_and_summary(client):
+    """Quick summary and server-side filters (poli, only_unexported, status_filter) work accurately."""
+    from app.database import SessionLocal
+    from app.models import MedicalRecordCheck
+
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+    test_seps = ["0290R0271226V995101", "0290R0271226V995102", "0290R0271226V995103"]
+    db = SessionLocal()
+    try:
+        db.query(MedicalRecordCheck).filter(MedicalRecordCheck.no_sep.in_(test_seps)).delete(synchronize_session=False)
+        db.add_all([
+            MedicalRecordCheck(
+                facility_id=1,
+                periode="2026-12",
+                no_sep=test_seps[0],
+                no_rm="RM995101",
+                nama_pasien="PASIEN VALID EXPORTED",
+                status="Lengkap",
+                extracted_metadata={
+                    "tgl_sep_pdf": "2026-11-29",
+                    "poli_pdf": "Instalasi Rehab Medik",
+                    "excel_exported_at": "2026-11-29T00:00:00+00:00",
+                    "koding_override": {
+                        "diagnosa_rows": [{"poli": "Instalasi Rehab Medik", "diagnosa": "ASD", "icd10": "F84.0", "icd10_db_status": "exact", "icd10_valid_db": True}],
+                        "tindakan_rows": [{"poli": "Instalasi Rehab Medik", "tindakan": "Terapi Wicara", "icd9": "93.75", "icd9_valid_db": True}],
+                        "kaidah_kasus_icd10": {"status_kasus": "VALID"},
+                        "kaidah_kasus_icd9": {"status_kasus": "VALID"},
+                    },
+                },
+            ),
+            MedicalRecordCheck(
+                facility_id=1,
+                periode="2026-12",
+                no_sep=test_seps[1],
+                no_rm="RM995102",
+                nama_pasien="PASIEN REVIEW UNEXPORTED",
+                status="Lengkap",
+                extracted_metadata={
+                    "tgl_sep_pdf": "2026-11-29",
+                    "poli_pdf": "Instalasi Rehab Medik",
+                    "koding_override": {
+                        "diagnosa_rows": [{"poli": "Instalasi Rehab Medik", "diagnosa": "HNP Lumbal", "icd10": "M51.1", "icd10_db_status": "exact", "icd10_valid_db": True}],
+                        "tindakan_rows": [],
+                        "kaidah_kasus_icd10": {"status_kasus": "DAGGER_ASTERISK_TIDAK_LENGKAP"},
+                    },
+                },
+            ),
+            MedicalRecordCheck(
+                facility_id=1,
+                periode="2026-12",
+                no_sep=test_seps[2],
+                no_rm="RM995103",
+                nama_pasien="PASIEN THT UNEXPORTED",
+                status="Lengkap",
+                extracted_metadata={
+                    "tgl_sep_pdf": "2026-11-29",
+                    "poli_pdf": "Poli THT",
+                    "koding_override": {
+                        "diagnosa_rows": [{"poli": "Poli THT", "diagnosa": "Serumen prop", "icd10": "H61.2", "icd10_db_status": "exact", "icd10_valid_db": True}],
+                        "tindakan_rows": [{"poli": "Poli THT", "tindakan": "Irigasi telinga", "icd9": "96.52", "icd9_valid_db": True}],
+                        "kaidah_kasus_icd10": {"status_kasus": "VALID"},
+                        "kaidah_kasus_icd9": {"status_kasus": "VALID"},
+                    },
+                },
+            ),
+        ])
+        db.commit()
+    finally:
+        db.close()
+
+    try:
+        r_sum = client.get("/koding/quick-summary", headers=headers)
+        assert r_sum.status_code == 200
+        body_sum = r_sum.json()
+        assert body_sum["total"] >= 3
+        assert body_sum["unexported_total"] >= 2
+        assert body_sum["needs_review_total"] >= 1
+        assert "Instalasi Rehab Medik" in body_sum["available_polis"]
+        assert "Poli THT" in body_sum["available_polis"]
+
+        r_poli = client.get(
+            "/koding?tanggal_awal=2026-11-29&tanggal_akhir=2026-11-29&poli=Poli+THT",
+            headers=headers,
+        )
+        assert r_poli.status_code == 200
+        j_poli = r_poli.json()
+        assert [it["no_sep"] for it in j_poli["items"]] == [test_seps[2]]
+        assert "Instalasi Rehab Medik" in j_poli["available_polis"]
+
+        r_rev = client.get(
+            "/koding?tanggal_awal=2026-11-29&tanggal_akhir=2026-11-29&status_filter=needs_review",
+            headers=headers,
+        )
+        assert r_rev.status_code == 200
+        assert [it["no_sep"] for it in r_rev.json()["items"]] == [test_seps[1]]
+
+        r_unexp = client.get(
+            "/koding?tanggal_awal=2026-11-29&tanggal_akhir=2026-11-29&only_unexported=true",
+            headers=headers,
+        )
+        assert r_unexp.status_code == 200
+        unexp_seps = {it["no_sep"] for it in r_unexp.json()["items"]}
+        assert test_seps[1] in unexp_seps and test_seps[2] in unexp_seps
+        assert test_seps[0] not in unexp_seps
+    finally:
+        db = SessionLocal()
+        try:
+            db.query(MedicalRecordCheck).filter(MedicalRecordCheck.no_sep.in_(test_seps)).delete(synchronize_session=False)
+            db.commit()
+        finally:
+            db.close()
+
+
+def test_upload_ai_rejected_hit_retry_malformed_idx_and_empty_code_not_valid(client, monkeypatch):
+    """Verify edge-case pipeline hardening:
+    1) Rejected cross-system AI hit triggers automatic recovery retry (never silently skipped).
+    2) Malformed 'idx' from LLM doesn't crash sibling items in the chunk.
+    3) Empty ICD-10 diagnosis is never falsely marked VALID by Uji Kaidah.
+    4) Glued real-world patterns ('HYPERTHYROIDGRAVE DISEASE', 'motorlbp') split cleanly.
+    """
+    from app import config
+    from app.database import SessionLocal
+    from app.models import AiCodingCache, MedicalRecordCheck
+    from app.services import ai_coder
+    from app.services.coding_helper import split_merged_diagnosa
+
+    # 4. Glued diagnosis splits
+    assert "HYPERTHYROID ; GRAVE DISEASE" == split_merged_diagnosa("HYPERTHYROIDGRAVE DISEASE")
+    assert "stroke infark ganggaun fine motor ; lbp" == split_merged_diagnosa(
+        "stroke infark ganggaun fine motorlbp"
+    )
+
+    # 3. Empty ICD-10 is NEVER falsely stamped VALID by validate_entry_with_who_case_rules
+    fake_entry = {
+        "diagnosa_rows": [
+            {"poli": "Poli THT", "diagnosa": "Post op tympanoplasty AD", "icd10": ""}
+        ],
+        "tindakan_rows": [],
+    }
+    res_empty = ai_coder.validate_entry_with_who_case_rules(fake_entry)
+    assert res_empty is not None
+    assert res_empty["status_kasus"] == "PERLU_REVIEW"
+    assert fake_entry["diagnosa_rows"][0]["icd10_kaidah_status"] == "PERLU_REVIEW"
+
+    # 1. Cross-system rejected AI hit triggers automatic retry & succeeds on recovery
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+    sep_retry = "0290R0271226V996201"
+    db = SessionLocal()
+    try:
+        db.query(MedicalRecordCheck).filter(MedicalRecordCheck.no_sep == sep_retry).delete(synchronize_session=False)
+        db.query(AiCodingCache).filter(AiCodingCache.teks_kunci.like("%uji_cross_retry%")).delete(synchronize_session=False)
+        m = MedicalRecordCheck(
+            facility_id=1,
+            periode="2026-12",
+            no_sep=sep_retry,
+            no_rm="RM996201",
+            nama_pasien="PASIEN CROSS RETRY",
+            status="Lengkap",
+            extracted_metadata={
+                "tgl_sep_pdf": "2026-11-28",
+                "poli_pdf": "Poli Bedah",
+                "pengkajian_medis": {"poli": "Poli Bedah", "diagnosis_a": "uji_cross_retry apendisitis akut", "tindakan": ""},
+            },
+        )
+        db.add(m)
+        db.commit()
+        db.refresh(m)
+        mid = m.id
+    finally:
+        db.close()
+
+    attempts = {"n": 0}
+
+    def flaky_cross_ai(items):
+        attempts["n"] += 1
+        it = items[0]
+        if attempts["n"] == 1:
+            # First attempt returns an ICD-9 procedure code in an ICD-10 slot -> must be rejected & retried!
+            return {it["idx"]: {"kode": "47.09", "deskripsi": "Appendectomy", "items": [{"nama": it["teks"], "kode": "47.09", "deskripsi": "Appendectomy"}]}}, 10
+        return {it["idx"]: {"kode": "K35.8", "deskripsi": "Acute appendicitis, other and unspecified", "items": [{"nama": it["teks"], "kode": "K35.8", "deskripsi": "Acute appendicitis, other and unspecified"}]}}, 12
+
+    orig_key = config.settings.AI_API_KEY
+    monkeypatch.setattr(config.settings, "AI_API_KEY", "sk-test-cross-retry")
+    monkeypatch.setattr(ai_coder, "_call_ai_batch", flaky_cross_ai)
+    try:
+        r = client.post(
+            "/koding/ai-batch",
+            json={"check_id": mid, "overwrite_existing": True, "target_system": "ICD10"},
+            headers=headers,
+        )
+        assert r.status_code == 200
+        body = r.json()
+        assert attempts["n"] == 2
+        assert body["ai_failed_terms"] == 0
+        assert body["icd10_filled"] >= 1
+        r_get = client.get(f"/koding?search={sep_retry}", headers=headers)
+        assert r_get.status_code == 200
+        drows = r_get.json()["items"][0]["diagnosa_rows"]
+        assert drows[0]["icd10"] == "K35.8"
+    finally:
+        monkeypatch.setattr(config.settings, "AI_API_KEY", orig_key)
+        ai_coder.clear_ai_runtime_event(1)
+        db = SessionLocal()
+        try:
+            db.query(MedicalRecordCheck).filter(MedicalRecordCheck.no_sep == sep_retry).delete(synchronize_session=False)
+            db.query(AiCodingCache).filter(AiCodingCache.teks_kunci.like("%uji_cross_retry%")).delete(synchronize_session=False)
+            db.commit()
+        finally:
+            db.close()
+
+
+def test_ai_split_leadterm_dictionary_coding_and_review_ok(client, monkeypatch):
+    """Verify:
+    1) AI returns ONLY split + lead_term + istilah_klinis (NO kode) -> backend resolves codes
+       strictly from official ICD-10+IM and ICD-9-CM dictionaries and saves lead_term.
+    2) Konsul SEP with uncoded diagnosis is coded via AI Split+LeadTerm (not skipped).
+    3) Per-SEP review status (PATCH /{id}/review, POST /review-batch, review_filter) works cleanly.
+    4) POST /koding/ai-test & GET /koding/ai-status report mode='split_leadterm_dictionary'.
+    """
+    from app import config
+    from app.database import SessionLocal
+    from app.models import AiCodingCache, MedicalRecordCheck
+    from app.services import ai_coder
+
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+    sep_lt = "0290R0271226V997301"
+    sep_konsul_gap = "0290R0271226V997302"
+
+    db = SessionLocal()
+    try:
+        db.query(MedicalRecordCheck).filter(
+            MedicalRecordCheck.no_sep.in_([sep_lt, sep_konsul_gap])
+        ).delete(synchronize_session=False)
+        db.query(AiCodingCache).filter(
+            AiCodingCache.teks_kunci.like("%uji_leadterm_only%")
+        ).delete(synchronize_session=False)
+        m1 = MedicalRecordCheck(
+            facility_id=1,
+            periode="2026-12",
+            no_sep=sep_lt,
+            no_rm="RM997301",
+            nama_pasien="PASIEN LEADTERM DICT",
+            status="Lengkap",
+            extracted_metadata={
+                "tgl_sep_pdf": "2025-01-09",
+                "poli_pdf": "Poli THT",
+                "pengkajian_medis": {
+                    "poli": "Poli THT",
+                    "diagnosis_a": "uji_leadterm_only Polip nasal ; GDD",
+                    "tindakan": "uji_leadterm_only Ekstraksi serumen",
+                },
+            },
+        )
+        m2 = MedicalRecordCheck(
+            facility_id=1,
+            periode="2026-12",
+            no_sep=sep_konsul_gap,
+            no_rm="RM997302",
+            nama_pasien="PASIEN KONSUL UNCODED",
+            status="Lengkap",
+            extracted_metadata={
+                "tgl_sep_pdf": "2025-01-09",
+                "poli_pdf": "Poli THT",
+                "koding_override": {
+                    "diagnosa_rows": [
+                        {"poli": "Poli THT", "diagnosa": "uji_leadterm_only Polip nasal", "icd10": ""},
+                        {"poli": "Poli Penyakit Dalam", "diagnosa": "Hipertensi", "icd10": "I10"},
+                    ],
+                    "tindakan_rows": [],
+                },
+            },
+        )
+        db.add_all([m1, m2])
+        db.commit()
+        db.refresh(m1)
+        db.refresh(m2)
+        m1_id, m2_id = m1.id, m2.id
+    finally:
+        db.close()
+
+    def leadterm_only_ai(items):
+        out = {}
+        for it in items:
+            sis = str(it.get("sistem") or "").upper()
+            txt = str(it.get("teks") or "").lower()
+            if sis == "ICD10" and "gdd" in txt:
+                # Notice: ZERO 'kode' field returned by AI — only Split + Lead Term!
+                out[it["idx"]] = {
+                    "items": [
+                        {
+                            "nama": "Polip nasal",
+                            "lead_term": "Polyp",
+                            "modifiers": ["nasal"],
+                            "istilah_klinis": "Nasal polyp",
+                        },
+                        {
+                            "nama": "GDD",
+                            "lead_term": "Delay",
+                            "modifiers": ["developmental", "global"],
+                            "istilah_klinis": "Global developmental delay",
+                        },
+                    ]
+                }
+            elif sis == "ICD10" and "polip" in txt:
+                out[it["idx"]] = {
+                    "items": [
+                        {
+                            "nama": "Polip nasal",
+                            "lead_term": "Polyp",
+                            "modifiers": ["nasal"],
+                            "istilah_klinis": "Nasal polyp",
+                        }
+                    ]
+                }
+            elif sis == "ICD9":
+                out[it["idx"]] = {
+                    "items": [
+                        {
+                            "nama": "Ekstraksi serumen",
+                            "lead_term": "Irrigation",
+                            "modifiers": ["ear", "cerumen"],
+                            "istilah_klinis": "Irrigation of ear canal for impacted cerumen",
+                        }
+                    ]
+                }
+        return out, 25
+
+    orig_key = config.settings.AI_API_KEY
+    monkeypatch.setattr(config.settings, "AI_API_KEY", "sk-test-leadterm")
+    monkeypatch.setattr(ai_coder, "_call_ai_batch", leadterm_only_ai)
+    try:
+        # 4. Health check & status mode
+        r_test = client.post("/koding/ai-test", headers=headers)
+        assert r_test.status_code == 200
+        assert r_test.json()["ok"] is True
+        assert r_test.json()["sample"]["lead_term"] == "Polyp"
+        assert r_test.json()["sample"]["kode"].startswith("J33")
+
+        r_st = client.get("/koding/ai-status", headers=headers)
+        assert r_st.status_code == 200
+        assert r_st.json()["mode"] == "split_leadterm_dictionary"
+
+        # 1 & 2. Run AI batch on both regular SEP and Konsul SEP with empty diagnosis
+        r_ai = client.post(
+            "/koding/ai-batch",
+            json={"check_ids": [m1_id, m2_id], "overwrite_existing": True, "target_system": "ALL"},
+            headers=headers,
+        )
+        assert r_ai.status_code == 200, r_ai.text
+        body_ai = r_ai.json()
+        assert body_ai["ai_failed_terms"] == 0
+        assert body_ai["patients_updated"] == 2
+
+        r_list = client.get(
+            "/koding?tanggal_awal=2025-01-09&tanggal_akhir=2025-01-09",
+            headers=headers,
+        )
+        assert r_list.status_code == 200
+        by_sep = {it["no_sep"]: it for it in r_list.json()["items"]}
+
+        d1 = by_sep[sep_lt]["diagnosa_rows"]
+        assert len(d1) == 2
+        codes_d1 = {r["nama"] if "nama" in r else r["diagnosa"]: r["icd10"] for r in d1}
+        assert codes_d1["Polip nasal"].startswith("J33")
+        assert codes_d1["GDD"] == "F88"
+        assert any(r.get("icd10_lead_term") == "Polyp" for r in d1)
+        t1 = by_sep[sep_lt]["tindakan_rows"]
+        assert any(r["icd9"] == "96.52" and r.get("icd9_lead_term") == "Irrigation" for r in t1)
+
+        # Konsul SEP's uncoded diagnosis was filled while existing I10 stayed intact
+        d2 = by_sep[sep_konsul_gap]["diagnosa_rows"]
+        assert any(r["icd10"].startswith("J33") for r in d2)
+        assert any(r["icd10"] == "I10" for r in d2)
+
+        # 3. Review status 2A: toggle single SEP + filter + batch toggle
+        r_rev1 = client.patch(
+            f"/koding/{m1_id}/review",
+            json={"reviewed": True},
+            headers=headers,
+        )
+        assert r_rev1.status_code == 200
+        assert r_rev1.json()["is_reviewed"] is True
+        assert r_rev1.json()["reviewed_by"]
+
+        r_only_rev = client.get(
+            "/koding?tanggal_awal=2025-01-09&tanggal_akhir=2025-01-09&review_filter=reviewed",
+            headers=headers,
+        )
+        assert [it["no_sep"] for it in r_only_rev.json()["items"]] == [sep_lt]
+        assert r_only_rev.json()["reviewed_total"] == 1
+        assert r_only_rev.json()["unreviewed_total"] == 1
+
+        r_only_unrev = client.get(
+            "/koding?tanggal_awal=2025-01-09&tanggal_akhir=2025-01-09&review_filter=unreviewed",
+            headers=headers,
+        )
+        assert [it["no_sep"] for it in r_only_unrev.json()["items"]] == [sep_konsul_gap]
+
+        r_batch_rev = client.post(
+            "/koding/review-batch",
+            json={"check_ids": [m2_id], "reviewed": True},
+            headers=headers,
+        )
+        assert r_batch_rev.status_code == 200
+        assert r_batch_rev.json()["updated"] == 1
+    finally:
+        monkeypatch.setattr(config.settings, "AI_API_KEY", orig_key)
+        ai_coder.clear_ai_runtime_event(1)
+        db = SessionLocal()
+        try:
+            db.query(MedicalRecordCheck).filter(
+                MedicalRecordCheck.no_sep.in_([sep_lt, sep_konsul_gap])
+            ).delete(synchronize_session=False)
+            db.query(AiCodingCache).filter(
+                AiCodingCache.teks_kunci.like("%uji_leadterm_only%")
+            ).delete(synchronize_session=False)
+            db.commit()
+        finally:
+            db.close()
+
+
+def test_rollback_single_upload_batch_isolated(client):
+    """9A: DELETE /uploads/{batch_id} deletes ONLY rows from that batch and blocks in-progress batches."""
+    from app.database import SessionLocal
+    from app.models import MedicalRecordCheck, UploadBatch
+
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+    seps_a = ["0290R0271226V998401", "0290R0271226V998402"]
+    sep_b = "0290R0271226V998403"
+
+    db = SessionLocal()
+    try:
+        db.query(MedicalRecordCheck).filter(
+            MedicalRecordCheck.no_sep.in_(seps_a + [sep_b])
+        ).delete(synchronize_session=False)
+        ba = UploadBatch(
+            facility_id=1,
+            user_id=1,
+            filename="salah_upload_test.xlsx",
+            file_type="excel",
+            source_system="rekam_medis",
+            periode="2025-01",
+            file_size=1234,
+            encrypted_path="",
+            status="diproses",
+            progress=50,
+            total_rows=2,
+            success_rows=2,
+            error_rows=0,
+        )
+        bb = UploadBatch(
+            facility_id=1,
+            user_id=1,
+            filename="benar_upload_test.xlsx",
+            file_type="excel",
+            source_system="rekam_medis",
+            periode="2025-01",
+            file_size=1234,
+            encrypted_path="",
+            status="selesai",
+            progress=100,
+            total_rows=1,
+            success_rows=1,
+            error_rows=0,
+        )
+        db.add_all([ba, bb])
+        db.flush()
+        ba_id, bb_id = ba.id, bb.id
+        db.add_all([
+            MedicalRecordCheck(
+                facility_id=1,
+                upload_batch_id=ba_id,
+                periode="2025-01",
+                no_sep=seps_a[0],
+                no_rm="RM998401",
+                nama_pasien="PASIEN BATCH A1",
+                status="Lengkap",
+            ),
+            MedicalRecordCheck(
+                facility_id=1,
+                upload_batch_id=ba_id,
+                periode="2025-01",
+                no_sep=seps_a[1],
+                no_rm="RM998402",
+                nama_pasien="PASIEN BATCH A2",
+                status="Lengkap",
+            ),
+            MedicalRecordCheck(
+                facility_id=1,
+                upload_batch_id=bb_id,
+                periode="2025-01",
+                no_sep=sep_b,
+                no_rm="RM998403",
+                nama_pasien="PASIEN BATCH B1",
+                status="Lengkap",
+            ),
+        ])
+        db.commit()
+    finally:
+        db.close()
+
+    try:
+        # In-progress batch cannot be rolled back (409)
+        r_busy = client.delete(f"/uploads/{ba_id}", headers=headers)
+        assert r_busy.status_code == 409
+
+        # Mark Batch A finished, then rollback ONLY Batch A
+        db = SessionLocal()
+        try:
+            ba_row = db.query(UploadBatch).filter(UploadBatch.id == ba_id).first()
+            ba_row.status = "selesai"
+            ba_row.progress = 100
+            db.commit()
+        finally:
+            db.close()
+
+        r_del = client.delete(f"/uploads/{ba_id}", headers=headers)
+        assert r_del.status_code == 200, r_del.text
+        body = r_del.json()
+        assert body["batch_id"] == ba_id
+        assert body["deleted_rows"]["medical_records"] == 2
+        assert body["total_deleted_rows"] == 2
+
+        # Batch A and its MRs are gone; Batch B and its MR remain untouched
+        db = SessionLocal()
+        try:
+            assert db.query(UploadBatch).filter(UploadBatch.id == ba_id).first() is None
+            assert db.query(MedicalRecordCheck).filter(MedicalRecordCheck.no_sep.in_(seps_a)).count() == 0
+            assert db.query(UploadBatch).filter(UploadBatch.id == bb_id).first() is not None
+            assert db.query(MedicalRecordCheck).filter(MedicalRecordCheck.no_sep == sep_b).count() == 1
+        finally:
+            db.close()
+    finally:
+        db = SessionLocal()
+        try:
+            db.query(MedicalRecordCheck).filter(
+                MedicalRecordCheck.no_sep.in_(seps_a + [sep_b])
+            ).delete(synchronize_session=False)
+            db.query(UploadBatch).filter(UploadBatch.id.in_([ba_id, bb_id])).delete(synchronize_session=False)
+            db.commit()
+        finally:
+            db.close()
+
+
+def test_non_pdf_excel_mode_no_false_pdf_warnings_and_clean_pnd003(client: TestClient):
+    from app.database import SessionLocal
+    from app.models import DocumentMatch, EklaimClaim, MedicalRecordCheck, ValidationResult, VclaimVisit
+
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+    per = "2025-02"
+    seps = [
+        "0290R0270225V990101",
+        "0290R0270225V990102",
+        "0290R0270225V990103",
+    ]
+    db = SessionLocal()
+    try:
+        for model in (ValidationResult, DocumentMatch, EklaimClaim, VclaimVisit, MedicalRecordCheck):
+            db.query(model).filter(model.periode == per).delete(synchronize_session=False)
+
+        # 1. Complete Excel-extracted RM with Indonesian free-text diagnosis & coded koding_override + consultation-only tindakan
+        db.add(
+            EklaimClaim(
+                facility_id=1,
+                periode=per,
+                no_sep=seps[0],
+                no_rm="RM990101",
+                nama_pasien="PASIEN EXCEL BERSIH",
+                jenis_rawat="RJ",
+                tgl_masuk="2025-02-10",
+                tgl_pulang="2025-02-10",
+                icd10_utama="M51.2",
+                icd10_sekunder=["M47.86"],
+                icd9_prosedur=[],
+                kode_inacbg="Q-5-44-0",
+                tarif_inacbg=250000,
+                tarif_rs=240000,
+                dpjp="dr. Rehab, Sp.KFR",
+            )
+        )
+        db.add(
+            VclaimVisit(
+                facility_id=1,
+                periode=per,
+                no_sep=seps[0],
+                no_rm="RM990101",
+                nama_pasien="PASIEN EXCEL BERSIH",
+                tgl_sep="2025-02-10",
+                diagnosa_awal="M51.2",
+                dpjp="dr. Rehab, Sp.KFR",
+            )
+        )
+        db.add(
+            MedicalRecordCheck(
+                facility_id=1,
+                periode=per,
+                no_sep=seps[0],
+                no_rm="RM990101",
+                nama_pasien="PASIEN EXCEL BERSIH",
+                status="Lengkap",
+                anamnesis_ok=True,
+                pemeriksaan_fisik_ok=True,
+                diagnosis_ok=True,
+                rencana_terapi_ok=True,
+                komponen_kurang=[],
+                extracted_metadata={
+                    "source_type": "excel_gabungan",
+                    "tgl_sep_pdf": "2025-02-10",
+                    "diagnosa_sep_pdf": "M51.2",
+                    "diagnosa_pengkajian_pdf": "HNP Lumbal ; Spondilosis Lumbal",
+                    "tindakan_pdf": "Konsul Dokter Rawat Jalan Dengan Rujukan (Spesialis)",
+                    "koding_override": {
+                        "diagnosa_rows": [
+                            {"poli": "Rehab Medik", "diagnosa": "HNP Lumbal", "icd10": "M51.2"},
+                            {"poli": "Rehab Medik", "diagnosa": "Spondilosis Lumbal", "icd10": "M47.86"},
+                        ],
+                        "tindakan_rows": [
+                            {"poli": "Rehab Medik", "tindakan": "Konsul Dokter Spesialis", "icd9": "89.07"},
+                        ],
+                    },
+                },
+            )
+        )
+
+        # 2. Claim in Excel-only period without MR row -> NO false "PDF belum diunggah" discrepancy
+        db.add(
+            EklaimClaim(
+                facility_id=1,
+                periode=per,
+                no_sep=seps[1],
+                no_rm="RM990102",
+                nama_pasien="PASIEN TANPA PDF EXCEL MODE",
+                jenis_rawat="RJ",
+                tgl_masuk="2025-02-11",
+                tgl_pulang="2025-02-11",
+                icd10_utama="I10",
+                icd10_sekunder=[],
+                icd9_prosedur=[],
+                kode_inacbg="Q-5-44-0",
+                tarif_inacbg=200000,
+                tarif_rs=180000,
+                dpjp="dr. Dalam, Sp.PD",
+            )
+        )
+        db.add(
+            VclaimVisit(
+                facility_id=1,
+                periode=per,
+                no_sep=seps[1],
+                no_rm="RM990102",
+                nama_pasien="PASIEN TANPA PDF EXCEL MODE",
+                tgl_sep="2025-02-11",
+                diagnosa_awal="I10",
+                dpjp="dr. Dalam, Sp.PD",
+            )
+        )
+
+        # 3. Incomplete clinical Excel RM -> MUST still trigger PND-003 with RM Excel Ekstrak label
+        db.add(
+            EklaimClaim(
+                facility_id=1,
+                periode=per,
+                no_sep=seps[2],
+                no_rm="RM990103",
+                nama_pasien="PASIEN EXCEL KURANG SOAP",
+                jenis_rawat="RJ",
+                tgl_masuk="2025-02-12",
+                tgl_pulang="2025-02-12",
+                icd10_utama="I10",
+                icd10_sekunder=[],
+                icd9_prosedur=[],
+                kode_inacbg="Q-5-44-0",
+                tarif_inacbg=200000,
+                tarif_rs=180000,
+                dpjp="dr. Dalam, Sp.PD",
+            )
+        )
+        db.add(
+            VclaimVisit(
+                facility_id=1,
+                periode=per,
+                no_sep=seps[2],
+                no_rm="RM990103",
+                nama_pasien="PASIEN EXCEL KURANG SOAP",
+                tgl_sep="2025-02-12",
+                diagnosa_awal="I10",
+                dpjp="dr. Dalam, Sp.PD",
+            )
+        )
+        db.add(
+            MedicalRecordCheck(
+                facility_id=1,
+                periode=per,
+                no_sep=seps[2],
+                no_rm="RM990103",
+                nama_pasien="PASIEN EXCEL KURANG SOAP",
+                status="Tidak Lengkap",
+                anamnesis_ok=False,
+                pemeriksaan_fisik_ok=True,
+                diagnosis_ok=True,
+                rencana_terapi_ok=True,
+                komponen_kurang=["Anamnesis / Keluhan Utama (S)"],
+                extracted_metadata={
+                    "source_type": "excel_gabungan",
+                    "tgl_sep_pdf": "2025-02-12",
+                    "diagnosa_sep_pdf": "I10",
+                    "diagnosa_pengkajian_pdf": "Hipertensi",
+                    "koding_override": {
+                        "diagnosa_rows": [{"poli": "Penyakit Dalam", "diagnosa": "Hipertensi", "icd10": "I10"}],
+                        "tindakan_rows": [],
+                    },
+                },
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    try:
+        run_res = client.post("/validations/run", json={"periode": per}, headers=headers)
+        assert run_res.status_code == 200, run_res.text
+
+        dm_res = client.get(f"/document-matches?periode={per}", headers=headers)
+        assert dm_res.status_code == 200, dm_res.text
+        dm_by_sep = {it["no_sep"]: it for it in dm_res.json()["items"]}
+
+        assert dm_by_sep[seps[0]]["status_kesesuaian"] == "Sesuai"
+        assert dm_by_sep[seps[0]]["resume_medis_data"]["source_type"] == "excel_gabungan"
+        assert dm_by_sep[seps[0]]["discrepancies"] == []
+
+        assert dm_by_sep[seps[1]]["status_kesesuaian"] == "Sesuai"
+        assert not any(
+            d.get("field") == "Berkas PDF Rekam Medis" for d in dm_by_sep[seps[1]]["discrepancies"]
+        )
+
+        assert dm_by_sep[seps[2]]["status_kesesuaian"] == "Tidak Sesuai"
+
+        pnd_res = client.get(
+            f"/validations/indikasi-pending?periode={per}&kode_aturan=PND-003",
+            headers=headers,
+        )
+        assert pnd_res.status_code == 200, pnd_res.text
+        pnd_by_sep = {it["no_sep"]: it for it in pnd_res.json()["items"]}
+        assert seps[0] not in pnd_by_sep
+        assert seps[1] not in pnd_by_sep
+        assert seps[2] in pnd_by_sep
+        assert "RM Excel Ekstrak" in pnd_by_sep[seps[2]]["pesan"]
+    finally:
+        db = SessionLocal()
+        try:
+            for model in (ValidationResult, DocumentMatch, EklaimClaim, VclaimVisit, MedicalRecordCheck):
+                db.query(model).filter(model.periode == per).delete(synchronize_session=False)
+            db.commit()
+        finally:
+            db.close()
+
+
+def test_underklaim_cc_mcc_severity_upgrade_uk006_and_bulk_status_ux(client: TestClient):
+    from app.database import SessionLocal
+    from app.models import DocumentMatch, EklaimClaim, MedicalRecordCheck, ValidationResult
+
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+    per = "2025-03"
+    seps = [
+        "0290R0270325V990201",
+        "0290R0270325V990202",
+        "0290R0270325V990203",
+    ]
+    db = SessionLocal()
+    try:
+        for model in (ValidationResult, DocumentMatch, EklaimClaim, MedicalRecordCheck):
+            db.query(model).filter(model.periode == per).delete(synchronize_session=False)
+
+        # 1. RI Severity I missing CC codes (D64.9 Anemia + E87.6 Hipokalemia) -> UK-006 potensi II
+        db.add(
+            EklaimClaim(
+                facility_id=1,
+                periode=per,
+                no_sep=seps[0],
+                no_rm="RM990201",
+                nama_pasien="PASIEN POTENSI SEV II",
+                jenis_rawat="RI",
+                severity_level="I",
+                kode_inacbg="J-4-16-I",
+                tgl_masuk="2025-03-05",
+                tgl_pulang="2025-03-09",
+                icd10_utama="J18.9",
+                icd10_sekunder=[],
+                tarif_inacbg=3500000,
+                tarif_rs=5200000,
+                dpjp="dr. Paru, Sp.P",
+            )
+        )
+        db.add(
+            MedicalRecordCheck(
+                facility_id=1,
+                periode=per,
+                no_sep=seps[0],
+                no_rm="RM990201",
+                nama_pasien="PASIEN POTENSI SEV II",
+                status="Lengkap",
+                extracted_metadata={
+                    "source_type": "excel_gabungan",
+                    "tgl_sep_pdf": "2025-03-05",
+                    "koding_override": {
+                        "diagnosa_rows": [
+                            {"poli": "Paru", "diagnosa": "Pneumonia", "icd10": "J18.9", "icd10_valid_db": True},
+                            {"poli": "Paru", "diagnosa": "Anemia", "icd10": "D64.9", "icd10_valid_db": True},
+                            {"poli": "Paru", "diagnosa": "Hipokalemia", "icd10": "E87.6", "icd10_valid_db": True},
+                        ],
+                        "tindakan_rows": [],
+                    },
+                },
+            )
+        )
+
+        # 2. RI Severity II missing MCC code (A41.9 Sepsis) -> UK-006 potensi III
+        db.add(
+            EklaimClaim(
+                facility_id=1,
+                periode=per,
+                no_sep=seps[1],
+                no_rm="RM990202",
+                nama_pasien="PASIEN POTENSI SEV III",
+                jenis_rawat="RI",
+                severity_level="II",
+                kode_inacbg="E-4-10-II",
+                tgl_masuk="2025-03-06",
+                tgl_pulang="2025-03-12",
+                icd10_utama="E11.5",
+                icd10_sekunder=["D64.9"],
+                tarif_inacbg=6500000,
+                tarif_rs=9800000,
+                dpjp="dr. Dalam, Sp.PD",
+            )
+        )
+        db.add(
+            MedicalRecordCheck(
+                facility_id=1,
+                periode=per,
+                no_sep=seps[1],
+                no_rm="RM990202",
+                nama_pasien="PASIEN POTENSI SEV III",
+                status="Lengkap",
+                extracted_metadata={
+                    "source_type": "excel_gabungan",
+                    "tgl_sep_pdf": "2025-03-06",
+                    "koding_override": {
+                        "diagnosa_rows": [
+                            {"poli": "Penyakit Dalam", "diagnosa": "DM Ulkus", "icd10": "E11.5", "icd10_valid_db": True},
+                            {"poli": "Penyakit Dalam", "diagnosa": "Sepsis", "icd10": "A41.9", "icd10_valid_db": True},
+                        ],
+                        "tindakan_rows": [],
+                    },
+                },
+            )
+        )
+
+        # 3. RI Severity I where CC code D64.9 is ALREADY in E-Klaim -> NO UK-006
+        db.add(
+            EklaimClaim(
+                facility_id=1,
+                periode=per,
+                no_sep=seps[2],
+                no_rm="RM990203",
+                nama_pasien="PASIEN SUDAH LENGKAP CC",
+                jenis_rawat="RI",
+                severity_level="I",
+                kode_inacbg="J-4-16-I",
+                tgl_masuk="2025-03-07",
+                tgl_pulang="2025-03-10",
+                icd10_utama="J18.9",
+                icd10_sekunder=["D64.9"],
+                tarif_inacbg=3500000,
+                tarif_rs=3400000,
+                dpjp="dr. Paru, Sp.P",
+            )
+        )
+        db.add(
+            MedicalRecordCheck(
+                facility_id=1,
+                periode=per,
+                no_sep=seps[2],
+                no_rm="RM990203",
+                nama_pasien="PASIEN SUDAH LENGKAP CC",
+                status="Lengkap",
+                extracted_metadata={
+                    "source_type": "excel_gabungan",
+                    "tgl_sep_pdf": "2025-03-07",
+                    "koding_override": {
+                        "diagnosa_rows": [
+                            {"poli": "Paru", "diagnosa": "Pneumonia", "icd10": "J18.9", "icd10_valid_db": True},
+                            {"poli": "Paru", "diagnosa": "Anemia", "icd10": "D64.9", "icd10_valid_db": True},
+                        ],
+                        "tindakan_rows": [],
+                    },
+                },
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    try:
+        run_res = client.post(
+            "/validations/run",
+            json={"periode": per, "categories": ["underklaim"]},
+            headers=headers,
+        )
+        assert run_res.status_code == 200, run_res.text
+
+        # Filter specifically by kode_aturan=UK-006 and status_tindak_lanjut=belum_selesai (12A)
+        uk_res = client.get(
+            f"/validations/underklaim?periode={per}&kode_aturan=UK-006&status_tindak_lanjut=belum_selesai",
+            headers=headers,
+        )
+        assert uk_res.status_code == 200, uk_res.text
+        items = uk_res.json()["items"]
+        by_sep = {x["no_sep"]: x for x in items}
+        assert seps[0] in by_sep
+        assert seps[1] in by_sep
+        assert seps[2] not in by_sep
+
+        m0 = by_sep[seps[0]]["metadata_json"]
+        assert m0["severity_saat_ini"] == "I"
+        assert m0["potensi_severity"] == "II"
+        assert {h["kode"] for h in m0["missing_cc"]} == {"D64.9", "E87.6"}
+
+        m1 = by_sep[seps[1]]["metadata_json"]
+        assert m1["severity_saat_ini"] == "II"
+        assert m1["potensi_severity"] == "III"
+        assert {h["kode"] for h in m1["missing_mcc"]} == {"A41.9"}
+
+        # Quick summary endpoint (12A)
+        qs_res = client.get("/validations/underklaim/quick-summary", headers=headers)
+        assert qs_res.status_code == 200, qs_res.text
+        qs_body = qs_res.json()
+        assert qs_body["belum_ditindaklanjuti"] >= 2
+        assert any(r["kode_aturan"] == "UK-006" and r["count"] >= 2 for r in qs_body["by_rule"])
+
+        # Bulk status update endpoint (12A)
+        ids_to_fix = [by_sep[seps[0]]["id"], by_sep[seps[1]]["id"]]
+        bulk_res = client.post(
+            "/validations/results/bulk-status",
+            json={"ids": ids_to_fix, "status_tindak_lanjut": "diperbaiki"},
+            headers=headers,
+        )
+        assert bulk_res.status_code == 200, bulk_res.text
+        assert bulk_res.json()["updated"] == 2
+
+        after_res = client.get(
+            f"/validations/underklaim?periode={per}&kode_aturan=UK-006&status_tindak_lanjut=belum_selesai",
+            headers=headers,
+        )
+        assert after_res.status_code == 200
+        assert after_res.json()["total"] == 0
+    finally:
+        db = SessionLocal()
+        try:
+            for model in (ValidationResult, DocumentMatch, EklaimClaim, MedicalRecordCheck):
+                db.query(model).filter(model.periode == per).delete(synchronize_session=False)
+            db.commit()
+        finally:
+            db.close()
+
+
+def test_laporan_tindakan_ai_leadterm_icd9_dictionary_resolution(client: TestClient, monkeypatch):
+    from app.config import settings
+    from app.database import SessionLocal
+    from app.models import AiCodingCache, DocumentMatch, EklaimClaim, LaporanTindakan, ValidationResult
+    from app.services import ai_coder
+
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+    per = "2025-04"
+    sep = "0290R0270425V990301"
+
+    db = SessionLocal()
+    try:
+        for model in (ValidationResult, DocumentMatch, LaporanTindakan, EklaimClaim):
+            db.query(model).filter(model.periode == per).delete(synchronize_session=False)
+        db.query(AiCodingCache).filter(
+            AiCodingCache.teks_kunci.like("%irigasi serumen telinga kanan khusus%")
+        ).delete(synchronize_session=False)
+
+        db.add(
+            EklaimClaim(
+                facility_id=1,
+                periode=per,
+                no_sep=sep,
+                no_rm="RM990301",
+                nama_pasien="PASIEN TINDAKAN AI",
+                jenis_rawat="RJ",
+                tgl_masuk="2025-04-15",
+                tgl_pulang="2025-04-15",
+                icd10_utama="H61.2",
+                icd9_prosedur=[],
+                kode_inacbg="Q-5-44-0",
+                tarif_inacbg=190000,
+                tarif_rs=210000,
+                dpjp="dr. THT, Sp.THT-KL",
+            )
+        )
+        db.add(
+            LaporanTindakan(
+                facility_id=1,
+                periode=per,
+                no_sep=sep,
+                no_rm="RM990301",
+                nama_pasien="PASIEN TINDAKAN AI",
+                tgl_masuk="2025-04-15",
+                tgl_keluar="2025-04-15",
+                unit_ruang="POLI THT",
+                dokter="dr. THT, Sp.THT-KL",
+                total_tarif=150000,
+                tindakan_items=[
+                    {
+                        "tindakan": "Irigasi Serumen Telinga Kanan Khusus",
+                        "tarif": 150000,
+                        "unit_ruang": "POLI THT",
+                        "dokter": "dr. THT, Sp.THT-KL",
+                        "expected_icd9": [],
+                        "deskripsi_icd9": "",
+                    }
+                ],
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    # AI returns ONLY Split + Lead Term (NO code invented); system resolves 96.52 strictly from official icd9.db
+    monkeypatch.setattr(settings, "AI_API_KEY", "test-key-active")
+
+    def fake_ai_leadterm_only(items):
+        return {
+            it["idx"]: {
+                "items": [
+                    {
+                        "nama": it["teks"],
+                        "lead_term": "Irrigation",
+                        "modifiers": ["ear", "canal"],
+                        "istilah_klinis": "Irrigation of ear canal",
+                    }
+                ]
+            }
+            for it in items
+        }, 42
+
+    monkeypatch.setattr(ai_coder, "_call_ai_batch", fake_ai_leadterm_only)
+
+    try:
+        res = client.post(
+            "/validations/underklaim/tindakan-match/ai-resolve",
+            json={"periode": per, "overwrite_existing": False},
+            headers=headers,
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["records_updated"] == 1
+        assert body["items_resolved"] == 1
+
+        match_res = client.get(
+            f"/validations/underklaim/tindakan-match?periode={per}",
+            headers=headers,
+        )
+        assert match_res.status_code == 200, match_res.text
+        m_body = match_res.json()
+        assert m_body["total"] == 1
+        row = m_body["items"][0]
+        assert row["status_icd9"] == "belum_terkoding"
+        t_it = row["tindakan_items"][0]
+        assert "96.52" in t_it["expected_icd9"]
+        assert t_it["lead_term"] == "Irrigation"
+        assert t_it["sumber_icd9"] == "ai_kamus"
+    finally:
+        db = SessionLocal()
+        try:
+            for model in (ValidationResult, DocumentMatch, LaporanTindakan, EklaimClaim):
+                db.query(model).filter(model.periode == per).delete(synchronize_session=False)
+            db.query(AiCodingCache).filter(
+                AiCodingCache.teks_kunci.like("%irigasi serumen telinga kanan khusus%")
+            ).delete(synchronize_session=False)
+            db.commit()
+        finally:
+            db.close()
+
+
+
+
+
+
+
 
 
 

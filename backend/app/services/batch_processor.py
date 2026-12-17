@@ -1,7 +1,9 @@
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import threading
+import time
 from types import SimpleNamespace
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -33,6 +35,69 @@ from app.services.parsers import (
     parse_vclaim_meninggal_excel,
 )
 from app.services.validator import rebuild_document_matches, run_all_validations
+
+
+_LIVE_PROGRESS_LOCK = threading.Lock()
+_LIVE_BATCH_PROGRESS: Dict[int, Dict[str, Any]] = {}
+
+
+def set_live_batch_progress(
+    batch_id: int,
+    *,
+    stage: str,
+    stage_label: str,
+    progress: int,
+    ai_chunks_done: Optional[int] = None,
+    ai_chunks_total: Optional[int] = None,
+    ai_terms_total: Optional[int] = None,
+) -> None:
+    """Track live in-memory stage & AI chunk progress without SQLite lock contention."""
+    now_ts = time.monotonic()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _LIVE_PROGRESS_LOCK:
+        cur = _LIVE_BATCH_PROGRESS.get(batch_id) or {
+            "started_monotonic": now_ts,
+            "started_at": now_iso,
+        }
+        cur["stage"] = stage
+        cur["stage_label"] = stage_label
+        cur["progress"] = max(int(cur.get("progress") or 0), int(progress))
+        if ai_chunks_done is not None:
+            cur["ai_chunks_done"] = int(ai_chunks_done)
+        if ai_chunks_total is not None:
+            cur["ai_chunks_total"] = int(ai_chunks_total)
+        if ai_terms_total is not None:
+            cur["ai_terms_total"] = int(ai_terms_total)
+        cur["updated_at"] = now_iso
+        _LIVE_BATCH_PROGRESS[batch_id] = cur
+
+
+def get_live_batch_progress(batch_id: int) -> Optional[Dict[str, Any]]:
+    with _LIVE_PROGRESS_LOCK:
+        cur = _LIVE_BATCH_PROGRESS.get(batch_id)
+        if not cur:
+            return None
+        elapsed = max(0, int(round(time.monotonic() - float(cur.get("started_monotonic") or time.monotonic()))))
+        return {
+            "stage": cur.get("stage") or "",
+            "stage_label": cur.get("stage_label") or "",
+            "progress": int(cur.get("progress") or 0),
+            "ai_chunks_done": cur.get("ai_chunks_done"),
+            "ai_chunks_total": cur.get("ai_chunks_total"),
+            "ai_terms_total": cur.get("ai_terms_total"),
+            "elapsed_seconds": elapsed,
+            "started_at": cur.get("started_at"),
+            "updated_at": cur.get("updated_at"),
+        }
+
+
+def clear_live_batch_progress(batch_id: int) -> Optional[int]:
+    """Remove live progress entry and return total elapsed seconds if tracked."""
+    with _LIVE_PROGRESS_LOCK:
+        cur = _LIVE_BATCH_PROGRESS.pop(batch_id, None)
+        if not cur:
+            return None
+        return max(0, int(round(time.monotonic() - float(cur.get("started_monotonic") or time.monotonic()))))
 
 
 def _deduplicate_by_sep(rows: List[dict]) -> Tuple[List[dict], int]:
@@ -297,40 +362,238 @@ def _finalize_upload_batch(
     """
     batch.progress = 82
     db.commit()
+    set_live_batch_progress(
+        batch.id,
+        stage="preparing_ai",
+        stage_label="Menyiapkan pemecahan diagnosa & Auto-Koding AI...",
+        progress=82,
+    )
 
     if run_ai and (batch.source_system == "rekam_medis" or batch.file_type == "pdf"):
         from app.services.ai_coder import (
+            classify_ai_error,
+            clear_ai_runtime_event,
+            record_ai_runtime_event,
             run_ai_batch_coding,
             validate_upload_batch_with_who,
         )
 
         ai_ran = False
-        if settings.AI_API_KEY:
+        if not settings.AI_API_KEY:
+            alert_unconf = classify_ai_error("AI_API_KEY belum dikonfigurasi")
+            mapping_meta = dict(batch.column_mapping or {})
+            mapping_meta["ai_warning"] = f"{alert_unconf['title']}: {alert_unconf['message']}"
+            mapping_meta["ai_alert"] = {
+                **alert_unconf,
+                "batch_id": batch.id,
+                "filename": batch.filename,
+            }
+            batch.column_mapping = mapping_meta
+            flag_modified(batch, "column_mapping")
+            record_ai_runtime_event(
+                batch.facility_id,
+                status="error",
+                alert=mapping_meta["ai_alert"],
+                source="upload",
+            )
+        else:
             batch.progress = 85
             db.commit()
-            try:
-                ai_res = run_ai_batch_coding(
-                    db,
-                    facility_id=batch.facility_id,
-                    upload_batch_id=batch.id,
-                    overwrite_existing=True,
+            set_live_batch_progress(
+                batch.id,
+                stage="ai_coding",
+                stage_label="Menjalankan Auto-Koding AI...",
+                progress=85,
+            )
+
+            def _on_ai_progress(done_c: int, tot_c: int, tot_t: int, label: str) -> None:
+                pct = 85
+                if tot_c > 0:
+                    pct = 85 + min(4, int((done_c / tot_c) * 4))
+                set_live_batch_progress(
+                    batch.id,
+                    stage="ai_coding",
+                    stage_label=label,
+                    progress=pct,
+                    ai_chunks_done=done_c,
+                    ai_chunks_total=tot_c,
+                    ai_terms_total=tot_t,
                 )
+
+            ai_res = None
+            last_ai_exc = None
+            for ai_attempt in range(2):
+                try:
+                    ai_res = run_ai_batch_coding(
+                        db,
+                        facility_id=batch.facility_id,
+                        upload_batch_id=batch.id,
+                        overwrite_existing=True,
+                        progress_callback=_on_ai_progress,
+                    )
+                    ai_ran = True
+                    break
+                except Exception as ai_exc:
+                    last_ai_exc = ai_exc
+                    db.rollback()
+                    batch = db.query(UploadBatch).filter(UploadBatch.id == batch.id).first() or batch
+                    if classify_ai_error(ai_exc).get("code") in {"quota_exceeded", "auth_invalid", "unconfigured"}:
+                        break
+                    set_live_batch_progress(
+                        batch.id,
+                        stage="ai_recovery",
+                        stage_label="Mengulang koneksi Auto-Koding AI...",
+                        progress=85,
+                    )
+            if ai_ran and ai_res is not None:
+                # Verify if any non-konsul SEP in this upload batch still has uncoded/unsplit
+                # diagnoses or uncoded non-rehab procedures (e.g. partial API glitch) and run
+                # one targeted recovery pass — unless AI already failed with a hard quota/auth error.
+                from app.services.ai_coder import _is_merged_or_unsplit_text
+                from app.services.coding_helper import build_koding_entry, is_rehab_context_text
+
+                first_alert_code = str((ai_res.get("ai_alert") or {}).get("code") or "")
+                is_fatal_ai_err = first_alert_code in {"quota_exceeded", "auth_invalid", "unconfigured"}
+
+                def _find_missed_mr_ids() -> List[int]:
+                    out_missed: List[int] = []
+                    batch_mrs_check = (
+                        db.query(MedicalRecordCheck)
+                        .filter(
+                            MedicalRecordCheck.facility_id == batch.facility_id,
+                            MedicalRecordCheck.upload_batch_id == batch.id,
+                        )
+                        .all()
+                    )
+                    for mr_c in batch_mrs_check:
+                        ent_c = build_koding_entry(mr_c, include_db_saran=False)
+                        drows_c = ent_c.get("diagnosa_rows") or []
+                        has_missed_diag = any(
+                            isinstance(d, dict)
+                            and str(d.get("diagnosa") or "").strip() not in {"", "-"}
+                            and (
+                                not str(d.get("icd10") or "").strip()
+                                or (
+                                    d.get("sumber") != "ai"
+                                    and _is_merged_or_unsplit_text(str(d.get("diagnosa") or ""), sistem="ICD10")
+                                )
+                            )
+                            for d in drows_c
+                        )
+                        if has_missed_diag:
+                            out_missed.append(mr_c.id)
+                            continue
+                        if ent_c.get("is_konsul"):
+                            continue
+                        mr_meta_c = mr_c.extracted_metadata or {}
+                        is_rehab_c = is_rehab_context_text(
+                            mr_meta_c.get("poli_pdf"),
+                            *[d.get("poli") for d in drows_c if isinstance(d, dict)],
+                        )
+                        if not is_rehab_c:
+                            trows_c = ent_c.get("tindakan_rows") or []
+                            has_missed_tind = any(
+                                isinstance(t, dict)
+                                and str(t.get("tindakan") or "").strip() not in {"", "-"}
+                                and not str(t.get("icd9") or "").strip()
+                                and not is_rehab_context_text(t.get("poli"))
+                                and "(rehab medik)" not in str(t.get("tindakan") or "").lower()
+                                for t in trows_c
+                            )
+                            if has_missed_tind:
+                                out_missed.append(mr_c.id)
+                    return out_missed
+
+                missed_ids = [] if is_fatal_ai_err else _find_missed_mr_ids()
+                if missed_ids:
+                    set_live_batch_progress(
+                        batch.id,
+                        stage="ai_recovery",
+                        stage_label=f"Memulihkan {len(missed_ids)} SEP yang belum terkoding AI...",
+                        progress=88,
+                    )
+                    try:
+                        rec_res = run_ai_batch_coding(
+                            db,
+                            facility_id=batch.facility_id,
+                            check_ids=missed_ids,
+                            overwrite_existing=False,
+                        )
+                        ai_res["patients_updated"] = ai_res.get("patients_updated", 0) + rec_res.get("patients_updated", 0)
+                        ai_res["icd10_filled"] = ai_res.get("icd10_filled", 0) + rec_res.get("icd10_filled", 0)
+                        ai_res["icd9_filled"] = ai_res.get("icd9_filled", 0) + rec_res.get("icd9_filled", 0)
+                        ai_res["tokens_used"] = ai_res.get("tokens_used", 0) + rec_res.get("tokens_used", 0)
+                        still_missed = _find_missed_mr_ids()
+                        rec_failed = max(int(rec_res.get("ai_failed_terms", 0) or 0), len(still_missed))
+                        ai_res["ai_failed_terms"] = rec_failed
+                        if rec_res.get("ai_alert"):
+                            ai_res["ai_alert"] = rec_res["ai_alert"]
+                        elif rec_failed == 0:
+                            ai_res["ai_alert"] = None
+                        elif not ai_res.get("ai_alert"):
+                            ai_res["ai_alert"] = classify_ai_error(
+                                f"{rec_failed} SEP masih belum mendapat kode AI lengkap",
+                                failed_terms=rec_failed,
+                            )
+                    except Exception as rec_exc:
+                        ai_res["ai_alert"] = classify_ai_error(rec_exc, failed_terms=len(missed_ids))
+                        ai_res["ai_failed_terms"] = len(missed_ids)
                 mapping_meta = dict(batch.column_mapping or {})
                 mapping_meta["ai_koding_stats"] = {
                     "patients_updated": ai_res.get("patients_updated", 0),
                     "icd10_filled": ai_res.get("icd10_filled", 0),
                     "icd9_filled": ai_res.get("icd9_filled", 0),
                     "tokens_used": ai_res.get("tokens_used", 0),
+                    "ai_failed_terms": ai_res.get("ai_failed_terms", 0),
+                }
+                if ai_res.get("ai_failed_terms", 0) > 0:
+                    alert_part = ai_res.get("ai_alert") or classify_ai_error(
+                        (ai_res.get("ai_warnings") or [""])[0],
+                        failed_terms=ai_res.get("ai_failed_terms", 0),
+                    )
+                    mapping_meta["ai_alert"] = {
+                        **alert_part,
+                        "batch_id": batch.id,
+                        "filename": batch.filename,
+                    }
+                    mapping_meta["ai_warning"] = f"{alert_part['title']}: {alert_part['message']}"
+                    record_ai_runtime_event(
+                        batch.facility_id,
+                        status=alert_part.get("severity", "warning"),
+                        alert=mapping_meta["ai_alert"],
+                        tokens_used=ai_res.get("tokens_used", 0),
+                        source="upload",
+                    )
+                else:
+                    mapping_meta.pop("ai_warning", None)
+                    mapping_meta.pop("ai_alert", None)
+                    clear_ai_runtime_event(batch.facility_id)
+                batch.column_mapping = mapping_meta
+                flag_modified(batch, "column_mapping")
+            elif last_ai_exc is not None:
+                alert_err = classify_ai_error(last_ai_exc)
+                mapping_meta = dict(batch.column_mapping or {})
+                mapping_meta["ai_warning"] = f"{alert_err['title']}: {alert_err['message']}"
+                mapping_meta["ai_alert"] = {
+                    **alert_err,
+                    "batch_id": batch.id,
+                    "filename": batch.filename,
                 }
                 batch.column_mapping = mapping_meta
                 flag_modified(batch, "column_mapping")
-                ai_ran = True
-            except Exception as ai_exc:
-                mapping_meta = dict(batch.column_mapping or {})
-                mapping_meta["ai_warning"] = str(ai_exc)[:300]
-                batch.column_mapping = mapping_meta
-                flag_modified(batch, "column_mapping")
+                record_ai_runtime_event(
+                    batch.facility_id,
+                    status="error",
+                    alert=mapping_meta["ai_alert"],
+                    source="upload",
+                )
         if not ai_ran:
+            set_live_batch_progress(
+                batch.id,
+                stage="uji_kaidah",
+                stage_label="Menjalankan pemecahan lokal & Uji Kaidah WHO...",
+                progress=89,
+            )
             validate_upload_batch_with_who(
                 db,
                 facility_id=batch.facility_id,
@@ -351,6 +614,14 @@ def _finalize_upload_batch(
             for mr_b in batch_records:
                 ovr_b = (mr_b.extracted_metadata or {}).get("koding_override") or {}
                 k10_ok = bool((ovr_b.get("kaidah_kasus_icd10") or {}).get("status_kasus"))
+                drows_b = ovr_b.get("diagnosa_rows") or []
+                d10_ok = bool(drows_b) and not any(
+                    isinstance(d, dict)
+                    and d.get("sumber") != "manual"
+                    and str(d.get("diagnosa") or "").strip() not in {"", "-"}
+                    and not str(d.get("icd10") or "").strip()
+                    for d in drows_b
+                )
                 trows_b = ovr_b.get("tindakan_rows") or []
                 has_t9 = any(
                     str(t.get("icd9") or "").strip()
@@ -365,9 +636,15 @@ def _finalize_upload_batch(
                     for t in trows_b
                     if isinstance(t, dict) and str(t.get("icd9") or "").strip()
                 )
-                if not (k10_ok and k9_ok and t9_val_ok):
+                if not (k10_ok and d10_ok and k9_ok and t9_val_ok):
                     need_kaidah.append(mr_b)
             if need_kaidah:
+                set_live_batch_progress(
+                    batch.id,
+                    stage="uji_kaidah",
+                    stage_label=f"Menjalankan Uji Kaidah WHO ({len(need_kaidah)} SEP)...",
+                    progress=89,
+                )
                 validate_upload_batch_with_who(
                     db,
                     facility_id=batch.facility_id,
@@ -375,8 +652,90 @@ def _finalize_upload_batch(
                     records_override=need_kaidah,
                 )
 
+    elif run_ai and batch.source_system == "laporan_tindakan":
+        from app.services.ai_coder import (
+            classify_ai_error,
+            record_ai_runtime_event,
+            run_ai_laporan_tindakan_icd9,
+        )
+
+        batch.progress = 85
+        db.commit()
+        set_live_batch_progress(
+            batch.id,
+            stage="ai_coding",
+            stage_label="Menjalankan AI Lead Term → Kamus ICD-9 Laporan Tindakan...",
+            progress=85,
+        )
+
+        def _on_lt_ai_progress(done_c: int, tot_c: int, tot_t: int, label: str) -> None:
+            pct = 85 + min(4, int((done_c / max(tot_c, 1)) * 4))
+            set_live_batch_progress(
+                batch.id,
+                stage="ai_coding",
+                stage_label=label,
+                progress=pct,
+                ai_chunks_done=done_c,
+                ai_chunks_total=tot_c,
+                ai_terms_total=tot_t,
+            )
+
+        try:
+            ai_lt_res = run_ai_laporan_tindakan_icd9(
+                db,
+                facility_id=batch.facility_id,
+                upload_batch_id=batch.id,
+                overwrite_existing=False,
+                progress_callback=_on_lt_ai_progress,
+            )
+            cm_lt = dict(batch.column_mapping or {})
+            cm_lt["ai_tindakan_stats"] = {
+                "records_updated": ai_lt_res.get("records_updated", 0),
+                "items_resolved": ai_lt_res.get("items_resolved", 0),
+                "unique_terms_sent": ai_lt_res.get("unique_terms_sent", 0),
+                "cache_hits": ai_lt_res.get("cache_hits", 0),
+                "tokens_used": ai_lt_res.get("tokens_used", 0),
+                "ai_failed_terms": ai_lt_res.get("ai_failed_terms", 0),
+            }
+            if ai_lt_res.get("ai_alert"):
+                cm_lt["ai_alert"] = {
+                    **ai_lt_res["ai_alert"],
+                    "batch_id": batch.id,
+                    "filename": batch.filename,
+                }
+                cm_lt["ai_warning"] = (
+                    f"{ai_lt_res['ai_alert']['title']}: {ai_lt_res['ai_alert']['message']}"
+                )
+            batch.column_mapping = cm_lt
+            flag_modified(batch, "column_mapping")
+        except Exception as lt_ai_exc:
+            db.rollback()
+            batch = db.query(UploadBatch).filter(UploadBatch.id == batch.id).first() or batch
+            alert_lt = classify_ai_error(lt_ai_exc)
+            cm_lt = dict(batch.column_mapping or {})
+            cm_lt["ai_warning"] = f"{alert_lt['title']}: {alert_lt['message']}"
+            cm_lt["ai_alert"] = {
+                **alert_lt,
+                "batch_id": batch.id,
+                "filename": batch.filename,
+            }
+            batch.column_mapping = cm_lt
+            flag_modified(batch, "column_mapping")
+            record_ai_runtime_event(
+                batch.facility_id,
+                status="error",
+                alert=cm_lt["ai_alert"],
+                source="laporan_tindakan",
+            )
+
     batch.progress = 90
     db.commit()
+    set_live_batch_progress(
+        batch.id,
+        stage="validating",
+        stage_label="Menjalankan validasi klaim & kesesuaian dokumen...",
+        progress=92,
+    )
 
     if auto_validate:
         if batch.source_system == "vclaim_meninggal":
@@ -407,9 +766,24 @@ def _finalize_upload_batch(
     else:
         rebuild_document_matches(db, batch.facility_id, periode=batch.periode)
 
+    elapsed_sec = clear_live_batch_progress(batch.id)
+    now_done = datetime.now(timezone.utc)
+    if elapsed_sec is None and batch.created_at is not None:
+        created_dt = (
+            batch.created_at.replace(tzinfo=timezone.utc)
+            if batch.created_at.tzinfo is None
+            else batch.created_at
+        )
+        elapsed_sec = max(0, int(round((now_done - created_dt).total_seconds())))
+    if elapsed_sec is not None:
+        cm_final = dict(batch.column_mapping or {})
+        cm_final["processing_duration_seconds"] = elapsed_sec
+        batch.column_mapping = cm_final
+        flag_modified(batch, "column_mapping")
+
     batch.status = "selesai"
     batch.progress = 100
-    batch.completed_at = datetime.now(timezone.utc)
+    batch.completed_at = now_done
     db.commit()
     return {"status": "selesai", "batch_id": batch.id, "success_rows": batch.success_rows}
 
@@ -499,10 +873,22 @@ def process_upload_batch(
         batch.status = "diproses"
         batch.progress = 15
         db.commit()
+        set_live_batch_progress(
+            batch.id,
+            stage="reading",
+            stage_label="Membaca file unggahan...",
+            progress=15,
+        )
 
         raw_bytes = decrypt_file(Path(batch.encrypted_path))
         batch.progress = 35
         db.commit()
+        set_live_batch_progress(
+            batch.id,
+            stage="parsing",
+            stage_label="Mengekstrak & memisahkan data file...",
+            progress=35,
+        )
 
         if batch.file_type == "txt" or batch.source_system == "eklaim":
             claims, errors = parse_eklaim_txt(raw_bytes)
@@ -819,6 +1205,7 @@ def process_upload_batch(
         return _finalize_upload_batch(db, batch, auto_validate=auto_validate)
 
     except Exception as exc:
+        clear_live_batch_progress(batch_id)
         db.rollback()
         batch = db.query(UploadBatch).filter(UploadBatch.id == batch_id).first()
         if batch:

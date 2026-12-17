@@ -22,6 +22,10 @@ ICD10_RULES: List[Tuple[List[str], str, str]] = [
     (["gbe", "gangguan bicara ekspresif", "gangguan bahasa ekspresif"], "F80.1", "Expressive language disorder"),
     (["gbre", "gangguan bahasa reseptif", "gangguan bicara dan bahasa reseptif"], "F80.2", "Receptive language disorder"),
     (["gdd", "global developmental delay"], "F88", "Other disorders of psychological development"),
+    (["down syndrome", "down's syndrome", "sindrom down", "trisomi 21", "trisomy 21"], "Q90.9", "Down's syndrome, unspecified"),
+    (["ventricular septal defect", "vsd"], "Q21.0", "Ventricular septal defect"),
+    (["pulmonary hypertension", "hipertensi pulmonal", "hipertensi paru"], "I27.0", "Primary pulmonary hypertension"),
+    (["adhd", "attention deficit hyperactivity disorder", "attention-deficit hyperactivity disorder"], "F90.0", "Disturbance of activity and attention"),
     (["intellectual disability", "mental retardation", "retardasi mental", "disabilitas intelektual"], "F71.1", "Significant impairment of behaviour requiring attention or"),
     (["delayed speech", "speech delayed", "terlambat bicara", "gangguan bicara dan bahasa"], "F80.9", "Developmental disorder of speech and language, unspecified"),
     (["autism spectrum disorder", "autisme", "autism"], "F84.0", "Childhood autism"),
@@ -299,11 +303,30 @@ SINGKATAN_DIAGNOSA = sorted(
         "IMPAKSI", "STEMI", "NSTEMI", "GERD", "ISPA", "PPOK", "COPD", "OMSK", "GBRE", "ADHD", "BPPV", "ADHF", "BPH",
         "CHF", "CAD", "CKD", "HHD", "DHF", "SLE", "CVD", "AMI", "UAP", "SNH", "ICH", "STT",
         "LBP", "HNP", "CTS", "ISK", "GDD", "GBE", "ASD", "VSD", "KME", "KMD", "KMP",
+        "DMT2", "DMT1", "T2DM", "T1DM", "SOPT", "GEA", "AKI", "TIA", "BBLR", "RDS", "DBD",
+        "CML", "ITP", "AUB", "LPR", "AMS", "AMK", "BMK", "KMK", "OSA", "OHS",
         "OA", "RA", "HF", "HT", "DM", "TB", "AF", "PH", "DS", "ID",
     ],
     key=len,
     reverse=True,
 )
+_SINGKATAN_DIAGNOSA_SET = set(SINGKATAN_DIAGNOSA)
+
+# Anatomical / severity / phase qualifiers that belong to the preceding abbreviation
+# (e.g. 'OAGenu' -> 'OA Genu', 'HNPLumbal' -> 'HNP Lumbal', not split into two diagnoses).
+_GLUED_QUALIFIER_WORDS = {
+    "genu", "lumbal", "lumbar", "cervical", "servikal", "thoracal", "torakal",
+    "paru", "pulmo", "bilateral", "unilateral", "dextra", "dektra", "dekstra",
+    "sinistra", "kanan", "kiri", "kronis", "kronik", "akut", "grade", "stage",
+    "stadium", "type", "tipe", "berat", "ringan", "sedang", "stabil", "eksaserbasi",
+    "terkontrol", "lama", "baru", "primer", "sekunder", "esensial", "mielopati",
+    "radikulopati", "neuropati", "retinopati", "nefropati", "katarak", "angiopati",
+    "hemiplegi", "spastik", "diskinetik", "diplegi", "tetraplegi", "paraplegi",
+    "quadriplegi", "sekundum", "primum", "severe", "mild", "moderate",
+}
+
+_GLUED_ABBR_TITLE_RE = re.compile(r"^([A-Z][A-Z0-9]{1,11})([A-Z][a-z]{2,})(.*)$")
+_GLUED_ABBR_LOWER_RE = re.compile(r"^([A-Z][A-Z0-9]{2,11})([a-z]{3,})(.*)$")
 
 _ABBR_BOUNDARY_RE = re.compile(
     r"(?<=[a-z])(?=(?:OA|DM|HT|TB|LBP|CHF|ADHF|PPOK|CAD|CKD|HHD|DHF|OMSK|BPH|GERD|ISK|ISPA|ACS|CVD|HNP|CTS|SNH|ICH|STT|BPPV|GBRE|GBE|GDD|KME|KMD|KMP)(?![a-zA-Z]))"
@@ -311,6 +334,9 @@ _ABBR_BOUNDARY_RE = re.compile(
     r"|(?<=[a-z]{3})(?=[A-Z][a-z]{3,})"
     r"|(?<=[a-zA-Z0-9])(?=G[0-9]+\s*P|P[0-9]{4}\b)"
     r"|(?<=[a-z]{3})(?=[A-Z]{2,})"
+    r"|(?<=[A-Z]{4})(?=GANGGUAN\s+[A-Z])"
+    r"|(?<=[Ll]umbal)(?=muscle\s+weakness\b)"
+    r"|(?<=hari)(?=post\s+(?:sctp|sc|op)\b)"
 )
 
 _DENTAL_ABBR_LABELS: Dict[str, str] = {
@@ -331,6 +357,8 @@ _DENTAL_FDI_TOKEN_RE = re.compile(
 )
 
 _CLINICAL_ABBR_EXPANSIONS: List[Tuple[re.Pattern, str]] = [
+    (re.compile(r"\b(?:dmt2|t2dm)\b", re.I), "Diabetes Mellitus Type 2"),
+    (re.compile(r"\b(?:dmt1|t1dm)\b", re.I), "Diabetes Mellitus Type 1"),
     (re.compile(r"\bht\b", re.I), "Hipertensi"),
     (re.compile(r"\bdm\b", re.I), "Diabetes Mellitus"),
     (re.compile(r"\bppok\b", re.I), "Penyakit Paru Obstruktif Kronik"),
@@ -349,6 +377,16 @@ _CLINICAL_ABBR_EXPANSIONS: List[Tuple[re.Pattern, str]] = [
     (re.compile(r"\bgbre\b", re.I), "Gangguan Bicara dan Bahasa Reseptif Ekspresif"),
     (re.compile(r"\bgbe\b", re.I), "Gangguan Bahasa Ekspresif"),
     (re.compile(r"\bispa\b", re.I), "Infeksi Saluran Pernapasan Akut"),
+    (re.compile(r"\bvsd\b", re.I), "Ventricular Septal Defect"),
+    (re.compile(r"\bph\b(?!\s*[0-9])", re.I), "Pulmonary Hypertension"),
+    (re.compile(r"\badhd\b", re.I), "Attention Deficit Hyperactivity Disorder"),
+    (re.compile(r"\b(?:chf|adhf)\b", re.I), "Congestive Heart Failure"),
+    (re.compile(r"\bckd\b", re.I), "Chronic Kidney Disease"),
+    (re.compile(r"\bcad\b", re.I), "Coronary Artery Disease"),
+    (re.compile(r"\bhhd\b", re.I), "Hypertensive Heart Disease"),
+    (re.compile(r"\bgerd\b", re.I), "Gastro-oesophageal Reflux Disease"),
+    (re.compile(r"\bomsk\b", re.I), "Chronic Suppurative Otitis Media"),
+    (re.compile(r"\bbph\b", re.I), "Benign Prostatic Hyperplasia"),
 ]
 
 
@@ -427,7 +465,11 @@ def resolve_dental_impaksi_code(diag_text: str, clinical_context: str = "") -> O
     return "K01.19", "Impacted tooth, unspecified"
 
 
-def normalize_clinical_diagnosis_text(text: str, include_dental_expand: bool = True) -> str:
+def normalize_clinical_diagnosis_text(
+    text: str,
+    include_dental_expand: bool = True,
+    is_rehab_or_pediatric: bool = False,
+) -> str:
     """Normalize Indonesian hospital abbreviations and separate dental FDI numbers before code lookup."""
     norm, _ = split_dental_fdi_notation(text or "")
     if not norm:
@@ -439,12 +481,32 @@ def normalize_clinical_diagnosis_text(text: str, include_dental_expand: bool = T
             norm = re.sub(rf"\b{re.escape(abbr)}\b", label, norm, flags=re.IGNORECASE)
     for pat, repl in _CLINICAL_ABBR_EXPANSIONS:
         norm = pat.sub(repl, norm)
+
+    # Expand context-sensitive standalone abbreviations segment by segment (DS, and in rehab/pediatric: ASD, ID)
+    out_segs: List[str] = []
+    for raw_seg in re.split(r"\s*;\s*", norm):
+        seg = raw_seg.strip()
+        if not seg:
+            continue
+        if re.fullmatch(r"(?:(?:obs(?:ervasi)?|susp(?:ek|ect)?|riwayat|rwy|rw)\.?\s+)?ds", seg, re.IGNORECASE):
+            seg = re.sub(r"\bds\b", "Down Syndrome", seg, flags=re.IGNORECASE)
+        if is_rehab_or_pediatric:
+            if re.search(r"\basd\b", seg, re.IGNORECASE) and not re.search(
+                r"\b(?:sekundum|secundum|primum|atrial|septal|jantung|cardiac|heart)\b", seg, re.IGNORECASE
+            ):
+                seg = re.sub(r"\basd\b", "Autism Spectrum Disorder", seg, flags=re.IGNORECASE)
+            if re.fullmatch(r"(?:(?:obs(?:ervasi)?|susp(?:ek|ect)?|riwayat|rwy|rw)\.?\s+)?id", seg, re.IGNORECASE):
+                seg = re.sub(r"\bid\b", "Intellectual Disability", seg, flags=re.IGNORECASE)
+        out_segs.append(seg)
+    norm = " ; ".join(out_segs) if out_segs else norm
     return re.sub(r"\s+", " ", norm).strip()
 
 
 def _split_upper_abbreviations(token: str) -> List[str]:
-    """Split merged uppercase medical abbreviations like 'LBPOA' -> ['LBP', 'OA'], 'CHFPPOK' -> ['CHF', 'PPOK']."""
-    if not (token.isupper() and token.isalpha() and len(token) >= 4):
+    """Split merged uppercase medical abbreviations like 'LBPOA' -> ['LBP', 'OA'], 'GDDDS' -> ['GDD', 'DS'], 'DMT2HT' -> ['DMT2', 'HT']."""
+    if not (token.isupper() and token.isalnum() and len(token) >= 4):
+        return [token]
+    if re.match(r"^[A-Z][0-9]{2}", token) or re.match(r"^(?:G[0-9]+P[0-9]+|P[0-9]{3,})", token):
         return [token]
     memo: Dict[str, Optional[List[str]]] = {}
 
@@ -466,8 +528,89 @@ def _split_upper_abbreviations(token: str) -> List[str]:
     return parts if parts and len(parts) > 1 else [token]
 
 
+def _expand_glued_segment(seg: str, _depth: int = 0) -> List[str]:
+    """Split merged abbreviations anywhere in a segment (e.g. 'GDDDS', 'GBRE e.c ASDISPA atas', 'GDDUnderweight')."""
+    seg = seg.strip(" ;,-")
+    if not seg or _depth >= 6:
+        return [seg] if seg else []
+    words = seg.split()
+    for idx_w, raw_w in enumerate(words):
+        lead_p = ""
+        trail_p = ""
+        m_wrap = re.match(r"^([^A-Za-z0-9]*)(.*?)([^A-Za-z0-9]*)$", raw_w)
+        core_w = m_wrap.group(2) if m_wrap else raw_w
+        if m_wrap:
+            lead_p, trail_p = m_wrap.group(1), m_wrap.group(3)
+        if not core_w or len(core_w) < 4:
+            continue
+
+        prefix = " ".join(words[:idx_w]).strip()
+        suffix = " ".join(words[idx_w + 1 :]).strip()
+
+        # Case 1: Pure uppercase (alnum) merged abbreviations anywhere in the segment
+        # e.g. 'GDDDS', 'LBPOA Genu', 'GBRE e.c ASDISPA atas perbaikan', 'DMT2HT'
+        if core_w.isupper() and core_w.isalnum():
+            split_parts = _split_upper_abbreviations(core_w)
+            if len(split_parts) > 1:
+                built: List[str] = []
+                for idx_p, abbr in enumerate(split_parts):
+                    piece = abbr
+                    if idx_p == 0:
+                        piece = f"{prefix} {lead_p}{piece}".strip()
+                    if idx_p == len(split_parts) - 1:
+                        piece = f"{piece}{trail_p} {suffix}".strip()
+                    built.extend(_expand_glued_segment(piece, _depth + 1))
+                return built
+
+        # Case 2: Known uppercase abbreviation(s) glued directly to a TitleCase or lowercase word
+        # e.g. 'GDDUnderweight' -> ['GDD', 'Underweight'], 'GBEgangguan atensi' -> ['GBE', 'gangguan atensi'],
+        #      'Hemiparese Dektra ec SNHAfasia Motorik' -> ['Hemiparese Dektra ec SNH', 'Afasia Motorik'],
+        #      'OAGenu' -> ['OA Genu'] (qualifier kept with space, not split into two diagnoses)
+        for glued_rx in (_GLUED_ABBR_TITLE_RE, _GLUED_ABBR_LOWER_RE):
+            m_glued = glued_rx.match(core_w)
+            if not m_glued:
+                continue
+            abbr_head, tail_word, tail_rest = m_glued.group(1), m_glued.group(2), m_glued.group(3)
+            abbr_parts: Optional[List[str]] = None
+            if abbr_head in _SINGKATAN_DIAGNOSA_SET:
+                abbr_parts = [abbr_head]
+            else:
+                decomposed = _split_upper_abbreviations(abbr_head)
+                if len(decomposed) > 1:
+                    abbr_parts = decomposed
+            if not abbr_parts:
+                continue
+            # For 2-letter single abbreviations (e.g. OA, HT, DM, DS, ID), only split before TitleCase
+            # (avoid double-Shift typos like 'IDiopatik' or 'PHaryngitis').
+            is_single_2char = len(abbr_parts) == 1 and len(abbr_parts[0]) == 2
+            if is_single_2char and not tail_word[0].isupper():
+                continue
+            tail_full = f"{tail_word}{tail_rest}{trail_p}".strip()
+            if tail_word.lower() in _GLUED_QUALIFIER_WORDS:
+                # Anatomical/severity modifier belongs to the last abbreviation -> join with space
+                built = []
+                for idx_p, abbr in enumerate(abbr_parts):
+                    piece = abbr
+                    if idx_p == 0:
+                        piece = f"{prefix} {lead_p}{piece}".strip()
+                    if idx_p == len(abbr_parts) - 1:
+                        piece = f"{piece} {tail_full} {suffix}".strip()
+                    built.extend(_expand_glued_segment(piece, _depth + 1))
+                return built
+            built = []
+            for idx_p, abbr in enumerate(abbr_parts):
+                piece = f"{prefix} {lead_p}{abbr}".strip() if idx_p == 0 else abbr
+                built.extend(_expand_glued_segment(piece, _depth + 1))
+            tail_seg = f"{tail_full} {suffix}".strip()
+            if tail_seg:
+                built.extend(_expand_glued_segment(tail_seg, _depth + 1))
+            return built
+
+    return [seg]
+
+
 def split_merged_diagnosa(val: Any) -> str:
-    """Clean 'Diagnosa :' prefixes and split merged diagnoses such as 'LBPOA Genu' or 'SciaticaOA genu'."""
+    """Clean 'Diagnosa :' prefixes and split merged diagnoses such as 'GDDDS', 'LBPOA Genu', 'GDDUnderweight', or 'SciaticaOA genu'."""
     if not val:
         return ""
     raw_lines = [ln.strip() for ln in str(val).splitlines() if ln.strip()]
@@ -485,20 +628,15 @@ def split_merged_diagnosa(val: Any) -> str:
             continue
         # Insert separator between lowercase/digit end and uppercase diagnosis/obstetric code
         cleaned = _ABBR_BOUNDARY_RE.sub(" ; ", cleaned)
+        # Split specific clinically unambiguous glued words observed in hospital records
+        cleaned = re.sub(r"(?i)\b(hyperthyroid(?:ism)?)(grave(?:s)?)\b", r"\1 ; \2", cleaned)
+        cleaned = re.sub(r"(?i)\b(motor(?:ik)?)(lbp)\b", r"\1 ; \2", cleaned)
         raw_segs: List[str] = []
         for seg in re.split(r"\s*;\s*|\s+\+\s*", cleaned):
             seg = seg.strip(" ;,-")
             if not seg:
                 continue
-            words = seg.split()
-            if words and words[0].isupper() and words[0].isalpha() and len(words[0]) >= 4:
-                split_first = _split_upper_abbreviations(words[0])
-                if len(split_first) > 1:
-                    tail = " ".join(words[1:]).strip()
-                    for idx_p, abbr in enumerate(split_first):
-                        raw_segs.append(f"{abbr} {tail}".strip() if (idx_p == len(split_first) - 1 and tail) else abbr)
-                    continue
-            raw_segs.append(seg)
+            raw_segs.extend(_expand_glued_segment(seg))
 
         for seg in raw_segs:
             seg_norm = re.sub(r"\s+", " ", seg.strip().lower())
@@ -637,6 +775,7 @@ def _apply_rehab_diagnosa_corrections(
         return diagnosa_rows
 
     has_gbe = bool(re.search(r"\bgbe\b", raw))
+    has_gbre = bool(re.search(r"\bgbre\b", raw))
     has_gastro = bool(re.search(r"gastro|diare|diarrh|colitis", raw))
     has_asd = bool(re.search(r"\basd|autis", raw))
     has_id = bool(
@@ -648,8 +787,14 @@ def _apply_rehab_diagnosa_corrections(
     has_cardiac_asd = bool(
         re.search(r"defek\s*septum|septum\s*atrium|atrial\s*septal|jantung|cardiac|q21", raw)
     )
+    # True ONLY when susp/obs explicitly modifies ASD/autism in the SAME segment
+    # (e.g. 'susp ASD', 'obs ASD', 'GBRE susp ASD'), never when obs/susp belongs to
+    # another diagnosis in the same visit (e.g. 'ASD ; obs Febris' or 'ASD ; obs ADHD').
     asd_susp = bool(
-        re.search(r"\b(?:susp|suspek|suspect|observasi|obs)\b", raw)
+        re.search(
+            r"(?:^|[;\n])\s*(?:[^\n;]{0,25}\b)?(?:susp(?:ek|ect)?\.?|obs(?:ervasi)?\.?)\s*(?:[^\n;]{0,15}\s+)?(?:asd|autis)",
+            raw,
+        )
         or re.search(r"(?:susp(?:ek|ect)?\.?|obs(?:ervasi)?\.?)\s*(?:asd|autis)", raw)
     ) and has_asd
 
@@ -665,6 +810,13 @@ def _apply_rehab_diagnosa_corrections(
                 row["deskripsi_icd10"] = "Expressive language disorder"
                 if "gastroenteritis" in txt or re.search(r"\bgbe\b", txt):
                     row["diagnosa"] = "GBE"
+                row["sumber"] = "kaidah_rehab"
+
+        # GBRE is Receptive-Expressive Language Disorder (F80.2), never F80.1 or gastroenteritis.
+        if has_gbre and re.search(r"\bgbre\b", txt) and not re.search(r"\bgbe\b", txt):
+            if code in {"", "F80.1"} or code.startswith(("A09", "A08", "K52")):
+                row["icd10"] = "F80.2"
+                row["deskripsi_icd10"] = "Receptive language disorder"
                 row["sumber"] = "kaidah_rehab"
 
         # In Rehab Medik, ASD = Autism Spectrum Disorder, not atrial septal defect.
@@ -1718,8 +1870,14 @@ def _suggest_icd10_single_segment(
 
     for code in merged_explicit:
         base_tok = re.sub(r"[†+*]+$", "", code)
-        # Guard against unverified clinical shorthand (e.g. H12 = hari ke-12 obgyn)
-        # when an imported ICD-10 reference dictionary is active.
+        # Guard against unverified clinical shorthand (e.g. H12/H15 = hari ke-12/15 post-op/obgyn)
+        # when written as bare 3-char code.
+        if re.fullmatch(r"H[0-9]{2}", base_tok) and re.search(
+            rf"\b(?:post|pod|pasca|hari|rawat|ranap)\b[^\n;]*\b{re.escape(base_tok)}\b",
+            seg_dental_clean,
+            re.IGNORECASE,
+        ):
+            continue
         if extra_refs and "." not in base_tok and "†" not in code and "*" not in code and base_tok not in ref_by_code:
             continue
         if code not in seen_codes:
@@ -1744,11 +1902,11 @@ def _suggest_icd10_single_segment(
     # Strip non-obstetric leading "riwayat" or "post op" so e.g. "riwayat asfiksia" matches "asfiksia" (R09.0)
     # and "Post op TE" matches "TE" (J35.0), not personal history / postsurgical state (Z87.x / Z98.x).
     seg_low = seg_dental_clean.lower()
-    if re.match(r"^\s*(?:riwayat|rwy\.?|rw\.?)\s+(.+)$", seg_low) and not re.search(
+    if re.match(r"^\s*(?:riwayat|riw\.?|rwy\.?|rw\.?)\s+(.+)$", seg_low) and not re.search(
         r"\b(?:abortus|iufd|sc|sectio|caesar|kehamilan|partus|melahirkan|hamil|mola|ket)\b",
         seg_low,
     ):
-        stripped_seg = re.sub(r"^\s*(?:riwayat|rwy\.?|rw\.?)\s+", "", seg_dental_clean, flags=re.IGNORECASE).strip()
+        stripped_seg = re.sub(r"^\s*(?:riwayat|riw\.?|rwy\.?|rw\.?)\s+", "", seg_dental_clean, flags=re.IGNORECASE).strip()
         if stripped_seg and stripped_seg != "-":
             seg_dental_clean = stripped_seg
             seg_for_lookup = normalize_clinical_diagnosis_text(seg_dental_clean, include_dental_expand=True) or seg_dental_clean
@@ -1783,6 +1941,28 @@ def _suggest_icd10_single_segment(
                     "sumber": "kamus_ai",
                     "is_im": bool(_lookup_bundled_im_code(code)),
                 })
+
+    # 2a. Context-safe standalone hospital abbreviations ('DS' = Down Syndrome, 'PH' = Pulmonary Hypertension)
+    if low.strip() == "ds" and "Q90.9" not in seen_codes:
+        seen_codes.add("Q90.9")
+        found.append({
+            "kode": "Q90.9",
+            "deskripsi": ref_by_code.get("Q90.9", "Down's syndrome, unspecified"),
+            "sumber": "kamus_ai",
+            "is_im": bool(_lookup_bundled_im_code("Q90.9")),
+        })
+    if (
+        re.search(r"\bph\b(?!\s*[0-9])", low)
+        and not re.match(r"^\s*(?:susp(?:ek|ect)?\.?|obs(?:ervasi)?\.?)\b", low)
+        and "I27.0" not in seen_codes
+    ):
+        seen_codes.add("I27.0")
+        found.append({
+            "kode": "I27.0",
+            "deskripsi": ref_by_code.get("I27.0", "Primary pulmonary hypertension"),
+            "sumber": "kamus_ai",
+            "is_im": bool(_lookup_bundled_im_code("I27.0")),
+        })
 
     # 2b. Prioritize ICD-10 IM overrides when segment directly matches an IM modification term
     # (exclude TB A15-A19 since TB uses WHO Standard codes in INA-CBGs)
@@ -1870,7 +2050,8 @@ def suggest_icd10_for_text(
     if not text or not text.strip():
         return []
     ref_by_code = build_icd10_ref_index(extra_refs)["by_code"] if extra_refs else {}
-    segments = [s.strip() for s in re.split(r"\s*;\s*|\n+", text.strip()) if s.strip()]
+    pre_split = split_merged_diagnosa(text) or text
+    segments = [s.strip() for s in re.split(r"\s*;\s*|\n+", pre_split.strip()) if s.strip()]
     if not segments:
         return []
 
@@ -2083,9 +2264,10 @@ def _apply_susp_and_riwayat_rules(
             and not row.get("icd10_replaced_by_db")
             and orig_code.upper() not in combined_codes
         ):
-            if ";" in diag_raw:
-                abbr_parts = [p.strip() for p in diag_raw.split(";") if p.strip()]
-            elif diag_raw.isupper() and diag_raw.isalpha() and len(diag_raw) >= 4:
+            split_cand = split_merged_diagnosa(diag_raw)
+            if ";" in split_cand:
+                abbr_parts = [p.strip() for p in split_cand.split(";") if p.strip()]
+            elif diag_raw.isupper() and diag_raw.isalnum() and len(diag_raw) >= 4:
                 abbr_parts = _split_upper_abbreviations(diag_raw)
         if len(abbr_parts) > 1:
             for part in abbr_parts:
@@ -2132,7 +2314,7 @@ def _apply_susp_and_riwayat_rules(
             continue
 
         # 2. Non-obstetric "riwayat <kondisi>" coded as Z85/Z86/Z87 -> look up <kondisi> directly (e.g. riwayat asfiksia -> R09.0)
-        m_riw = re.match(r"^\s*(?:riwayat|rwy\.?|rw\.?)\s+(.+)$", diag_l)
+        m_riw = re.match(r"^\s*(?:riwayat|riw\.?|rwy\.?|rw\.?)\s+(.+)$", diag_l)
         if m_riw and not re.search(
             r"\b(?:abortus|iufd|sc|sectio|caesar|kehamilan|partus|melahirkan|hamil|mola|ket|ca|kanker|tumor|carcinoma|karsinoma|malignan)\b",
             diag_l,
@@ -2768,6 +2950,9 @@ def build_koding_entry(
         "kaidah_kasus_icd9": override.get("kaidah_kasus_icd9") or None,
         "excel_exported_at": str(meta.get("excel_exported_at") or ""),
         "is_unexported": not bool(meta.get("excel_exported_at")),
+        "is_reviewed": bool(meta.get("reviewed_at")),
+        "reviewed_at": str(meta.get("reviewed_at") or ""),
+        "reviewed_by": str(meta.get("reviewed_by") or ""),
     }
 
 
@@ -2946,9 +3131,6 @@ def is_pregnancy_context(
     for dr in diagnosa_rows or []:
         texts.append(str(dr.get("diagnosa") or ""))
 
-    if any(_PREG_TEXT_RE.search(t) for t in texts if t):
-        return True
-
     poli_low = " ".join(
         [
             str(meta.get("poli_pdf") or ""),
@@ -2956,8 +3138,31 @@ def is_pregnancy_context(
             *(str(dr.get("poli") or "") for dr in (diagnosa_rows or [])),
         ]
     ).lower()
+    # Pediatric / Perinatology / NICU visits are never maternal obstetric pregnancies.
     if re.search(r"\b(?:poli\s+anak|sp\.?\s*a|perinatologi|nicu|picu)\b", poli_low):
         return False
+
+    # Newborn / neonate patients (Chapter XVI P00-P96, Z38.x, 'BY.' patient name, or newborn diagnoses
+    # like 'BAYI CUKUP BULAN / KECIL MASA KEHAMILAN; BAYI LAHIR SC') must never be treated as pregnant mothers.
+    patient_name = str(getattr(mr_check, "nama_pasien", "") or meta.get("nama_pasien") or "")
+    combined_low = " ".join(t for t in texts if t).lower()
+    has_maternal_parity = bool(re.search(r"\bg\s*[0-9]+\s*p\s*[0-9]+", combined_low))
+    if not has_maternal_parity:
+        if re.search(r"(?:^|\b)by\.?\s|,\s*by\.?\s*$", patient_name, re.IGNORECASE):
+            return False
+        if any(
+            re.search(r"\b(?:P[0-9]{2}|Z38)\b", str(dr.get("icd10") or "").strip().upper())
+            for dr in (diagnosa_rows or [])
+        ):
+            return False
+        if re.search(
+            r"\b(?:bayi\s+(?:baru\s+lahir|cukup\s+bulan|kurang\s+bulan|berat\s+lahir|lahir\s+sc|lahir\s+spontan)|bblr|neonat\w*|newborn)\b",
+            combined_low,
+        ):
+            return False
+
+    if any(_PREG_TEXT_RE.search(t) for t in texts if t):
+        return True
 
     for dr in diagnosa_rows or []:
         code_u = str(dr.get("icd10") or "").strip().upper()

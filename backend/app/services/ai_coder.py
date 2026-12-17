@@ -15,10 +15,16 @@ from app.services.coding_helper import (
     apply_dorsopathy_site_code,
     apply_icd10_im_unspecified_rule,
     apply_obgyn_chapter15_rule,
+    apply_tb_sitb_rule,
+    apply_tonometri_gt20_icd9_rule,
     build_icd10_ref_index,
     build_koding_entry,
+    extract_echo_ef_value,
+    extract_sitb_from_meta,
     extract_supporting_clinical_text,
+    extract_tonometri_info,
     filter_mr_by_date_range,
+    is_hf_chf_adhf_diagnosa,
     is_pregnancy_context,
     is_rehab_context_text,
     normalize_clinical_diagnosis_text,
@@ -216,12 +222,13 @@ def _resolve_patient_sitb(
     mr_check: MedicalRecordCheck,
     sitb_lookup: Optional[Dict[str, Dict[str, str]]] = None,
 ) -> str:
-    """Resolve SITB number from GABUNGAN Excel metadata or uploaded SitbRecord table."""
+    """Resolve SITB number from GABUNGAN Excel metadata, SOAP notes, or uploaded SitbRecord table."""
     meta = getattr(mr_check, "extracted_metadata", None) or {}
-    penunjang = meta.get("penunjang_info") or {}
-    direct_sitb = str(meta.get("no_sitb") or penunjang.get("sitb") or "").strip()
-    if direct_sitb and direct_sitb.lower() not in {"-", "0", "tidak ada", "belum ada", "kosong", "tidak terlampir"}:
-        return direct_sitb
+    if isinstance(meta, dict):
+        meta_no_matched = {k: v for k, v in meta.items() if k != "matched_no_sitb"}
+        direct_sitb = extract_sitb_from_meta(meta_no_matched)
+        if direct_sitb:
+            return direct_sitb
 
     if sitb_lookup:
         sep_k = str(getattr(mr_check, "no_sep", "") or meta.get("no_sep") or "").strip().upper()
@@ -352,7 +359,50 @@ def _normalize_ai_hit(hit: Dict[str, Any], fallback_text: str) -> List[Dict[str,
     return [{"nama": nama, "kode": kode, "deskripsi": desc}]
 
 
-def _call_ai_batch(items: List[Dict[str, Any]]) -> Tuple[Dict[int, Dict[str, Any]], int]:
+def _parse_ai_json_response(content: str) -> Any:
+    """Parse AI JSON output with resilient cleanup and per-entry recovery on minor LLM syntax glitches."""
+    text = (content or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.DOTALL).strip()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+
+    m_json = re.search(r"\{.*\}", text, re.DOTALL)
+    cand = m_json.group(0) if m_json else text
+    try:
+        return json.loads(cand)
+    except json.JSONDecodeError:
+        pass
+
+    # Repair common LLM JSON glitches: trailing commas, missing commas between objects/lines.
+    repaired = re.sub(r",\s*([}\]])", r"\1", cand)
+    repaired = re.sub(r"([}\]])\s*(?=[{\[])", r"\1, ", repaired)
+    repaired = re.sub(
+        r'((?:"(?:\\.|[^"\\])*"|\btrue\b|\bfalse\b|\bnull\b|-?\d+(?:\.\d+)?)\s*)\r?\n(\s*"[^"\r\n]+"\s*:)',
+        r"\1,\n\2",
+        repaired,
+    )
+    try:
+        return json.loads(repaired)
+    except json.JSONDecodeError as orig_err:
+        # Recover individual valid {"idx": ...} result objects so one bad entry doesn't fail the chunk.
+        decoder = json.JSONDecoder()
+        recovered: List[Dict[str, Any]] = []
+        for m_obj in re.finditer(r'\{\s*"idx"\s*:', repaired):
+            try:
+                obj, _ = decoder.raw_decode(repaired, m_obj.start())
+                if isinstance(obj, dict) and "idx" in obj:
+                    recovered.append(obj)
+            except json.JSONDecodeError:
+                continue
+        if recovered:
+            return {"results": recovered}
+        raise orig_err
+
+
+def _call_ai_batch(items: List[Dict[str, Any]], _retry: int = 0) -> Tuple[Dict[int, Dict[str, Any]], int]:
     if not settings.AI_API_KEY:
         raise ValueError("AI_API_KEY belum dikonfigurasi pada environment server.")
     if not items:
@@ -398,6 +448,7 @@ def _call_ai_batch(items: List[Dict[str, Any]]) -> Tuple[Dict[int, Dict[str, Any
             "G..P..A.. UK.. (tanpa >35/<20) -> Z35.2; G..P..A.. UK.. + umur <20th -> Z35.6. "
             "Aturan TB / Suspek (susp = observasi): SOPT / sequelae of TB -> B90.9; "
             "susp TB / observasi TB -> Z03.0; susp / observasi lain (mis. 'susp ASD') -> Z03.8. "
+            "Aturan Echo EF > 50%: Jika di bukti_klinis/Echo terdapat nilai EF/LVEF > 50 (mis. EF 57, EF 59, EF 66, LVEF 60%), maka untuk diagnosa HF, CHF, atau ADHF WAJIB gunakan kode Z03.5 (Observation for other suspected cardiovascular diseases), BUKAN I50.x dan JANGAN digabung ke I11.0; jika EF <= 50 atau tidak ada Echo EF, koding HF/CHF/ADHF normal (I50.x). "
             "OA Genu selalu M17.0; jika hanya 'OA' cek Keluhan & Anamnesis (S). "
             "Jika tertulis 'riwayat <penyakit>' (mis. 'riwayat asfiksia', selain riwayat obstetri), cari kode penyakit utamanya saja (mis. 'asfiksia' -> R09.0), BUKAN kode riwayat Z85-Z87. "
         "Jika tertulis 'Post op <kondisi>' (mis. 'Post op TE'), cari kode kondisi/indikasinya saja (mis. 'TE' -> J35.0), BUKAN Z98.x/Z48.x. "
@@ -408,7 +459,7 @@ def _call_ai_batch(items: List[Dict[str, Any]]) -> Tuple[Dict[int, Dict[str, Any
             "JANGAN beri kode obstetri O00-O99 pada pasien anak. "
             "Tugas Anda:\n"
             "1. Sumber Klinis & Pemecahan: Jadikan field 'teks' (kolom Diagnosa) sebagai acuan utama didukung 'bukti_klinis' (Keluhan S, Obyektif O, Hasil Penunjang, Rencana P/I). JANGAN mengandalkan ICD-10 Dokter/SEP. Pisahkan diagnosa berbeda menjadi elemen terpisah dalam 'items'.\n"
-            "2. Normalisasi Singkatan Lintas Poli & Gigi FDI: PERTAHANKAN penulisan asli pada 'nama' (mis. 'KG26' tetap 'KG26', 'NP16' tetap 'NP16'), tetapi terjemahkan sebelum mencari kode: HT=Hipertensi(I10), DM=Diabetes Mellitus, PPOK=J44.x(J44.1 eksaserbasi, J44.90 ACOS), SOPT=B90.9, BE=Bronkiektasis(J47 standar, J47.0 stabil IM, J47.1 eksaserbasi IM), ISK=N39.0, GEA=A09.9, DHF=A91.9/A91.0/A91.1, TB=A15-A19 WHO Standar (JANGAN pakai sub-kode IM untuk TB); SNH=I63.9, ICH=I61.9, HNP=M51.x, OA=M17.0(genu)/cek S, LBP=M54.5, STT=D21.x, BPPV=H81.1; ASD(anak/rehab non-jantung)=F84.0, ID(rehab)=Intellectual Disability(F71.1), GDD=F88, GBE=F80.1, GBRE=F80.2, ISPA=J06.9. Poli Gigi: pisahkan nomor elemen FDI 2 digit (mis. KG26, gr36, GP46, NP16 — BUKAN kode ICD!): KG=Karies Gigi(K02.9), NP/GP=Nekrosis Pulpa(K04.1), GR=Gangren Radiks(K08.3), KME=K02.0, KMD=K02.1, KMP/IP=K04.0, Impaksi=Gigi Impaksi(K01.10-K01.18 sesuai FDI/anatomi atau K01.19 unspecified IM).\n"
+            "2. Normalisasi Singkatan Lintas Poli & Gigi FDI: PERTAHANKAN penulisan asli pada 'nama' (mis. 'KG26' tetap 'KG26', 'NP16' tetap 'NP16'), tetapi terjemahkan sebelum mencari kode: HT=Hipertensi(I10), DM=Diabetes Mellitus, PPOK=J44.x(J44.1 eksaserbasi, J44.90 ACOS), SOPT=B90.9, BE=Bronkiektasis(J47 standar, J47.0 stabil IM, J47.1 eksaserbasi IM), ISK=N39.0, GEA=A09.9, DHF=A91.9/A91.0/A91.1, TB=A15-A19 WHO Standar (JANGAN pakai sub-kode IM untuk TB); SNH=I63.9, ICH=I61.9, HNP=M51.2 (pakai M51.1† G55.1* HANYA jika dokter menulis eksplisit radikulopati/sciatica/ischialgia di Diagnosa, JANGAN naikkan dari keluhan nyeri menjalar di S), OA=M17.0(genu)/cek S, LBP=M54.5, STT=D21.x, BPPV=H81.1; ASD(anak/rehab non-jantung)=F84.0, ID(rehab)=Intellectual Disability(F71.1), GDD=F88, GBE=F80.1, GBRE=F80.2, ISPA=J06.9. Poli Gigi: pisahkan nomor elemen FDI 2 digit (mis. KG26, gr36, GP46, NP16 — BUKAN kode ICD!): KG=Karies Gigi(K02.9), NP/GP=Nekrosis Pulpa(K04.1), GR=Gangren Radiks(K08.3), KME=K02.0, KMD=K02.1, KMP/IP=K04.0, Impaksi=Gigi Impaksi(K01.10-K01.18 sesuai FDI/anatomi atau K01.19 unspecified IM).\n"
             "3. ATURAN KEPUTUSAN STANDAR vs ICD-10 IM (Semua Bab): Pertahankan WHO ICD-10 Standar sebagai default, tetapi WAJIB pilih kode ICD-10 IM jika memenuhi salah satu pemicu:\n"
             "   - Pemicu A/B: Diagnosa + 'bukti_klinis' punya rincian eksplisit (grade, fase akut/kronis/eksaserbasi/stabil, sisi/elemen gigi) yang cocok dengan kode 5 karakter / sub-kode pecahan di 'referensi_cm_im' atau master IM (kecuali TB A15-A19 tetap WHO Standar karena sudah tersedia di INA-CBGs).\n"
             "   - Pemicu C (Unspecified IM): Kondisi tidak spesifik dan tersedia kode unspecified baru di IM (mis. A91.9, B86.9, B37.09, C64.9, K01.19), WAJIB pakai kode IM tersebut.\n"
@@ -433,6 +484,7 @@ def _call_ai_batch(items: List[Dict[str, Any]]) -> Tuple[Dict[int, Dict[str, Any
         "SOPT / sequelae of TB / pasca TB -> B90.9; "
         "susp TB / observasi TB -> Z03.0; "
         "susp / observasi (umum, selain TB, mis. 'susp ASD') -> Z03.8. "
+        "Aturan Echo EF > 50%: Jika di bukti_klinis/Echo terdapat nilai EF/LVEF > 50 (mis. EF 57, EF 59, EF 66, LVEF 60%), maka untuk diagnosa HF, CHF, atau ADHF WAJIB gunakan kode Z03.5 (Observation for other suspected cardiovascular diseases), BUKAN I50.x dan JANGAN digabung ke I11.0; jika EF <= 50 atau tidak ada Echo EF, koding HF/CHF/ADHF normal (I50.x). "
         "OA Genu selalu M17.0; jika hanya 'OA' cek Keluhan & Anamnesis (S). "
         "Jika tertulis 'riwayat <penyakit>' (mis. 'riwayat asfiksia', selain riwayat obstetri), cari kode penyakit utamanya saja (mis. 'asfiksia' -> R09.0), BUKAN kode riwayat Z85-Z87. "
         "Jika tertulis 'Post op <kondisi>' (mis. 'Post op TE'), cari kode kondisi/indikasinya saja (mis. 'TE' -> J35.0), BUKAN Z98.x/Z48.x. "
@@ -475,7 +527,7 @@ def _call_ai_batch(items: List[Dict[str, Any]]) -> Tuple[Dict[int, Dict[str, Any
     }
     base_body: Dict[str, Any] = {
         "model": settings.AI_MODEL,
-        "temperature": 0.1,
+        "temperature": 0.0 if _retry > 0 else 0.1,
         "max_tokens": 8192,
         "messages": [
             {"role": "system", "content": system_prompt},
@@ -484,7 +536,17 @@ def _call_ai_batch(items: List[Dict[str, Any]]) -> Tuple[Dict[int, Dict[str, Any
     }
 
     with httpx.Client(timeout=settings.AI_TIMEOUT_SECONDS) as client:
-        resp = client.post(url, headers=headers, json={**base_body, "reasoning_effort": "low"})
+        resp = client.post(
+            url,
+            headers=headers,
+            json={**base_body, "reasoning_effort": "low", "response_format": {"type": "json_object"}},
+        )
+        if resp.status_code == 400:
+            resp = client.post(
+                url,
+                headers=headers,
+                json={**base_body, "reasoning_effort": "low"},
+            )
         if resp.status_code == 400:
             resp = client.post(url, headers=headers, json=base_body)
         resp.raise_for_status()
@@ -493,25 +555,42 @@ def _call_ai_batch(items: List[Dict[str, Any]]) -> Tuple[Dict[int, Dict[str, Any
     tokens_used = int((data.get("usage") or {}).get("total_tokens") or 0)
     choice0 = (data.get("choices") or [{}])[0]
     content = ((choice0.get("message") or {}).get("content") or "").strip()
+
+    def _split_and_retry(extra_tokens: int) -> Tuple[Dict[int, Dict[str, Any]], int]:
+        mid = len(items) // 2
+        merged_res: Dict[int, Dict[str, Any]] = {}
+        total_tok = extra_tokens
+        last_err: Optional[Exception] = None
+        for sub_items in (items[:mid], items[mid:]):
+            try:
+                sub_res, sub_tok = _call_ai_batch(sub_items, _retry=_retry)
+                merged_res.update(sub_res)
+                total_tok += sub_tok
+            except Exception as exc:
+                last_err = exc
+        if merged_res or last_err is None:
+            return merged_res, total_tok
+        raise last_err
+
     if not content:
         if len(items) > 1:
-            mid = len(items) // 2
-            left_res, left_tok = _call_ai_batch(items[:mid])
-            right_res, right_tok = _call_ai_batch(items[mid:])
-            return {**left_res, **right_res}, tokens_used + left_tok + right_tok
+            return _split_and_retry(tokens_used)
+        if _retry < 1:
+            sub_res, sub_tok = _call_ai_batch(items, _retry=_retry + 1)
+            return sub_res, tokens_used + sub_tok
         finish_r = choice0.get("finish_reason") or "empty"
         raise ValueError(
             f"Layanan AI mengembalikan jawaban kosong (finish_reason={finish_r}). Coba ulangi lagi."
         )
-    if content.startswith("```"):
-        content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content, flags=re.DOTALL).strip()
     try:
-        parsed = json.loads(content)
+        parsed = _parse_ai_json_response(content)
     except json.JSONDecodeError:
-        m_json = re.search(r"\{.*\}", content, re.DOTALL)
-        if not m_json:
-            raise
-        parsed = json.loads(m_json.group(0))
+        if len(items) > 1:
+            return _split_and_retry(tokens_used)
+        if _retry < 1:
+            sub_res, sub_tok = _call_ai_batch(items, _retry=_retry + 1)
+            return sub_res, tokens_used + sub_tok
+        raise
     results_list = parsed.get("results") if isinstance(parsed, dict) else parsed
     out: Dict[int, Dict[str, Any]] = {}
     if isinstance(results_list, list):
@@ -608,6 +687,7 @@ def validate_entry_with_who_case_rules(
     is_pregnancy: bool = False,
     sitb_number: str = "",
     enforce_sitb: bool = False,
+    clinical_context: str = "",
 ) -> Optional[Dict[str, Any]]:
     """Run Uji Kaidah Kasus ICD-10 (highest-score lookup + age rules + SITB check + Vol.1 validation)."""
     diag_rows = entry.get("diagnosa_rows") or []
@@ -661,8 +741,12 @@ def validate_entry_with_who_case_rules(
                 raw_code = ""
                 dr["icd10"] = ""
 
-        # Enforce explicit facility rules for susp/observasi (Z03.0 / Z03.8) and SOPT/sequelae TB (B90.9)
+        # Enforce explicit facility rules for susp/observasi (Z03.0 / Z03.8), SOPT (B90.9), and Echo EF > 50 (Z03.5 for HF/CHF/ADHF)
         rule_override = _resolve_susp_or_sopt_override(diag_txt, first_tok or raw_code)
+        if not rule_override and dr.get("sumber") != "manual" and clinical_context and is_hf_chf_adhf_diagnosa(diag_txt):
+            ef_val_who = extract_echo_ef_value(clinical_context=clinical_context)
+            if ef_val_who is not None and ef_val_who > 50.0:
+                rule_override = ("Z03.5", "Observation for other suspected cardiovascular diseases")
         if rule_override and (not exact_map or rule_override[0] in exact_map):
             target_obs_code, default_obs_desc = rule_override
             prev_tok = first_tok or raw_code
@@ -851,45 +935,23 @@ def validate_entry_with_who_case_rules(
     sitb_changed = False
     clean_sitb = (sitb_number or "").strip()
     if enforce_sitb:
+        sitb_changed = apply_tb_sitb_rule(diag_rows, clean_sitb, icd10_index=idx_map)
         for dr in diag_rows:
-            toks = re.findall(r"[A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,2})?", (dr.get("icd10") or "").upper())
-            cur_tok = toks[0] if toks else ""
-            is_active_tb = bool(cur_tok and re.match(r"^A1[5-9](?:\.|$)", cur_tok))
-            saved_tb = str(dr.get("tb_kode_asal") or "").strip().upper()
-            was_downgraded_tb = bool(cur_tok == "Z03.0" and re.match(r"^A1[5-9](?:\.|$)", saved_tb))
-            if is_active_tb or was_downgraded_tb:
-                if clean_sitb:
-                    dr["no_sitb"] = clean_sitb
-                    dr["tb_sitb_status"] = "TERDAFTAR_SITB"
-                    if was_downgraded_tb:
-                        ref_tb = exact_map.get(saved_tb) if exact_map else None
-                        val_tb = svc.validate_code(saved_tb)
-                        dr["icd10"] = saved_tb
-                        dr["deskripsi_icd10"] = (ref_tb or {}).get("deskripsi") or val_tb.get("judul") or dr.get("deskripsi_icd10") or ""
-                        dr["icd10_valid_db"] = True
-                        dr["icd10_db_status"] = "exact"
-                        dr["icd10_db_kode"] = saved_tb
-                        dr["icd10_db_deskripsi"] = dr["deskripsi_icd10"]
-                        dr["icd10_replaced_by_db"] = bool(dr.get("icd10_ai_awal") and dr.get("icd10_ai_awal") != saved_tb)
-                        sitb_changed = True
-                else:
-                    dr["no_sitb"] = ""
-                    dr["tb_sitb_status"] = "TANPA_SITB"
-                    if is_active_tb and (not exact_map or "Z03.0" in exact_map or svc.validate_code("Z03.0").get("status") == "VALID"):
-                        if not saved_tb:
-                            dr["tb_kode_asal"] = cur_tok
-                        if not dr.get("icd10_ai_awal"):
-                            dr["icd10_ai_awal"] = cur_tok
-                        ref_z03 = exact_map.get("Z03.0") if exact_map else None
-                        z03_desc = (ref_z03 or {}).get("deskripsi") or "Observation for suspected tuberculosis"
-                        dr["icd10"] = "Z03.0"
-                        dr["deskripsi_icd10"] = z03_desc
-                        dr["icd10_valid_db"] = True
-                        dr["icd10_db_status"] = "exact"
-                        dr["icd10_db_kode"] = "Z03.0"
-                        dr["icd10_db_deskripsi"] = z03_desc
-                        dr["icd10_replaced_by_db"] = True
-                        sitb_changed = True
+            if not isinstance(dr, dict) or dr.get("sumber") == "manual":
+                continue
+            if dr.get("tb_sitb_status") == "TERDAFTAR_SITB":
+                toks_tb = re.findall(r"[A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,2})?", (dr.get("icd10") or "").upper())
+                if toks_tb:
+                    first_tb = toks_tb[0]
+                    ref_tb = exact_map.get(first_tb) if exact_map else None
+                    val_tb = svc.validate_code(first_tb)
+                    desc_tb = (ref_tb or {}).get("deskripsi") or val_tb.get("judul") or dr.get("deskripsi_icd10") or ""
+                    if desc_tb:
+                        dr["deskripsi_icd10"] = desc_tb
+                    dr["icd10_valid_db"] = True
+                    dr["icd10_db_status"] = "exact"
+                    dr["icd10_db_kode"] = first_tb
+                    dr["icd10_db_deskripsi"] = dr.get("deskripsi_icd10") or ""
 
     if applied_combos or sitb_changed:
         rebuilt_items = []
@@ -1054,6 +1116,7 @@ def validate_upload_batch_with_who(
             is_pregnancy=is_preg,
             sitb_number=sitb_num,
             enforce_sitb=True,
+            clinical_context=extract_supporting_clinical_text(meta_existing),
         )
         tind_validated, _, _ = validate_doctor_icd9_rows(
             entry.get("tindakan_rows") or [],
@@ -1375,7 +1438,6 @@ def run_ai_batch_coding(
                 ("btap", r"\b(?:bta\s*(?:\+|positif|pos))\b"),
                 ("btan", r"\b(?:bta\s*(?:-|negatif|neg))\b"),
                 ("miel", r"\b(?:mielopati|myelopathy)\b"),
-                ("radik", r"\b(?:radikulopati|radiculopathy)\b"),
                 ("enam", r"\b(?:email|enamel)\b"),
                 ("dent", r"\b(?:dentin|dentine)\b"),
             ):
@@ -1384,6 +1446,10 @@ def run_ai_batch_coding(
             _, clin_fdi = split_dental_fdi_notation(clin_txt)
             if clin_fdi:
                 tags.append(f"fdi{clin_fdi[0]}")
+            if is_hf_chf_adhf_diagnosa(diag_txt):
+                ef_tag_val = extract_echo_ef_value(clinical_context=clin_txt)
+                if ef_tag_val is not None:
+                    tags.append("ef_gt50" if ef_tag_val > 50.0 else "ef_le50")
             return "|".join(tags)
 
         active_targets = (
@@ -1473,6 +1539,7 @@ def run_ai_batch_coding(
         chunks.append(cur_normal)
 
     chunk_results: List[Tuple[List[Dict[str, Any]], Dict[int, Dict[str, Any]], int]] = []
+    chunk_errors: List[str] = []
     if len(chunks) <= 1:
         for ch in chunks:
             res_map, ch_tok = _call_ai_batch(ch)
@@ -1481,8 +1548,13 @@ def run_ai_batch_coding(
         with ThreadPoolExecutor(max_workers=min(8, len(chunks))) as pool:
             futs = [(ch, pool.submit(_call_ai_batch, ch)) for ch in chunks]
             for ch, fut in futs:
-                res_map, ch_tok = fut.result()
-                chunk_results.append((ch, res_map, ch_tok))
+                try:
+                    res_map, ch_tok = fut.result()
+                    chunk_results.append((ch, res_map, ch_tok))
+                except Exception as ch_exc:
+                    chunk_errors.append(str(ch_exc))
+        if not chunk_results and chunk_errors:
+            raise ValueError(chunk_errors[0])
 
     for chunk, res_map, chunk_tokens in chunk_results:
         tokens_used += int(chunk_tokens or 0)
@@ -1676,12 +1748,41 @@ def run_ai_batch_coding(
                 is_pregnancy=mr_preg_map.get(mr.id, False),
                 sitb_number=sitb_num,
                 enforce_sitb=True,
+                clinical_context=mr_clinical_map.get(mr.id, ""),
             )
         else:
             kaidah_summary = existing_override.get("kaidah_kasus_icd10")
         if sys_filter in {"ALL", "ICD9"}:
             trows_cur = entry.get("tindakan_rows") or []
-            if any(
+            tono_applied_ai = False
+            if not meta.get("koding_manual"):
+                _, tono_max_ai = extract_tonometri_info(
+                    meta=meta,
+                    clinical_context=mr_clinical_map.get(mr.id, ""),
+                )
+                if tono_max_ai is not None and tono_max_ai > 20.0:
+                    eye_poli_ai = next(
+                        (
+                            str(d.get("poli") or "").strip()
+                            for d in (entry.get("diagnosa_rows") or [])
+                            if isinstance(d, dict) and any(kw in str(d.get("poli") or "").lower() for kw in ("mata", "eye", "oftal"))
+                        ),
+                        meta.get("poli_pdf") or "-",
+                    )
+                    trows_cur = apply_tonometri_gt20_icd9_rule(trows_cur, default_poli=eye_poli_ai)
+                    seen_c9_ai = set()
+                    dedup_trows_ai: List[Dict[str, Any]] = []
+                    for tr_ai in trows_cur:
+                        c9_key = str(tr_ai.get("icd9") or "").strip().upper()
+                        if c9_key and c9_key in seen_c9_ai:
+                            continue
+                        if c9_key:
+                            seen_c9_ai.add(c9_key)
+                        dedup_trows_ai.append(tr_ai)
+                    trows_cur = dedup_trows_ai
+                    entry["tindakan_rows"] = trows_cur
+                    tono_applied_ai = True
+            if tono_applied_ai or any(
                 isinstance(r, dict)
                 and str(r.get("icd9") or "").strip()
                 and r.get("icd9_valid_db") is None
@@ -1724,6 +1825,8 @@ def run_ai_batch_coding(
             "kaidah_kasus_icd10": kaidah_summary,
             "kaidah_kasus_icd9": kaidah_icd9_summary,
         }
+        if mr.id in updated_mr_ids:
+            meta.pop("excel_exported_at", None)
         mr.extracted_metadata = meta
         flag_modified(mr, "extracted_metadata")
 

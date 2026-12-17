@@ -1495,6 +1495,7 @@ def _extract_gabungan_sitb(
         "sitb",
         "no_sitb",
         "nomor_sitb",
+        "nomer_sitb",
         "no_reg_sitb",
         "no_register_sitb",
         "nomor_register_sitb",
@@ -1517,14 +1518,40 @@ def _extract_gabungan_sitb(
         if not txt:
             continue
         m = re.search(
-            r"\b(?:no\.?\s*(?:reg(?:ister)?\.?\s*)?sitb|register\s+sitb)\s*[:=]\s*([A-Z0-9./-]{4,})",
+            r"\b(?:(?:no\.?|nomor|nomer)\s*[;:]?\s*(?:reg(?:ister)?\.?\s*)?)?(?:sitb|stib)\s*[:;=]?\s*;?\s*([A-Z0-9][A-Z0-9./-]{5,})",
             str(txt),
             re.IGNORECASE,
         )
         if m:
             cleaned = _clean_sitb_value(m.group(1))
-            if cleaned:
+            if cleaned and re.search(r"\d", cleaned):
                 return cleaned
+    return ""
+
+
+def _clean_penunjang_field(raw_val: Any) -> str:
+    txt = str(raw_val or "").strip()
+    if not txt:
+        return ""
+    if txt.lower() in {"-", "--", "none", "null", "nan", "n/a", "na"}:
+        return ""
+    return txt
+
+
+def _extract_gabungan_tonometri(
+    rows: List[Dict[str, str]],
+    vsum: Dict[str, str],
+) -> str:
+    tono_norms = {"tonometri", "tonometry", "tono", "tio", "nilai_tonometri", "hasil_tonometri"}
+    for container in [*rows, vsum]:
+        if not isinstance(container, dict):
+            continue
+        for k, v in container.items():
+            nk = _normalize_header(str(k))
+            if nk in tono_norms or "tonometri" in nk or "tonometry" in nk:
+                cleaned = _clean_penunjang_field(v)
+                if cleaned:
+                    return cleaned
     return ""
 
 
@@ -1705,8 +1732,15 @@ def parse_gabungan_excel(
             or ""
         ).strip()
         resep_dan_riwayat = (first.get("Resep & Riwayat Obat") or "").strip()
-        echo_str = (first.get("Echo") or "").strip()
-        spiro_str = (first.get("Spirometri") or "").strip()
+        echo_str = next(
+            (_clean_penunjang_field(r.get("Echo")) for r in [*rows, vsum] if _clean_penunjang_field(r.get("Echo"))),
+            "",
+        )
+        tonometri_str = _extract_gabungan_tonometri(rows, vsum)
+        spiro_str = next(
+            (_clean_penunjang_field(r.get("Spirometri")) for r in [*rows, vsum] if _clean_penunjang_field(r.get("Spirometri"))),
+            "",
+        )
         uji_fungsi_str = next(
             (str(r.get("Uji Fungsi") or "").strip() for r in [*rows, vsum] if str(r.get("Uji Fungsi") or "").strip()),
             "",
@@ -1722,7 +1756,13 @@ def parse_gabungan_excel(
         sitb_str = _extract_gabungan_sitb(
             rows,
             vsum,
-            [hasil_penunjang_str, detail_verif, keterangan_str],
+            [
+                hasil_penunjang_str,
+                detail_verif,
+                keterangan_str,
+                *(str(r.get("Keluhan & Anamnesis (S)") or "") for r in rows),
+                *(str(r.get("Rencana & Instruksi (P/I)") or "") for r in rows),
+            ],
         )
         tgl_lahir_iso, umur_tahun, umur_hari = _extract_gabungan_age(rows, vsum, tgl_sep_iso)
 
@@ -1928,6 +1968,7 @@ def parse_gabungan_excel(
                 "ringkasan_hasil": hasil_penunjang_str,
                 "hasil_list": [],
                 "echo": echo_str,
+                "tonometri": tonometri_str,
                 "spirometri": spiro_str,
                 "uji_fungsi": uji_fungsi_str,
                 "sitb": sitb_str,

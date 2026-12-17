@@ -1,11 +1,12 @@
+from datetime import datetime, timezone
 import io
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import pandas as pd
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from pydantic import BaseModel
-from sqlalchemy import func, or_
+from sqlalchemy import String, cast, func, or_
 from sqlalchemy.orm import Session, defer
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -108,6 +109,7 @@ class KodingExportIn(BaseModel):
     tanggal_akhir: Optional[str] = None
     search: Optional[str] = None
     check_ids: Optional[List[int]] = None
+    only_unexported: bool = False
 
 
 class WhoSuggestIn(BaseModel):
@@ -902,7 +904,14 @@ def _strip_dagger_asterisk_for_excel(code_str: str) -> List[str]:
     return [tok.strip() for tok in clean.split() if tok.strip() and tok.strip() not in {"-", "--"}]
 
 
-def _expand_excel_rows_for_entry(idx: int, entry: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _expand_excel_rows_for_entry(
+    idx: int,
+    entry: Dict[str, Any],
+    export_status: str = "BARU / BELUM DIEXPORT",
+    include_sitb: bool = False,
+    include_tono: bool = False,
+    include_echo: bool = False,
+) -> List[Dict[str, Any]]:
     """Build Excel rows per SEP (Konsul split per clinic) with joined diagnosa/ICD-10 and tindakan/ICD-9."""
     poli_list = entry.get("poliklinik") or []
     is_konsul = bool(entry.get("is_konsul"))
@@ -994,6 +1003,11 @@ def _expand_excel_rows_for_entry(idx: int, entry: Dict[str, Any]) -> List[Dict[s
             if code not in tind_codes:
                 tind_codes.append(code)
 
+    # Tonometri > 20 mmHg (even one eye, e.g. 21/15) -> ensure 95.01 ; 89.11 appear first.
+    if entry.get("tonometri_gt20") and not entry.get("koding_manual"):
+        rest_codes = [c for c in tind_codes if c not in {"95.01", "89.11"}]
+        tind_codes = ["95.01", "89.11"] + rest_codes
+
     row_poli = " ; ".join(poli_names) if poli_names else (poli_list[0] if poli_list else "-")
     clean_diag_codes: List[str] = []
     seen_excel_codes = {primary_kode.upper()} if primary_kode else set()
@@ -1017,21 +1031,41 @@ def _expand_excel_rows_for_entry(idx: int, entry: Dict[str, Any]) -> List[Dict[s
     else:
         tindakan_cell = " ; ".join(tind_names)
 
-    return [
-        {
-            "No": idx,
-            "Periode": entry.get("periode") or "",
-            "No. SEP": entry.get("no_sep") or "",
-            "No. Rekam Medis": entry.get("no_rm") or "",
-            "Jenis Kunjungan": jenis_kunjungan,
-            "Poliklinik": row_poli,
-            "Diagnosa": " ; ".join(diag_labels),
-            "Kode ICD-10": icd10_cell,
-            "Tindakan": tindakan_cell,
-            "Kode ICD-9": " ; ".join(tind_codes),
-            "Tanggal Uji Fungsi": uji_fungsi_tgl,
-        }
-    ]
+    row_dict: Dict[str, Any] = {
+        "No": idx,
+        "Periode": entry.get("periode") or "",
+        "No. SEP": entry.get("no_sep") or "",
+        "No. Rekam Medis": entry.get("no_rm") or "",
+        "Jenis Kunjungan": jenis_kunjungan,
+        "Poliklinik": row_poli,
+        "Diagnosa": " ; ".join(diag_labels),
+        "Kode ICD-10": icd10_cell,
+        "Tindakan": tindakan_cell,
+        "Kode ICD-9": " ; ".join(tind_codes),
+        "Tanggal Uji Fungsi": uji_fungsi_tgl,
+    }
+    if include_sitb:
+        row_dict["No. SITB"] = str(entry.get("no_sitb") or "").strip()
+    if include_tono:
+        row_dict["Tonometri"] = str(entry.get("tonometri") or "").strip()
+    if include_echo:
+        row_dict["Echo"] = str(entry.get("echo") or "").strip()
+    row_dict["Status Export"] = export_status
+
+    return [row_dict]
+
+
+def _is_mr_unexported(mr: MedicalRecordCheck) -> bool:
+    return not bool((mr.extracted_metadata or {}).get("excel_exported_at"))
+
+
+def _count_unexported_query(query_obj) -> int:
+    return query_obj.filter(
+        or_(
+            MedicalRecordCheck.extracted_metadata.is_(None),
+            ~cast(MedicalRecordCheck.extracted_metadata, String).like('%"excel_exported_at"%'),
+        )
+    ).count()
 
 
 def _export_koding_excel(
@@ -1043,11 +1077,12 @@ def _export_koding_excel(
     tanggal_akhir: Optional[str] = None,
     search: Optional[str] = None,
     check_ids: Optional[List[int]] = None,
+    only_unexported: bool = False,
 ) -> Response:
     icd10_refs = get_cached_icd_refs(db, current_user.facility_id, "ICD10")
     icd9_refs = get_cached_icd_refs(db, current_user.facility_id, "ICD9")
 
-    entries: List[Dict[str, Any]] = []
+    exported_pairs: List[Tuple[MedicalRecordCheck, Dict[str, Any]]] = []
     if check_ids is not None:
         if check_ids:
             records = (
@@ -1060,8 +1095,8 @@ def _export_koding_excel(
             )
             order_map = {cid: idx for idx, cid in enumerate(check_ids)}
             records.sort(key=lambda r: order_map.get(r.id, 10**9))
-            entries = [
-                build_koding_entry(m, icd10_refs=icd10_refs, icd9_refs=icd9_refs)
+            exported_pairs = [
+                (m, build_koding_entry(m, icd10_refs=icd10_refs, icd9_refs=icd9_refs))
                 for m in records
             ]
     else:
@@ -1080,8 +1115,8 @@ def _export_koding_excel(
         ]
         if search and search.strip():
             q_low = search.strip().lower()
-            entries = [
-                e
+            exported_pairs = [
+                (m, e)
                 for m, e in zip(records, built)
                 if q_low in (m.no_sep or "").lower()
                 or q_low in (m.nama_pasien or "").lower()
@@ -1089,13 +1124,32 @@ def _export_koding_excel(
                 or _matches_koding_search(e, search)
             ]
         else:
-            entries = built
+            exported_pairs = list(zip(records, built))
+
+    if only_unexported:
+        exported_pairs = [(m, e) for m, e in exported_pairs if _is_mr_unexported(m)]
+
+    has_any_sitb = any(str(e.get("no_sitb") or "").strip() for _, e in exported_pairs)
+    has_any_tono = any(str(e.get("tonometri") or "").strip() for _, e in exported_pairs)
+    has_any_echo = any(str(e.get("echo") or "").strip() for _, e in exported_pairs)
 
     rows: List[Dict[str, Any]] = []
     sep_row_spans: List[tuple[int, int, List[Dict[str, Any]]]] = []
     cur_excel_row = 2  # Row 1 is Excel header
-    for idx, entry in enumerate(entries, start=1):
-        sep_rows = _expand_excel_rows_for_entry(idx, entry)
+    new_count = 0
+    for idx, (m, entry) in enumerate(exported_pairs, start=1):
+        is_new = _is_mr_unexported(m)
+        if is_new:
+            new_count += 1
+        export_status = "BARU / BELUM DIEXPORT" if is_new else "SUDAH DIEXPORT"
+        sep_rows = _expand_excel_rows_for_entry(
+            idx,
+            entry,
+            export_status=export_status,
+            include_sitb=has_any_sitb,
+            include_tono=has_any_tono,
+            include_echo=has_any_echo,
+        )
         rows.extend(sep_rows)
         end_excel_row = cur_excel_row + len(sep_rows) - 1
         sep_row_spans.append((cur_excel_row, end_excel_row, sep_rows))
@@ -1103,24 +1157,53 @@ def _export_koding_excel(
 
     sheet_name = "Data Koding"
     buf = io.BytesIO()
+    empty_info = (
+        "Tidak ada berkas baru / belum diexport yang cocok."
+        if only_unexported
+        else "Tidak ada data koding yang cocok untuk diekspor."
+    )
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-        df = pd.DataFrame(sanitize_excel_rows(rows) or [{"Info": "Tidak ada data koding yang cocok untuk diekspor."}])
+        df = pd.DataFrame(sanitize_excel_rows(rows) or [{"Info": empty_info}])
         df.to_excel(writer, sheet_name=sheet_name, index=False)
         ws = writer.sheets[sheet_name]
         header_fill = PatternFill(start_color="0F766E", end_color="0F766E", fill_type="solid")
         header_font = Font(bold=True, color="FFFFFF")
+        new_row_fill = PatternFill(start_color="FEF9C3", end_color="FEF9C3", fill_type="solid")
+        new_status_font = Font(bold=True, color="92400E")
+        done_status_font = Font(color="475569")
         thin_side = Side(style="thin", color="CBD5E1")
         cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
 
-        for cell in ws[1]:
+        status_col_idx: Optional[int] = None
+        extra_sep_merge_cols: List[int] = []
+        text_format_cols = set()
+        for c_idx, cell in enumerate(ws[1], start=1):
             cell.fill = header_fill
             cell.font = header_font
             cell.alignment = Alignment(horizontal="left", vertical="center")
             cell.border = cell_border
+            hdr_lbl = str(cell.value or "").strip()
+            if hdr_lbl == "Status Export":
+                status_col_idx = c_idx
+                extra_sep_merge_cols.append(c_idx)
+            elif hdr_lbl in {"No. SITB", "Tonometri", "Echo"}:
+                extra_sep_merge_cols.append(c_idx)
+            if hdr_lbl in {"No. SEP", "No. Rekam Medis", "No. SITB", "Tonometri"}:
+                text_format_cols.add(c_idx)
         for row_cells in ws.iter_rows(min_row=2):
-            for cell in row_cells:
+            is_new_row = bool(
+                status_col_idx
+                and str(row_cells[status_col_idx - 1].value or "").strip() == "BARU / BELUM DIEXPORT"
+            )
+            for c_idx, cell in enumerate(row_cells, start=1):
                 cell.alignment = Alignment(vertical="top", wrap_text=True)
                 cell.border = cell_border
+                if c_idx in text_format_cols:
+                    cell.number_format = "@"
+                if is_new_row:
+                    cell.fill = new_row_fill
+                if status_col_idx and c_idx == status_col_idx:
+                    cell.font = new_status_font if is_new_row else done_status_font
 
         for col_cells in ws.columns:
             max_len = max(
@@ -1131,10 +1214,11 @@ def _export_koding_excel(
             ws.column_dimensions[col_letter].width = min(max(max_len + 4, 10), 60)
 
         if rows:
+            sep_merge_cols = [1, 2, 3, 4, 5] + extra_sep_merge_cols
             for r_start, r_end, sep_rows in sep_row_spans:
-                # Merge SEP-level columns (No, Periode, No. SEP, No. Rekam Medis, Jenis Kunjungan) when SEP spans multiple rows
+                # Merge SEP-level columns (No, Periode, No. SEP, No. Rekam Medis, Jenis Kunjungan, Status Export) when SEP spans multiple rows
                 if r_end > r_start:
-                    for col_idx in (1, 2, 3, 4, 5):
+                    for col_idx in sep_merge_cols:
                         ws.merge_cells(
                             start_row=r_start,
                             start_column=col_idx,
@@ -1169,6 +1253,15 @@ def _export_koding_excel(
                         p_start = r_start + offset
                         prev_poli = cur_poli or ""
 
+    if exported_pairs:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        for m, _ in exported_pairs:
+            meta_upd = dict(m.extracted_metadata or {})
+            meta_upd["excel_exported_at"] = now_iso
+            m.extracted_metadata = meta_upd
+            flag_modified(m, "extracted_metadata")
+        db.commit()
+
     period_label = (
         f"{tanggal_awal}_sd_{tanggal_akhir}"
         if (tanggal_awal and tanggal_akhir and tanggal_awal != tanggal_akhir)
@@ -1180,13 +1273,18 @@ def _export_koding_excel(
         action="EXPORT_KODING_EXCEL",
         resource_type="medical_record_check",
         resource_id=period_label,
-        detail=f"Ekspor Excel Koding ({len(entries)} SEP)",
+        detail=(
+            f"Ekspor Excel Koding ({len(exported_pairs)} SEP, {new_count} baru/susulan"
+            + (", mode khusus belum diexport" if only_unexported else "")
+            + ")"
+        ),
         user_id=current_user.id,
         username=current_user.username,
         ip_address=request.client.host if request.client else "",
     )
     safe_period = re.sub(r"[^A-Za-z0-9_-]+", "_", period_label)
-    fname = sanitize_filename(f"koding_icd_{safe_period}.xlsx")
+    suffix = "_baru" if only_unexported else ""
+    fname = sanitize_filename(f"koding_icd_{safe_period}{suffix}.xlsx")
     return Response(
         content=buf.getvalue(),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1201,6 +1299,7 @@ def export_koding_excel_get(
     tanggal_awal: Optional[str] = None,
     tanggal_akhir: Optional[str] = None,
     search: Optional[str] = None,
+    only_unexported: bool = False,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -1212,6 +1311,7 @@ def export_koding_excel_get(
         tanggal_awal=tanggal_awal,
         tanggal_akhir=tanggal_akhir,
         search=search,
+        only_unexported=only_unexported,
     )
 
 
@@ -1231,6 +1331,7 @@ def export_koding_excel_post(
         tanggal_akhir=payload.tanggal_akhir,
         search=payload.search,
         check_ids=payload.check_ids,
+        only_unexported=payload.only_unexported,
     )
 
 
@@ -1273,10 +1374,12 @@ def list_koding_from_rekam_medis(
             ordered = ordered.filter(MedicalRecordCheck.no_sep.ilike(f"%{q_low}%"))
             if not has_date_range:
                 total = ordered.count()
+                unexported_total = _count_unexported_query(ordered)
                 sliced = ordered.offset(offset).limit(limit).all()
                 sliced_dates = resolve_mr_dates(db, current_user.facility_id, sliced)
                 return {
                     "total": total,
+                    "unexported_total": unexported_total,
                     "items": [
                         {
                             **build_koding_entry(m, icd10_refs=icd10_refs, icd9_refs=icd9_refs),
@@ -1292,11 +1395,13 @@ def list_koding_from_rekam_medis(
             all_rows = filter_mr_by_date_range(all_rows, all_dates, tanggal_awal, tanggal_akhir)
         if not has_search or is_sep_query:
             total = len(all_rows)
+            unexported_total = sum(1 for m in all_rows if _is_mr_unexported(m))
             sliced = all_rows[offset : offset + limit]
             if not has_date_range:
                 all_dates = resolve_mr_dates(db, current_user.facility_id, sliced)
             return {
                 "total": total,
+                "unexported_total": unexported_total,
                 "items": [
                     {
                         **build_koding_entry(m, icd10_refs=icd10_refs, icd9_refs=icd9_refs),
@@ -1337,11 +1442,13 @@ def list_koding_from_rekam_medis(
             if _matches_koding_search(entry, q_low):
                 matched_rows.append(m)
         total = len(matched_rows)
+        unexported_total = sum(1 for m in matched_rows if _is_mr_unexported(m))
         sliced = matched_rows[offset : offset + limit]
         if not has_date_range:
             all_dates = resolve_mr_dates(db, current_user.facility_id, sliced)
         return {
             "total": total,
+            "unexported_total": unexported_total,
             "items": [
                 {
                     **build_koding_entry(m, icd10_refs=icd10_refs, icd9_refs=icd9_refs),
@@ -1352,10 +1459,12 @@ def list_koding_from_rekam_medis(
         }
 
     total = q.count()
+    unexported_total = _count_unexported_query(q)
     items = ordered.offset(offset).limit(limit).all()
     date_map = resolve_mr_dates(db, current_user.facility_id, items)
     return {
         "total": total,
+        "unexported_total": unexported_total,
         "items": [
             {
                 **build_koding_entry(m, icd10_refs=icd10_refs, icd9_refs=icd9_refs),
@@ -1385,6 +1494,7 @@ def update_koding_codes(
     icd9_refs = get_cached_icd_refs(db, current_user.facility_id, "ICD9")
     meta = dict(mr.extracted_metadata or {})
     meta["koding_manual"] = True
+    meta.pop("excel_exported_at", None)
     meta["koding_override"] = {
         "diagnosa_rows": payload.diagnosa_rows,
         "tindakan_rows": payload.tindakan_rows,

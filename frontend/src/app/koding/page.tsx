@@ -68,6 +68,8 @@ interface KodingItem {
   umur_tahun?: number | null;
   umur_hari?: number | null;
   kategori_umur?: string;
+  excel_exported_at?: string;
+  is_unexported?: boolean;
   kaidah_kasus_icd10?: {
     status_kasus?: string;
     saran_kode_gabungan?: Array<{ kode_gabungan: string; judul: string }>;
@@ -468,7 +470,11 @@ export default function KodingPage() {
     },
   });
 
-  const { data, isLoading, isError, error, refetch } = useQuery<{ total: number; items: KodingItem[] }>({
+  const { data, isLoading, isError, error, refetch } = useQuery<{
+    total: number;
+    unexported_total?: number;
+    items: KodingItem[];
+  }>({
     queryKey: ["koding-list", tanggalAwal, tanggalAkhir, appliedSearch, page],
     enabled: hasActiveFilter,
     placeholderData: keepPreviousData,
@@ -654,9 +660,11 @@ export default function KodingPage() {
     })
     .slice(0, MAX_SEP_PER_PAGE);
   const totalMatching = data?.total ?? filteredItems.length;
+  const unexportedTotal =
+    data?.unexported_total ?? filteredItems.filter((it) => it.is_unexported).length;
   const totalPages = Math.max(1, Math.ceil(totalMatching / MAX_SEP_PER_PAGE));
 
-  async function handleExportExcel() {
+  async function handleExportExcel(onlyUnexported = false) {
     setSaveErr("");
     setExporting(true);
     try {
@@ -672,6 +680,7 @@ export default function KodingPage() {
           tanggal_awal: tanggalAwal || null,
           tanggal_akhir: tanggalAkhir || null,
           search: appliedSearch || null,
+          only_unexported: onlyUnexported,
         }),
       });
       if (!res.ok) {
@@ -687,9 +696,10 @@ export default function KodingPage() {
           ? `${tanggalAwal}_sd_${tanggalAkhir}`
           : tanggalAwal || tanggalAkhir || "semua";
       const cleanPeriode = dateLabel.replace(/[^A-Za-z0-9_-]+/g, "_");
-      a.download = `koding_icd_${cleanPeriode}.xlsx`;
+      a.download = `koding_icd_${cleanPeriode}${onlyUnexported ? "_baru" : ""}.xlsx`;
       a.click();
       URL.revokeObjectURL(objectUrl);
+      await queryClient.invalidateQueries({ queryKey: ["koding-list"] });
     } catch (err: unknown) {
       setSaveErr(
         err instanceof Error ? err.message : "Gagal mengekspor data koding ke Excel."
@@ -710,7 +720,7 @@ export default function KodingPage() {
           b.diagnosa.trim().toLowerCase() ===
           (diagList[idx]?.diagnosa || "").trim().toLowerCase()
       );
-    const showBawaan = bawaanList.length > 0 && !sameAsBawaan;
+    const showBawaan = bawaanList.length > 0 && (!sameAsBawaan || bawaanList.length > 1);
 
     return (
       <div className="min-w-0 space-y-2">
@@ -725,7 +735,7 @@ export default function KodingPage() {
                 className="mt-0.5 break-words [overflow-wrap:anywhere]"
               >
                 {bawaanList.length > 1 ? (
-                  <span className="font-semibold text-slate-800">{b.poli}: </span>
+                  <span className="font-semibold text-slate-800">{b.poli} : </span>
                 ) : null}
                 <span>{b.diagnosa}</span>
               </div>
@@ -1259,11 +1269,22 @@ export default function KodingPage() {
   }
 
   function renderSepBadges(item: KodingItem) {
-    if (!item.is_konsul && !item.no_sitb && !item.tb_tanpa_sitb && !item.kategori_umur) {
+    if (
+      !item.is_konsul &&
+      !item.no_sitb &&
+      !item.tb_tanpa_sitb &&
+      !item.kategori_umur &&
+      !item.is_unexported
+    ) {
       return null;
     }
     return (
       <div className="mt-1.5 flex flex-wrap items-center gap-1">
+        {item.is_unexported && (
+          <span className="inline-block rounded-md border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
+            Baru / Belum Diexport
+          </span>
+        )}
         {item.is_konsul && (
           <span className="inline-block rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-semibold text-sky-800">
             Konsul ({item.poliklinik.length} Poli)
@@ -1421,14 +1442,26 @@ export default function KodingPage() {
           <button
             type="button"
             disabled={isLoading || exporting || totalMatching === 0}
-            onClick={handleExportExcel}
-            title="Unduh Excel semua data koding sesuai filter (bukan hanya halaman ini)"
+            onClick={() => handleExportExcel(false)}
+            title="Unduh Excel semua data koding sesuai filter (berkas baru/susulan ditandai kuning)"
             className="inline-flex min-h-[44px] max-w-full items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-sm hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600 focus-visible:ring-offset-1 disabled:opacity-50 sm:min-h-[36px] sm:py-1.5"
           >
             <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             {exporting
               ? "Mengekspor..."
               : `Export Excel (${totalMatching})`}
+          </button>
+          <button
+            type="button"
+            disabled={isLoading || exporting || unexportedTotal === 0}
+            onClick={() => handleExportExcel(true)}
+            title="Unduh Excel khusus berkas baru / susulan yang belum pernah diexport"
+            className="inline-flex min-h-[44px] max-w-full items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 shadow-sm hover:bg-amber-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600 focus-visible:ring-offset-1 disabled:opacity-50 sm:min-h-[36px] sm:py-1.5"
+          >
+            <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            {exporting
+              ? "Mengekspor..."
+              : `Export Baru / Susulan (${unexportedTotal})`}
           </button>
           <button
             type="button"

@@ -1871,6 +1871,7 @@ def test_export_koding_excel_filtered(client: TestClient):
         "Tindakan",
         "Kode ICD-9",
         "Tanggal Uji Fungsi",
+        "Status Export",
     )
     assert len(rows) == 2
     assert rows[1][2] == "0290R0270626V000002"
@@ -2647,6 +2648,7 @@ def test_dagger_asterisk_dual_coding_and_konsul_excel_export(client: TestClient,
         "Konsul Dokter Sp.PD ; Konsul Dokter Sp.S",
         None,
         None,
+        "BARU / BELUM DIEXPORT",
     )
 
 
@@ -5090,11 +5092,25 @@ def test_cerumen_irrigation_icd9_and_hnp_lumbal_m51_2_vs_m51_1():
     )
     assert neg_rad is None
 
-    # When explicit positive radicular pain / radiculopathy is present, upgrade returns complete dagger+asterisk pair
-    rad_hit = apply_clinical_im_decision_rules(
+    # Subjective "nyeri menjalar" / "radicular pain +" in S alone must NOT upgrade plain "HNP Lumbal" to M51.1
+    subj_only = apply_clinical_im_decision_rules(
         "M51.2",
         "HNP Lumbal",
         clinical_context="Nyeri dari bokong menjalar ke tungkai, radicular pain +",
+    )
+    assert subj_only is None
+    downgraded = apply_clinical_im_decision_rules(
+        "M51.1† G55.1*",
+        "HNP Lumbal",
+        clinical_context="Nyeri pinggang menjalar sampai kaki disertai kesemutan",
+    )
+    assert downgraded is not None and downgraded[0] == "M51.2"
+
+    # Only explicit radiculopathy/sciatica/ischialgia written in Diagnosa upgrades HNP to M51.1† G55.1*
+    rad_hit = apply_clinical_im_decision_rules(
+        "M51.2",
+        "HNP Lumbal dengan radikulopati",
+        clinical_context="",
     )
     assert rad_hit is not None and rad_hit[0] == "M51.1† G55.1*"
 
@@ -5227,6 +5243,624 @@ def test_upload_auto_runs_kaidah_for_konsul_and_eklaim_sync(client: TestClient, 
         assert all(t.get("icd9_valid_db") is True for t in e_ek["tindakan_rows"])
     finally:
         db.close()
+
+
+def test_echo_ef_gt50_hf_chf_adhf_uses_z035():
+    from types import SimpleNamespace
+    from app.services.ai_coder import validate_entry_with_who_case_rules
+    from app.services.coding_helper import (
+        apply_clinical_im_decision_rules,
+        build_koding_entry,
+        extract_echo_ef_value,
+        is_hf_chf_adhf_diagnosa,
+        reconcile_icd10_with_db,
+    )
+
+    # 1. EF extraction from real Poli Jantung Echo formats
+    assert extract_echo_ef_value(clinical_context="[Echo] EF 57 TAPSE 12 MS MOD (O,5-0,8)") == 57.0
+    assert extract_echo_ef_value(clinical_context="ECHO: LVEF 60%; ECHO EV: EF 57 TAPSE 12") == 57.0
+    assert extract_echo_ef_value(clinical_context="Hasil ECHO : EF 16 %, Global Hipokinetik") == 16.0
+    assert extract_echo_ef_value(clinical_context="ADHF ec HHD (EF 59 tapse 19, disfungsi diastolik)") == 59.0
+    assert extract_echo_ef_value(clinical_context="eGFR 55, Cr 1.3") is None
+    assert extract_echo_ef_value(clinical_context="ECG: Sinus Rythm OMI Inferior; MSCT : CAD2VD") is None
+
+    # 2. Diagnosis matcher: HF/CHF/ADHF only (NOT DHF, NOT HHD)
+    for pos in ("HF", "CHF", "ADHF", "ADHF ec HHD", "Heart Failure", "Gagal Jantung"):
+        assert is_hf_chf_adhf_diagnosa(pos) is True, pos
+    for neg in ("DHF", "HHD", "HT", "CAD", "CHF ; HT"):
+        assert is_hf_chf_adhf_diagnosa(neg) is False, neg
+
+    # 3. EF > 50 -> Z03.5 for HF, CHF, ADHF; EF <= 50 or absent stays I50.0
+    for diag in ("HF", "CHF", "ADHF"):
+        hit = apply_clinical_im_decision_rules("I50.0", diag, clinical_context="[Echo] EF 57 TAPSE 12")
+        assert hit is not None and hit[0] == "Z03.5"
+        rec = reconcile_icd10_with_db("I50.0", diag, "Congestive heart failure", None, clinical_context="[Echo] EF 59 tapse 19")
+        assert rec["kode"] == "Z03.5"
+
+    assert apply_clinical_im_decision_rules("I50.0", "CHF", clinical_context="[Echo] EF 50 TAPSE 15") is None
+    assert apply_clinical_im_decision_rules("I50.0", "CHF", clinical_context="[Echo] EF 42 TAPSE 10") is None
+    assert apply_clinical_im_decision_rules("I50.0", "CHF", clinical_context="[Echo] EF 16 %, Global Hipokinetik") is None
+    assert apply_clinical_im_decision_rules("I50.0", "CHF", clinical_context="") is None
+    assert apply_clinical_im_decision_rules("I11.9", "HHD", clinical_context="[Echo] EF 76 TAPSE 22 DD GR 1") is None
+    assert apply_clinical_im_decision_rules("A91.9", "DHF", clinical_context="[Echo] EF 66 TAPSE 16") is None
+
+    # 4. build_koding_entry + WHO case rules: CHF + HT with EF 59 -> Z03.5 + I10 (MUST NOT combine to I11.0)
+    mr_gt50 = SimpleNamespace(
+        id=94584,
+        periode="2026-12",
+        no_sep="0290R0271226V004584",
+        no_rm="0-06-16-01",
+        nama_pasien="BADARUDIN",
+        catatan="",
+        extracted_metadata={
+            "tgl_sep_pdf": "2026-12-08",
+            "poli_pdf": "Poli Jantung",
+            "penunjang_info": {"echo": "EF 59 tapse 19, disfungsi diastolik,cardiomegali"},
+            "pengkajian_medis": {
+                "poli": "Poli Jantung",
+                "diagnosis_a": "CHF; CAD; HT",
+                "obyektif_o": "ADHF ec HHD (EF 59 tapse 19)",
+            },
+            "koding_override": {
+                "diagnosa_rows": [
+                    {"poli": "Poli Jantung", "diagnosa": "CHF", "icd10": "I50.0", "sumber": "ai"},
+                    {"poli": "Poli Jantung", "diagnosa": "CAD", "icd10": "I25.1", "sumber": "ai"},
+                    {"poli": "Poli Jantung", "diagnosa": "HT", "icd10": "I10", "sumber": "ai"},
+                ],
+                "tindakan_rows": [],
+            },
+        },
+    )
+    e_gt50 = build_koding_entry(mr_gt50)
+    assert e_gt50["diagnosa_rows"][0]["icd10"] == "Z03.5"
+    assert e_gt50["diagnosa_rows"][1]["icd10"] == "I25.1"
+    assert e_gt50["diagnosa_rows"][2]["icd10"] == "I10"
+
+    who_entry = {
+        "diagnosa_rows": [
+            {"poli": "Poli Jantung", "diagnosa": "ADHF", "icd10": "I50.0", "sumber": "ai"},
+            {"poli": "Poli Jantung", "diagnosa": "HT", "icd10": "I10", "sumber": "ai"},
+        ]
+    }
+    validate_entry_with_who_case_rules(
+        who_entry,
+        clinical_context="[Echo] EF 59 tapse 19, disfungsi diastolik",
+    )
+    codes_after = [r["icd10"] for r in who_entry["diagnosa_rows"]]
+    assert "Z03.5" in codes_after
+    assert "I11.0" not in codes_after
+
+    # 5. EF <= 50 keeps I50.0 in build_koding_entry
+    mr_le50 = SimpleNamespace(
+        id=94567,
+        periode="2026-12",
+        no_sep="0290R0271226V004567",
+        no_rm="0-09-60-44",
+        nama_pasien="ARBAIN",
+        catatan="",
+        extracted_metadata={
+            "tgl_sep_pdf": "2026-12-08",
+            "poli_pdf": "Poli Jantung",
+            "penunjang_info": {"echo": "EF 16 %, Global Hipokinetik, thrombus (+), SEC (+)"},
+            "pengkajian_medis": {"poli": "Poli Jantung", "diagnosis_a": "CHF; CAD"},
+            "koding_override": {
+                "diagnosa_rows": [
+                    {"poli": "Poli Jantung", "diagnosa": "CHF", "icd10": "I50.0", "sumber": "ai"},
+                    {"poli": "Poli Jantung", "diagnosa": "CAD", "icd10": "I25.1", "sumber": "ai"},
+                ],
+                "tindakan_rows": [],
+            },
+        },
+    )
+    e_le50 = build_koding_entry(mr_le50)
+    assert e_le50["diagnosa_rows"][0]["icd10"] == "I50.0"
+
+
+def test_multi_poli_diagnosa_bawaan_grouped_per_poli():
+    from types import SimpleNamespace
+    from app.services.coding_helper import build_koding_entry
+
+    mr_konsul = SimpleNamespace(
+        id=93406,
+        periode="2026-12",
+        no_sep="0290R0271226V003406",
+        no_rm="00-08-61-54",
+        nama_pasien="MURSIDAH, NY",
+        catatan="",
+        extracted_metadata={
+            "tgl_sep_pdf": "2026-12-07",
+            "poli_pdf": "Poli Mata",
+            "pengkajian_medis_list": [
+                {
+                    "poli": "Poli Mata",
+                    "diagnosis_a": "mata kanan kiri meibomian gland dysfunction ; HT st 2",
+                    "tindakan": "Pemeriksaan Refraksi (Mata)",
+                },
+                {
+                    "poli": "Poli Penyakit Dalam",
+                    "diagnosis_a": "hhd\nDiagnosa: Other specified disorders of eyelid",
+                    "tindakan": "Konsul Dokter Rawat Jalan Dengan Rujukan (Spesialis)",
+                },
+            ],
+            "konsultasi_info": {
+                "ada": True,
+                "poli_asal": "Poli Mata",
+                "poli_tujuan": "Poli Penyakit Dalam",
+            },
+        },
+    )
+    e = build_koding_entry(mr_konsul)
+    assert e["diagnosa_bawaan"] == [
+        {"poli": "Poli Mata", "diagnosa": "mata kanan kiri meibomian gland dysfunction ; HT st 2"},
+        {"poli": "Poli Penyakit Dalam", "diagnosa": "hhd ; Other specified disorders of eyelid"},
+    ]
+
+
+def test_koding_export_status_baru_dan_susulan(client: TestClient):
+    import io
+    from openpyxl import load_workbook
+    from app.database import SessionLocal
+    from app.models import MedicalRecordCheck
+
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+
+    db = SessionLocal()
+    try:
+        db.query(MedicalRecordCheck).filter(
+            MedicalRecordCheck.periode == "2027-07"
+        ).delete(synchronize_session=False)
+        db.add(
+            MedicalRecordCheck(
+                facility_id=1,
+                periode="2027-07",
+                no_sep="0290R0270727V991001",
+                no_rm="0099101",
+                nama_pasien="PASIEN AWAL",
+                status="Lengkap",
+                extracted_metadata={
+                    "tgl_sep_pdf": "2027-07-20",
+                    "poli_pdf": "Poli Jantung",
+                    "pengkajian_medis": {"poli": "Poli Jantung", "diagnosis_a": "Hipertensi"},
+                    "koding_override": {
+                        "diagnosa_rows": [{"poli": "Poli Jantung", "diagnosa": "Hipertensi", "icd10": "I10", "sumber": "ai"}],
+                        "tindakan_rows": [],
+                    },
+                },
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    # 1. Before first export: unexported_total == 1
+    lst1 = client.get("/koding?tanggal_awal=2027-07-20&tanggal_akhir=2027-07-20", headers=headers).json()
+    assert lst1["total"] == 1
+    assert lst1["unexported_total"] == 1
+    assert lst1["items"][0]["is_unexported"] is True
+
+    # 2. First export: row is BARU / BELUM DIEXPORT with yellow fill FEF9C3
+    exp1 = client.post(
+        "/koding/export",
+        json={"tanggal_awal": "2027-07-20", "tanggal_akhir": "2027-07-20"},
+        headers=headers,
+    )
+    assert exp1.status_code == 200
+    wb1 = load_workbook(io.BytesIO(exp1.content))
+    ws1 = wb1["Data Koding"]
+    hdr1 = [c.value for c in ws1[1]]
+    st_idx = hdr1.index("Status Export") + 1
+    sep_idx = hdr1.index("No. SEP") + 1
+    assert ws1.cell(2, sep_idx).value == "0290R0270727V991001"
+    assert ws1.cell(2, st_idx).value == "BARU / BELUM DIEXPORT"
+    assert str(ws1.cell(2, st_idx).fill.start_color.rgb or "").endswith("FEF9C3")
+
+    # After export: unexported_total == 0
+    lst2 = client.get("/koding?tanggal_awal=2027-07-20&tanggal_akhir=2027-07-20", headers=headers).json()
+    assert lst2["unexported_total"] == 0
+    assert lst2["items"][0]["is_unexported"] is False
+
+    # 3. Upload susulan SEP on the exact same date
+    db = SessionLocal()
+    try:
+        db.add(
+            MedicalRecordCheck(
+                facility_id=1,
+                periode="2027-07",
+                no_sep="0290R0270727V991002",
+                no_rm="0099102",
+                nama_pasien="PASIEN SUSULAN 1",
+                status="Lengkap",
+                extracted_metadata={
+                    "tgl_sep_pdf": "2027-07-20",
+                    "poli_pdf": "Poli Paru",
+                    "pengkajian_medis": {"poli": "Poli Paru", "diagnosis_a": "Dispepsia"},
+                    "koding_override": {
+                        "diagnosa_rows": [{"poli": "Poli Paru", "diagnosa": "Dispepsia", "icd10": "K30", "sumber": "ai"}],
+                        "tindakan_rows": [],
+                    },
+                },
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    lst3 = client.get("/koding?tanggal_awal=2027-07-20&tanggal_akhir=2027-07-20", headers=headers).json()
+    assert lst3["total"] == 2
+    assert lst3["unexported_total"] == 1
+
+    # Export ALL: susulan is BARU (yellow), older is SUDAH DIEXPORT (not yellow)
+    exp2 = client.post(
+        "/koding/export",
+        json={"tanggal_awal": "2027-07-20", "tanggal_akhir": "2027-07-20", "only_unexported": False},
+        headers=headers,
+    )
+    assert exp2.status_code == 200
+    wb2 = load_workbook(io.BytesIO(exp2.content))
+    ws2 = wb2["Data Koding"]
+    row_by_sep = {ws2.cell(r, sep_idx).value: (ws2.cell(r, st_idx).value, str(ws2.cell(r, st_idx).fill.start_color.rgb or "")) for r in range(2, ws2.max_row + 1)}
+    assert row_by_sep["0290R0270727V991002"][0] == "BARU / BELUM DIEXPORT"
+    assert row_by_sep["0290R0270727V991002"][1].endswith("FEF9C3")
+    assert row_by_sep["0290R0270727V991001"][0] == "SUDAH DIEXPORT"
+    assert not row_by_sep["0290R0270727V991001"][1].endswith("FEF9C3")
+
+    # 4. Upload second susulan SEP and export ONLY unexported (only_unexported=True)
+    db = SessionLocal()
+    try:
+        db.add(
+            MedicalRecordCheck(
+                facility_id=1,
+                periode="2027-07",
+                no_sep="0290R0270727V991003",
+                no_rm="0099103",
+                nama_pasien="PASIEN SUSULAN 2",
+                status="Lengkap",
+                extracted_metadata={
+                    "tgl_sep_pdf": "2027-07-20",
+                    "poli_pdf": "Poli THT",
+                    "pengkajian_medis": {"poli": "Poli THT", "diagnosis_a": "Serumen prop"},
+                    "koding_override": {
+                        "diagnosa_rows": [{"poli": "Poli THT", "diagnosa": "Serumen prop", "icd10": "H61.2", "sumber": "ai"}],
+                        "tindakan_rows": [],
+                    },
+                },
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    exp3 = client.post(
+        "/koding/export",
+        json={"tanggal_awal": "2027-07-20", "tanggal_akhir": "2027-07-20", "only_unexported": True},
+        headers=headers,
+    )
+    assert exp3.status_code == 200
+    assert "_baru.xlsx" in (exp3.headers.get("content-disposition") or "")
+    wb3 = load_workbook(io.BytesIO(exp3.content))
+    ws3 = wb3["Data Koding"]
+    assert ws3.max_row == 2
+    assert ws3.cell(2, sep_idx).value == "0290R0270727V991003"
+    assert ws3.cell(2, st_idx).value == "BARU / BELUM DIEXPORT"
+    assert str(ws3.cell(2, st_idx).fill.start_color.rgb or "").endswith("FEF9C3")
+
+    lst4 = client.get("/koding?tanggal_awal=2027-07-20&tanggal_akhir=2027-07-20", headers=headers).json()
+    assert lst4["unexported_total"] == 0
+
+
+def test_tonometri_gt20_sitb_rules_and_conditional_excel_export(client: TestClient):
+    import io
+    from types import SimpleNamespace
+
+    from openpyxl import Workbook, load_workbook
+
+    from app.database import SessionLocal
+    from app.models import MedicalRecordCheck
+    from app.services.coding_helper import (
+        build_koding_entry,
+        extract_tonometri_info,
+    )
+    from app.services.parsers import parse_gabungan_excel
+
+    # 1. Verify GABUNGAN Excel parser extracts Tonometri, Echo, and SITB (ignoring negative markers)
+    wb_in = Workbook()
+    ws_in = wb_in.active
+    ws_in.title = "Rekap Pelayanan"
+    ws_in.append(["REKAPITULASI PELAYANAN, KODING ICD-10/ICD-9 & VERIFIKASI BERKAS PASIEN"])
+    ws_in.append([])
+    ws_in.append([
+        "Nama", "No RM", "No SEP", "Tgl SEP", "Umur / JK", "Sub/Spesialis", "DPJP",
+        "Poliklinik Asal", "Poliklinik Tujuan", "Diagnosa Awal SEP", "Diagnosa",
+        "ICD 10 Dokter", "Keluhan & Anamnesis (S)", "Obyektif & Vital (O)",
+        "Resep & Riwayat Obat", "ICD 9 Dokter", "Tindakan", "Rencana & Instruksi (P/I)",
+        "Hasil Penunjang", "Rincian Billing", "Keterangan", "Status Verifikasi",
+        "Verifikasi Berkas & Billing", "SITB", "Tonometri", "Echo",
+    ])
+    ws_in.append([
+        "PASIEN TONO TINGGI", "112233", "0290R0270827V880001", "15-08-2027", "60 tahun / P",
+        "Poli Mata", "dr. Mata", "Poli Mata", "", "Glaucoma", "POAG ODS", "",
+        "Kontrol mata", "slit lamp jernih; tono 21/15", "", "slit lamp, tonometry, refraksi",
+        "Pemeriksaan Refraksi (Mata); Pemeriksaan Slit Lamp (Mata); Konsul Dokter Rawat Jalan Dengan Rujukan (Spesialis); Pemeriksaan Tonometri (NCT) (Mata)",
+        "", "", "Total 150000", "", "SESUAI", "", "", "21/15", "",
+    ])
+    ws_in.append([
+        "PASIEN TONO NORMAL ECHO", "112234", "0290R0270827V880002", "15-08-2027", "58 tahun / L",
+        "Poli Mata", "dr. Mata", "Poli Mata", "", "Katarak", "Katarak senilis", "",
+        "Kontrol mata", "TIO OD: 20 OS: 15", "", "slit lamp, tonometry, refraksi",
+        "Pemeriksaan Refraksi (Mata); Pemeriksaan Slit Lamp (Mata); Pemeriksaan Tonometri (NCT) (Mata)",
+        "", "", "Total 150000", "", "SESUAI", "", "", "20/15", "EF 67 TAPSE 24 DD GR 1",
+    ])
+    ws_in.append([
+        "PASIEN TONO OCR GLITCH", "112235", "0290R0270827V880003", "15-08-2027", "40 tahun / L",
+        "Poli Mata", "dr. Mata", "Poli Mata", "", "Trauma mata", "Trauma oculus", "",
+        "Mata kena debu", "TIO OD: 181OS:", "", "slit lamp, refraksi",
+        "Pemeriksaan Refraksi (Mata); Pemeriksaan Slit Lamp (Mata)",
+        "", "", "Total 100000", "", "SESUAI", "", "", "181", "",
+    ])
+    ws_in.append([
+        "PASIEN TB ADA SITB", "112236", "0290R0270827V880004", "15-08-2027", "34 tahun / L",
+        "Poli Paru", "dr. Paru", "Poli Paru", "", "TB Paru", "TUBERCULOSA PARU", "",
+        "Batuk berkurang; stib ; 2026000135650240", "TD 120/80", "", "",
+        "Konsul Dokter Rawat Jalan Dengan Rujukan (Spesialis)", "", "", "Total 100000",
+        "", "SESUAI", "", "2026000135650240", "", "",
+    ])
+    ws_in.append([
+        "PASIEN TB TANPA SITB", "112237", "0290R0270827V880005", "15-08-2027", "30 tahun / P",
+        "Poli Paru", "dr. Paru", "Poli Paru", "", "TB Paru", "TB paru terkonfirmasi klinis", "",
+        "RPD: tb paru SITB (-) No SITB:", "TD 110/70", "", "",
+        "Konsul Dokter Rawat Jalan Dengan Rujukan (Spesialis)", "", "", "Total 100000",
+        "", "SESUAI", "", "", "", "",
+    ])
+    buf_in = io.BytesIO()
+    wb_in.save(buf_in)
+    parsed_recs, _ = parse_gabungan_excel(buf_in.getvalue(), "rekap_tono_sitb.xlsx")
+    by_sep = {r["no_sep"]: r for r in parsed_recs}
+
+    assert by_sep["0290R0270827V880001"]["extracted_metadata"]["penunjang_info"]["tonometri"] == "21/15"
+    assert by_sep["0290R0270827V880002"]["extracted_metadata"]["penunjang_info"]["echo"] == "EF 67 TAPSE 24 DD GR 1"
+    assert by_sep["0290R0270827V880004"]["extracted_metadata"]["penunjang_info"]["sitb"] == "2026000135650240"
+    assert by_sep["0290R0270827V880005"]["extracted_metadata"]["penunjang_info"]["sitb"] == ""
+
+    # 2. Verify Tono > 20 -> 95.01 ; 89.11 (including single-eye 21/15), while 20/15 and OCR 181 do not trigger
+    def _stub(rec, rid):
+        return SimpleNamespace(
+            id=rid, periode="2027-08", no_sep=rec["no_sep"], no_rm=rec["no_rm"],
+            nama_pasien=rec["nama_pasien"], catatan="", extracted_metadata=rec["extracted_metadata"],
+        )
+
+    e_hi = build_koding_entry(_stub(by_sep["0290R0270827V880001"], 1))
+    assert e_hi["tonometri"] == "21/15"
+    assert e_hi["tonometri_gt20"] is True
+    assert [t["icd9"] for t in e_hi["tindakan_rows"] if t["icd9"] and t["icd9"] != "89.07"] == ["95.01", "89.11"]
+
+    e_eq20 = build_koding_entry(_stub(by_sep["0290R0270827V880002"], 2))
+    assert e_eq20["tonometri"] == "20/15"
+    assert e_eq20["tonometri_gt20"] is False
+    assert "95.01" not in [t["icd9"] for t in e_eq20["tindakan_rows"]]
+
+    e_ocr = build_koding_entry(_stub(by_sep["0290R0270827V880003"], 3))
+    assert e_ocr["tonometri"] == "181"
+    assert e_ocr["tonometri_gt20"] is False
+
+    # Fallback extraction from Obyektif (O) when penunjang_info.tonometri is absent
+    assert extract_tonometri_info(meta={"pengkajian_medis": {"obyektif_o": "TIO OD: 29 OS:26VODS: 6/6"}}) == ("29/26", 29.0)
+    assert extract_tonometri_info(meta={"pengkajian_medis": {"obyektif_o": "slit lamp jernih; tono 21"}}) == ("21", 21.0)
+    assert extract_tonometri_info(meta={"pengkajian_medis": {"obyektif_o": "TIO OD: 181OS:; VOD:6/6"}}) == ("181", None)
+
+    # 3. Verify SITB A15-A19 vs Z03.0
+    e_tb_yes = build_koding_entry(_stub(by_sep["0290R0270827V880004"], 4))
+    assert e_tb_yes["no_sitb"] == "2026000135650240"
+    assert e_tb_yes["tb_tanpa_sitb"] is False
+    assert e_tb_yes["diagnosa_rows"][0]["icd10"].startswith(("A15", "A16", "A17", "A18", "A19"))
+
+    e_tb_no = build_koding_entry(_stub(by_sep["0290R0270827V880005"], 5))
+    assert e_tb_no["no_sitb"] == ""
+    assert e_tb_no["tb_tanpa_sitb"] is True
+    assert e_tb_no["diagnosa_rows"][0]["icd10"] == "Z03.0"
+
+    # 4. End-to-end Excel Export conditional columns ("munculkan apabila ada")
+    token = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {token}"}
+    test_seps = [
+        "0290R0270827V880001",
+        "0290R0270827V880002",
+        "0290R0270827V880004",
+        "0290R0270827V880005",
+        "0290R0270827V880006",
+    ]
+    db = SessionLocal()
+    try:
+        db.query(MedicalRecordCheck).filter(MedicalRecordCheck.no_sep.in_(test_seps)).delete(synchronize_session=False)
+        mr_ids = {}
+        for sep_k in ("0290R0270827V880001", "0290R0270827V880002", "0290R0270827V880004", "0290R0270827V880005"):
+            rec = by_sep[sep_k]
+            m = MedicalRecordCheck(
+                facility_id=1,
+                periode="2027-08",
+                no_sep=sep_k,
+                no_rm=rec["no_rm"],
+                nama_pasien=rec["nama_pasien"],
+                status="Lengkap",
+                extracted_metadata=rec["extracted_metadata"],
+            )
+            db.add(m)
+            db.flush()
+            mr_ids[sep_k] = m.id
+        # Plain SEP with no SITB, no Tonometri, no Echo
+        m_plain = MedicalRecordCheck(
+            facility_id=1,
+            periode="2027-08",
+            no_sep="0290R0270827V880006",
+            no_rm="112238",
+            nama_pasien="PASIEN POLOS",
+            status="Lengkap",
+            extracted_metadata={
+                "tgl_sep_pdf": "2027-08-15",
+                "poli_pdf": "Poli Umum",
+                "pengkajian_medis": {"poli": "Poli Umum", "diagnosis_a": "Dispepsia"},
+                "koding_override": {
+                    "diagnosa_rows": [{"poli": "Poli Umum", "diagnosa": "Dispepsia", "icd10": "K30", "sumber": "ai"}],
+                    "tindakan_rows": [],
+                },
+            },
+        )
+        db.add(m_plain)
+        db.flush()
+        mr_ids["0290R0270827V880006"] = m_plain.id
+        db.commit()
+
+        # Export plain SEP only -> No. SITB, Tonometri, Echo columns MUST NOT appear
+        exp_plain = client.post(
+            "/koding/export",
+            json={"check_ids": [mr_ids["0290R0270827V880006"]]},
+            headers=headers,
+        )
+        assert exp_plain.status_code == 200
+        ws_plain = load_workbook(io.BytesIO(exp_plain.content))["Data Koding"]
+        hdr_plain = [c.value for c in ws_plain[1]]
+        assert "No. SITB" not in hdr_plain
+        assert "Tonometri" not in hdr_plain
+        assert "Echo" not in hdr_plain
+
+        # Export SEPs containing SITB, Tonometri, and Echo -> all 3 columns MUST appear with exact values & text format
+        exp_all = client.post(
+            "/koding/export",
+            json={"check_ids": [
+                mr_ids["0290R0270827V880001"],
+                mr_ids["0290R0270827V880002"],
+                mr_ids["0290R0270827V880004"],
+                mr_ids["0290R0270827V880005"],
+            ]},
+            headers=headers,
+        )
+        assert exp_all.status_code == 200
+        ws_all = load_workbook(io.BytesIO(exp_all.content))["Data Koding"]
+        hdr_all = [c.value for c in ws_all[1]]
+        assert "No. SITB" in hdr_all
+        assert "Tonometri" in hdr_all
+        assert "Echo" in hdr_all
+        col = {name: i + 1 for i, name in enumerate(hdr_all)}
+        rows_by_sep = {
+            ws_all.cell(r, col["No. SEP"]).value: {
+                "icd10": ws_all.cell(r, col["Kode ICD-10"]).value,
+                "icd9": ws_all.cell(r, col["Kode ICD-9"]).value,
+                "sitb": ws_all.cell(r, col["No. SITB"]).value,
+                "tono": ws_all.cell(r, col["Tonometri"]).value,
+                "echo": ws_all.cell(r, col["Echo"]).value,
+                "sitb_fmt": ws_all.cell(r, col["No. SITB"]).number_format,
+                "tono_fmt": ws_all.cell(r, col["Tonometri"]).number_format,
+            }
+            for r in range(2, ws_all.max_row + 1)
+        }
+        assert rows_by_sep["0290R0270827V880001"]["tono"] == "21/15"
+        assert rows_by_sep["0290R0270827V880001"]["icd9"] == "95.01 ; 89.11"
+        assert rows_by_sep["0290R0270827V880001"]["tono_fmt"] == "@"
+        assert rows_by_sep["0290R0270827V880002"]["tono"] == "20/15"
+        assert rows_by_sep["0290R0270827V880002"]["echo"] == "EF 67 TAPSE 24 DD GR 1"
+        assert rows_by_sep["0290R0270827V880004"]["sitb"] == "2026000135650240"
+        assert rows_by_sep["0290R0270827V880004"]["sitb_fmt"] == "@"
+        assert "A15.0" in (rows_by_sep["0290R0270827V880004"]["icd10"] or "")
+        assert (rows_by_sep["0290R0270827V880005"]["sitb"] or "") == ""
+        assert "Z03.0" in (rows_by_sep["0290R0270827V880005"]["icd10"] or "")
+    finally:
+        db.query(MedicalRecordCheck).filter(MedicalRecordCheck.no_sep.in_(test_seps)).delete(synchronize_session=False)
+        db.commit()
+        db.close()
+
+
+def test_ai_json_repair_and_chunk_fault_isolation(monkeypatch):
+    from app.services import ai_coder
+
+    # 1. Missing comma between key-value lines ("Expecting ',' delimiter")
+    broken_missing_comma = (
+        '{\n'
+        '  "results": [\n'
+        '    {\n'
+        '      "idx": 1,\n'
+        '      "items": [\n'
+        '        {"nama": "Hipertensi", "kode": "I10"\n'
+        '        "deskripsi": "Essential hypertension"}\n'
+        '      ]\n'
+        '    },\n'
+        '  ]\n'
+        '}'
+    )
+    parsed1 = ai_coder._parse_ai_json_response(broken_missing_comma)
+    assert parsed1["results"][0]["idx"] == 1
+    assert parsed1["results"][0]["items"][0]["kode"] == "I10"
+
+    # 2. One unrecoverable object inside results still recovers valid sibling objects
+    broken_partial = (
+        '{"results": ['
+        '{"idx": 1, "items": [{"nama": "DM", "kode": "E11.9", "deskripsi": "Type 2 DM"}]}, '
+        '{"idx": 2, "items": [{"nama": "Broken "quote" text", "kode": "BAD"}]}, '
+        '{"idx": 3, "items": [{"nama": "HT", "kode": "I10", "deskripsi": "Hypertension"}]}'
+        ']}'
+    )
+    parsed2 = ai_coder._parse_ai_json_response(broken_partial)
+    idxs = [r["idx"] for r in parsed2["results"]]
+    assert 1 in idxs and 3 in idxs
+
+    # 3. _call_ai_batch splits & retries when a chunk returns malformed JSON
+    monkeypatch.setattr(ai_coder.settings, "AI_API_KEY", "test-key")
+    calls = []
+
+    class _FakeResp:
+        def __init__(self, body_text):
+            self.status_code = 200
+            self._body_text = body_text
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "usage": {"total_tokens": 100},
+                "choices": [{"message": {"content": self._body_text}, "finish_reason": "stop"}],
+            }
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers=None, json=None):
+            import json as _json
+
+            payload = _json.loads(json["messages"][1]["content"])
+            sent_items = payload["items"]
+            calls.append(len(sent_items))
+            if len(sent_items) >= 2:
+                return _FakeResp('{"results": [BROKEN_UNPARSEABLE_JSON')
+            it0 = sent_items[0]
+            return _FakeResp(
+                _json.dumps({
+                    "results": [{
+                        "idx": it0["idx"],
+                        "items": [{"nama": it0["teks"], "kode": "I10", "deskripsi": "Essential hypertension"}],
+                    }]
+                })
+            )
+
+    monkeypatch.setattr(ai_coder.httpx, "Client", _FakeClient)
+    res_map, tok = ai_coder._call_ai_batch([
+        {"idx": 1, "sistem": "ICD10", "teks": "Hipertensi", "poli": "Poli Dalam"},
+        {"idx": 2, "sistem": "ICD10", "teks": "HT st 1", "poli": "Poli Dalam"},
+    ])
+    assert calls == [2, 1, 1]
+    assert set(res_map.keys()) == {1, 2}
+    assert tok == 300
+
+
+
+
+
 
 
 

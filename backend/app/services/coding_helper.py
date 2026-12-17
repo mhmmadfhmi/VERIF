@@ -44,7 +44,7 @@ ICD10_RULES: List[Tuple[List[str], str, str]] = [
     (["oa", "osteoarthritis", "osteoartritis", "osteoarthrosis"], "M19.9", "Arthrosis, unspecified"),
     (["sciatica", "ischialgia"], "M54.3", "Sciatica"),
     (["emfisema", "emphysema"], "J43.9", "Emphysema, unspecified"),
-    (["chf", "gagal jantung", "heart failure", "dekompensasi kordis"], "I50.0", "Congestive heart failure"),
+    (["chf", "adhf", "gagal jantung", "heart failure", "dekompensasi kordis"], "I50.0", "Congestive heart failure"),
     (["cad", "coronary artery", "penyakit jantung koroner", "angina"], "I25.1", "Atherosclerotic heart disease"),
     (["acos", "asthma copd overlap"], "J44.90", "Asthma COPD overlap syndrome (ACOS)"),
     (["ppok eksaserbasi", "copd eksaserbasi", "ppok akut", "acute exacerbation of copd", "ppok ae"], "J44.1", "Chronic obstructive pulmonary disease with acute exacerbation, unspecified"),
@@ -167,7 +167,8 @@ ICD10_RULES: List[Tuple[List[str], str, str]] = [
     (["snh", "stroke iskemik", "infark serebri", "cva infark", "cerebral infarction"], "I63.9", "Cerebral infarction, unspecified"),
     (["ich", "intracerebral haemorrhage", "intracerebral hemorrhage", "perdarahan intraserebral", "stroke hemoragik"], "I61.9", "Intracerebral haemorrhage, unspecified"),
     (["asma", "asthma"], "J45.9", "Asthma, unspecified"),
-    (["tb paru", "tuberkulosis", "tb"], "A15.0", "Tuberculosis of lung"),
+    (["tb milier", "miliary tuberculosis"], "A19.9", "Miliary tuberculosis, unspecified"),
+    (["tb paru", "tuberkulosis", "tuberculosa", "tuberculosis", "tbc", "tb"], "A15.0", "Tuberculosis of lung"),
     (["isk", "infeksi saluran kemih"], "N39.0", "Urinary tract infection"),
     (["anemia"], "D64.9", "Anaemia, unspecified"),
     (["gastritis"], "K29.7", "Gastritis, unspecified"),
@@ -295,7 +296,7 @@ def _clean_poli(val: Any) -> str:
 
 SINGKATAN_DIAGNOSA = sorted(
     [
-        "IMPAKSI", "STEMI", "NSTEMI", "GERD", "ISPA", "PPOK", "COPD", "OMSK", "GBRE", "ADHD", "BPPV", "BPH",
+        "IMPAKSI", "STEMI", "NSTEMI", "GERD", "ISPA", "PPOK", "COPD", "OMSK", "GBRE", "ADHD", "BPPV", "ADHF", "BPH",
         "CHF", "CAD", "CKD", "HHD", "DHF", "SLE", "CVD", "AMI", "UAP", "SNH", "ICH", "STT",
         "LBP", "HNP", "CTS", "ISK", "GDD", "GBE", "ASD", "VSD", "KME", "KMD", "KMP",
         "OA", "RA", "HF", "HT", "DM", "TB", "AF", "PH", "DS", "ID",
@@ -305,7 +306,7 @@ SINGKATAN_DIAGNOSA = sorted(
 )
 
 _ABBR_BOUNDARY_RE = re.compile(
-    r"(?<=[a-z])(?=(?:OA|DM|HT|TB|LBP|CHF|PPOK|CAD|CKD|HHD|DHF|OMSK|BPH|GERD|ISK|ISPA|ACS|CVD|HNP|CTS|SNH|ICH|STT|BPPV|GBRE|GBE|GDD|KME|KMD|KMP)(?![a-zA-Z]))"
+    r"(?<=[a-z])(?=(?:OA|DM|HT|TB|LBP|CHF|ADHF|PPOK|CAD|CKD|HHD|DHF|OMSK|BPH|GERD|ISK|ISPA|ACS|CVD|HNP|CTS|SNH|ICH|STT|BPPV|GBRE|GBE|GDD|KME|KMD|KMP)(?![a-zA-Z]))"
     r"|(?<=[A-Z]{2})(?=(?:obs|susp|dd)\b)"
     r"|(?<=[a-z]{3})(?=[A-Z][a-z]{3,})"
     r"|(?<=[a-zA-Z0-9])(?=G[0-9]+\s*P|P[0-9]{4}\b)"
@@ -1082,37 +1083,463 @@ def _resolve_stt_region_code(combined_low: str) -> Optional[Tuple[str, str]]:
 
 
 def _has_positive_hnp_radiculopathy(diag_text: str, clinical_context: str = "") -> bool:
-    """True when HNP diagnosis or positive (non-negated) clinical findings indicate radiculopathy."""
-    # Strip "[Uji Fungsi KFR ...] <ICD>- <Title> |" template header so old KFR title labels
-    # don't override current Diagnosa (A); keep actual Hasil/Kesimpulan findings.
-    cleaned_ctx = re.sub(
-        r"\[uji\s+fungsi[^\]]*\][^|]*\|",
-        " ",
-        clinical_context or "",
-        flags=re.IGNORECASE,
-    )
-    combined = normalize_clinical_diagnosis_text(
-        f"{diag_text or ''} {cleaned_ctx}".strip(),
+    """True only when doctor explicitly writes radiculopathy/sciatica/ischialgia (non-negated) in Diagnosa."""
+    diag_norm = normalize_clinical_diagnosis_text(
+        (diag_text or "").strip(),
         include_dental_expand=True,
     ).lower()
-    # Strip negated findings like "radicular pain -", "radiculopathy (-)", "tanpa radikulopati"
-    combined = re.sub(
-        r"\b(?:radikulopati|radiculopathy|radicular(?:\s+pain)?|nyeri\s+menjalar|sciatica|ischialgia)\s*(?:\(\s*-\s*\)|-(?=\s|$|,|;|\|))",
+    # Strip negated findings like "radiculopathy (-)", "tanpa radikulopati"
+    diag_norm = re.sub(
+        r"\b(?:radikulopati|radiculopathy|sciatica|ischialgia)\s*(?:\(\s*-\s*\)|-(?=\s|$|,|;|\|))",
         " ",
-        combined,
+        diag_norm,
     )
-    combined = re.sub(
-        r"\b(?:tanpa|tidak|bukan|non|no|without|negatif)\s+(?:ada\s+)?(?:radikulopati|radiculopathy|radicular(?:\s+pain)?|nyeri\s+menjalar|sciatica|ischialgia)\b",
+    diag_norm = re.sub(
+        r"\b(?:tanpa|tidak|bukan|non|no|without|negatif)\s+(?:ada\s+)?(?:radikulopati|radiculopathy|sciatica|ischialgia)\b",
         " ",
-        combined,
+        diag_norm,
     )
     return bool(
         re.search(
-            r"\b(?:radikulopati|radiculopathy|nyeri\s+menjalar|radicular|sciatica|ischialgia)\b"
-            r"|\bnyeri\b[^.;|]{0,40}\bmenjalar\b",
-            combined,
+            r"\b(?:radikulopati|radiculopathy|sciatica|ischialgia)\b",
+            diag_norm,
         )
     )
+
+
+_ECHO_HINT_RE = re.compile(
+    r"\b(?:echo|ekokardiografi|echocardiograph\w*|lvef|ejection\s+fraction|tapse|rwma|"
+    r"adhf|chf|hf|cardiomegali|kardiomegali|disfungsi\s+diastolik|dd\s*gr|"
+    r"(?:mr|tr|ar|ms)\s+(?:mild|mod|sev))\b|\bef\s*[:=]?\s*(?:>\s*)?\d{1,2}(?:[.,]\d+)?\s*%",
+    re.IGNORECASE,
+)
+_ECHO_EF_GT50_RE = re.compile(
+    r"\b(?:lvef|ejection\s+fraction|ef)\b\s*[:=]?\s*>\s*50(?:\s*%)?\b",
+    re.IGNORECASE,
+)
+_ECHO_EF_NUM_RE = re.compile(
+    r"\b(?:lvef|ejection\s+fraction|ef)\b\s*(?:ev\s*)?[:=]?\s*(\d{1,2}(?:[.,]\d+)?)\s*(?:-\s*\d{1,2}(?:[.,]\d+)?)?\s*%?",
+    re.IGNORECASE,
+)
+_HF_CHF_ADHF_RE = re.compile(
+    r"\b(?:adhf|chf|hf|hfpef|hfref|hfmref|heart\s+failure|congestive\s+heart\s+failure|"
+    r"acute\s+decompensated\s+heart\s+failure|gagal\s+jantung|dekompensasi\s+kordis|decompensatio\s+cordis)\b",
+    re.IGNORECASE,
+)
+
+
+def _parse_echo_ef_from_text(text: str, require_echo_hint: bool = False) -> Optional[float]:
+    s = str(text or "").strip()
+    if not s:
+        return None
+    if require_echo_hint and not _ECHO_HINT_RE.search(s):
+        return None
+    last_val: Optional[float] = None
+    for m in _ECHO_EF_NUM_RE.finditer(s):
+        try:
+            v = float(m.group(1).replace(",", "."))
+        except ValueError:
+            continue
+        if 5.0 <= v <= 99.0:
+            last_val = v
+    if last_val is not None:
+        return last_val
+    if _ECHO_EF_GT50_RE.search(s):
+        return 51.0
+    return None
+
+
+def extract_echo_ef_value(
+    meta: Optional[Dict[str, Any]] = None,
+    clinical_context: str = "",
+) -> Optional[float]:
+    """Extract Echo Ejection Fraction (EF/LVEF %) from Echo column, Hasil Penunjang, or Obyektif (O)."""
+    if isinstance(meta, dict):
+        penunjang = meta.get("penunjang_info")
+        if isinstance(penunjang, dict):
+            ef_col = _parse_echo_ef_from_text(str(penunjang.get("echo") or ""), require_echo_hint=False)
+            if ef_col is not None:
+                return ef_col
+            ringkasan = str(penunjang.get("ringkasan_hasil") or "")
+            if ringkasan:
+                m_echo_line = re.search(r"\[echo\][^\n|\[]*", ringkasan, re.IGNORECASE)
+                if m_echo_line:
+                    ef_ring = _parse_echo_ef_from_text(m_echo_line.group(0), require_echo_hint=False)
+                    if ef_ring is not None:
+                        return ef_ring
+    ctx = clinical_context or (extract_supporting_clinical_text(meta) if isinstance(meta, dict) else "")
+    if ctx:
+        m_echo_tag = re.search(r"\[echo\][^\n|\[]*", ctx, re.IGNORECASE)
+        if m_echo_tag:
+            ef_tag = _parse_echo_ef_from_text(m_echo_tag.group(0), require_echo_hint=False)
+            if ef_tag is not None:
+                return ef_tag
+        return _parse_echo_ef_from_text(ctx, require_echo_hint=True)
+    return None
+
+
+def is_hf_chf_adhf_diagnosa(diag_text: str) -> bool:
+    """True when a single diagnosis item represents HF, CHF, or ADHF (never DHF or bare HHD)."""
+    s = str(diag_text or "").strip()
+    if not s or ";" in s:
+        return False
+    return bool(_HF_CHF_ADHF_RE.search(s))
+
+
+_IGNORED_PENUNJANG_VALS = {
+    "",
+    "-",
+    "--",
+    "0",
+    "none",
+    "null",
+    "nan",
+    "n/a",
+    "na",
+    "tidak",
+    "tidak ada",
+    "belum",
+    "belum ada",
+    "kosong",
+    "tidak terlampir",
+    "tidak ditemukan",
+}
+
+_SITB_TEXT_RE = re.compile(
+    r"\b(?:(?:no\.?|nomor|nomer)\s*[;:]?\s*(?:reg(?:ister)?\.?\s*)?)?(?:sitb|stib)\s*[:;=]?\s*;?\s*([A-Z0-9][A-Z0-9./-]{5,})",
+    re.IGNORECASE,
+)
+_TONO_TIO_PAIR_RE = re.compile(
+    r"\btio\s*od\s*[:=]?\s*(\d{1,3}(?:[.,]\d+)?)\s*(?:mmhg)?[\s,;/-]*(?:tio\s*)?os\s*[:=]?\s*(\d{1,3}(?:[.,]\d+)?)",
+    re.IGNORECASE,
+)
+_TONO_TIO_SINGLE_RE = re.compile(
+    r"(?<!target\s)\btio\s*(?:ods|od|os)?\s*(?:[:=]\s*|\s+)(\d{1,3}(?:[.,]\d+)?(?:\s*/\s*\d{1,3}(?:[.,]\d+)?)?)",
+    re.IGNORECASE,
+)
+_TONO_WORD_RE = re.compile(
+    r"\btono(?:metr[iy])?(?:\s+(?:nct|ods|od|os))*\s*(?:[:=]\s*|\s+|(?=\d))(\d{1,3}(?:[.,]\d+)?(?:\s*/\s*\d{1,3}(?:[.,]\d+)?)?)",
+    re.IGNORECASE,
+)
+_ROUTINE_EYE_EXAM_RE = re.compile(
+    r"\b(?:refraksi|refraction|slit\s*lamp|limited\s+eye\s+exam|comprehensive\s+eye\s+exam|"
+    r"eye\s+examination|pemeriksaan\s+mata)\b",
+    re.IGNORECASE,
+)
+_TONO_PROC_RE = re.compile(r"\b(?:tonometr[iy]|tio)\b", re.IGNORECASE)
+_ACTIVE_TB_DIAG_RE = re.compile(
+    r"\b(?:tb\s*paru|tuberkulosis|tuberculosa|tuberculosis|pleuritis\s*tb|spondilitis\s*tb|"
+    r"limfadenitis\s*tb|meningitis\s*tb|tb\s*milier|tb\s*kulit|soft\s*tissue\s*tb|tbc)\b",
+    re.IGNORECASE,
+)
+
+
+def _clean_sitb_str(raw_val: Any) -> str:
+    txt = str(raw_val or "").strip()
+    if not txt:
+        return ""
+    low = re.sub(r"\s+", " ", txt.lower()).strip()
+    if low in _IGNORED_PENUNJANG_VALS:
+        return ""
+    if any(neg in low for neg in ("tidak ada", "belum ada", "tidak terlampir", "tanpa sitb")):
+        return ""
+    return txt
+
+
+def extract_sitb_from_meta(meta: Optional[Dict[str, Any]] = None) -> str:
+    """Resolve patient SITB number from matched_no_sitb, no_sitb, penunjang_info.sitb, or SOAP text."""
+    if not isinstance(meta, dict):
+        return ""
+    penunjang = meta.get("penunjang_info") if isinstance(meta.get("penunjang_info"), dict) else {}
+    for cand in (meta.get("matched_no_sitb"), meta.get("no_sitb"), penunjang.get("sitb")):
+        cleaned = _clean_sitb_str(cand)
+        if cleaned:
+            return cleaned
+
+    text_sources: List[str] = []
+    if penunjang.get("ringkasan_hasil"):
+        text_sources.append(str(penunjang.get("ringkasan_hasil")))
+    for key in ("subyektif_s", "rencana_terapi_p", "instruksi_i"):
+        if meta.get(key):
+            text_sources.append(str(meta.get(key)))
+    pm_single = meta.get("pengkajian_medis")
+    if isinstance(pm_single, dict):
+        for key in ("subyektif_s", "rencana_terapi_p", "instruksi_i"):
+            if pm_single.get(key):
+                text_sources.append(str(pm_single.get(key)))
+    for pm in meta.get("pengkajian_medis_list") or []:
+        if isinstance(pm, dict):
+            for key in ("subyektif_s", "rencana_terapi_p", "instruksi_i"):
+                if pm.get(key):
+                    text_sources.append(str(pm.get(key)))
+    for txt in text_sources:
+        m = _SITB_TEXT_RE.search(txt)
+        if m:
+            cleaned = _clean_sitb_str(m.group(1))
+            if cleaned and re.search(r"\d", cleaned):
+                return cleaned
+    return ""
+
+
+def extract_echo_display(meta: Optional[Dict[str, Any]] = None) -> str:
+    """Return clean Echo result string for Excel export when present."""
+    if not isinstance(meta, dict):
+        return ""
+    penunjang = meta.get("penunjang_info") if isinstance(meta.get("penunjang_info"), dict) else {}
+    direct = str(penunjang.get("echo") or "").strip()
+    if direct and direct.lower() not in {"-", "--", "none", "null", "nan", "n/a", "na"}:
+        return direct
+    ringkasan = str(penunjang.get("ringkasan_hasil") or "")
+    if ringkasan:
+        m_echo = re.search(r"\[echo\]\s*([^\n|\[]+)", ringkasan, re.IGNORECASE)
+        if m_echo:
+            val = m_echo.group(1).strip()
+            if val and val.lower() not in {"-", "--", "none", "null", "nan", "n/a", "na"}:
+                return val
+    return ""
+
+
+def _parse_tono_numbers(raw_val: str) -> List[float]:
+    """Parse intraocular pressure numbers in valid physiological range (1..90 mmHg)."""
+    s = str(raw_val or "").strip()
+    if not s:
+        return []
+    nums: List[float] = []
+    for tok in re.findall(r"\d+(?:[.,]\d+)?", s):
+        try:
+            v = float(tok.replace(",", "."))
+        except ValueError:
+            continue
+        if 1.0 <= v <= 90.0:
+            nums.append(v)
+    return nums
+
+
+def _extract_tonometri_from_text(text: str) -> Tuple[str, Optional[float]]:
+    s = str(text or "").strip()
+    if not s:
+        return "", None
+    m_pair = _TONO_TIO_PAIR_RE.search(s)
+    if m_pair:
+        disp = f"{m_pair.group(1).strip()}/{m_pair.group(2).strip()}"
+        nums = _parse_tono_numbers(disp)
+        return disp, (max(nums) if nums else None)
+    for pat in (_TONO_WORD_RE, _TONO_TIO_SINGLE_RE):
+        m = pat.search(s)
+        if m:
+            disp = re.sub(r"\s+", "", m.group(1).strip())
+            nums = _parse_tono_numbers(disp)
+            return disp, (max(nums) if nums else None)
+    return "", None
+
+
+def extract_tonometri_info(
+    meta: Optional[Dict[str, Any]] = None,
+    clinical_context: str = "",
+) -> Tuple[str, Optional[float]]:
+    """Extract (display_value, max_valid_iop) from Tonometri column or Obyektif (O)."""
+    if isinstance(meta, dict):
+        penunjang = meta.get("penunjang_info") if isinstance(meta.get("penunjang_info"), dict) else {}
+        direct = str(penunjang.get("tonometri") or meta.get("tonometri") or "").strip()
+        if direct and direct.lower() not in {"-", "--", "none", "null", "nan", "n/a", "na"}:
+            nums = _parse_tono_numbers(direct)
+            return direct, (max(nums) if nums else None)
+
+        o_sources: List[str] = []
+        if meta.get("obyektif_o"):
+            o_sources.append(str(meta.get("obyektif_o")))
+        pm_single = meta.get("pengkajian_medis")
+        if isinstance(pm_single, dict) and pm_single.get("obyektif_o"):
+            o_sources.append(str(pm_single.get("obyektif_o")))
+        for pm in meta.get("pengkajian_medis_list") or []:
+            if isinstance(pm, dict) and pm.get("obyektif_o"):
+                o_sources.append(str(pm.get("obyektif_o")))
+        if penunjang.get("ringkasan_hasil"):
+            o_sources.append(str(penunjang.get("ringkasan_hasil")))
+        for src in o_sources:
+            disp, max_v = _extract_tonometri_from_text(src)
+            if disp:
+                return disp, max_v
+
+    if clinical_context:
+        return _extract_tonometri_from_text(clinical_context)
+    return "", None
+
+
+def apply_tonometri_gt20_icd9_rule(
+    tindakan_rows: List[Dict[str, Any]],
+    default_poli: str = "-",
+) -> List[Dict[str, Any]]:
+    """When Tonometri > 20 (even one eye, e.g. 21/15), enforce ICD-9 95.01 ; 89.11 while keeping surgeries intact."""
+    eye_poli = default_poli or "-"
+    for r in tindakan_rows:
+        p = str(r.get("poli") or "").strip()
+        if p and any(kw in p.lower() for kw in ("mata", "eye", "oftal")):
+            eye_poli = p
+            break
+
+    updated: List[Dict[str, Any]] = []
+    has_9501 = False
+    has_8911 = False
+    for row in tindakan_rows:
+        tr = dict(row)
+        if tr.get("sumber") == "manual":
+            c_m = str(tr.get("icd9") or "").strip()
+            if c_m == "95.01":
+                has_9501 = True
+            elif c_m == "89.11":
+                has_8911 = True
+            updated.append(tr)
+            continue
+
+        t_low = str(tr.get("tindakan") or "").lower()
+        c_cur = str(tr.get("icd9") or "").strip()
+        is_special_eye_diag = bool(re.search(r"\b(?:oct|optical\s+computed\s+tomography|biometri)\b", t_low))
+        if _TONO_PROC_RE.search(t_low) or c_cur == "89.11":
+            tr["icd9"] = "89.11"
+            tr["deskripsi_icd9"] = "Tonometry"
+            tr["icd9_replaced_by_db"] = False
+            tr["icd9_ai_awal"] = ""
+            has_8911 = True
+        elif (c_cur in {"95.01", "95.02", "95.09"} and not is_special_eye_diag) or (
+            _ROUTINE_EYE_EXAM_RE.search(t_low) and not is_special_eye_diag
+        ):
+            tr["icd9"] = "95.01"
+            tr["deskripsi_icd9"] = "Limited eye examination"
+            tr["icd9_replaced_by_db"] = False
+            tr["icd9_ai_awal"] = ""
+            has_9501 = True
+        updated.append(tr)
+
+    if not has_9501:
+        updated.append({
+            "poli": eye_poli,
+            "tindakan": "Limited eye examination",
+            "icd9": "95.01",
+            "deskripsi_icd9": "Limited eye examination",
+            "sumber": "aturan_tonometri",
+        })
+    if not has_8911:
+        updated.append({
+            "poli": eye_poli,
+            "tindakan": "Pemeriksaan Tonometri (Mata)",
+            "icd9": "89.11",
+            "deskripsi_icd9": "Tonometry",
+            "sumber": "aturan_tonometri",
+        })
+
+    # Place 95.01 directly before 89.11 so exported ICD-9 renders cleanly as "95.01 ; 89.11".
+    rows_9501 = [r for r in updated if str(r.get("icd9") or "").strip() == "95.01"]
+    rows_8911 = [r for r in updated if str(r.get("icd9") or "").strip() == "89.11"]
+    rows_other = [r for r in updated if str(r.get("icd9") or "").strip() not in {"95.01", "89.11"}]
+    return rows_9501 + rows_8911 + rows_other
+
+
+def apply_tb_sitb_rule(
+    diagnosa_rows: List[Dict[str, Any]],
+    no_sitb: str,
+    icd10_index: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Enforce TB SITB rule: with SITB keep/restore A15-A19; without SITB downgrade A15-A19 to Z03.0."""
+    clean_sitb = _clean_sitb_str(no_sitb)
+    exact_map = (icd10_index or {}).get("exact") or {}
+    changed = False
+    for dr in diagnosa_rows:
+        if not isinstance(dr, dict) or dr.get("sumber") == "manual":
+            continue
+        raw_code = str(dr.get("icd10") or "").strip().upper()
+        parts = [p.strip() for p in raw_code.split(",") if p.strip()]
+        toks = re.findall(r"[A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,2})?", raw_code)
+        cur_tok = toks[0] if toks else ""
+        has_any_active_tb = any(re.match(r"^A1[5-9](?:\.|$)", t) for t in toks)
+        is_single_code = len(parts) <= 1
+        is_active_tb = bool(cur_tok and re.match(r"^A1[5-9](?:\.|$)", cur_tok)) if is_single_code else has_any_active_tb
+        saved_tb = str(dr.get("tb_kode_asal") or "").strip().upper()
+        saved_toks = re.findall(r"[A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,2})?", saved_tb)
+        saved_first = saved_toks[0] if saved_toks else ""
+        was_downgraded_tb = bool(
+            ("Z03.0" in toks)
+            and any(re.match(r"^A1[5-9](?:\.|$)", t) for t in saved_toks)
+        )
+
+        diag_s = str(dr.get("diagnosa") or "").strip()
+        diag_l = re.sub(r"\s+", " ", diag_s.lower())
+        is_confirmed_tb_z030 = bool(
+            clean_sitb
+            and is_single_code
+            and cur_tok == "Z03.0"
+            and not was_downgraded_tb
+            and _ACTIVE_TB_DIAG_RE.search(diag_l)
+            and not re.match(r"^\s*(?:susp(?:ek|ect)?\.?|obs(?:ervasi)?\.?)\b", diag_l)
+            and not re.search(r"\b(?:sopt|sequel(?:a|ae|e)?|bekas\s+tb|pasca\s+tb|post\s+tb|riwayat\s+tb)\b", diag_l)
+        )
+
+        if not (is_active_tb or was_downgraded_tb or is_confirmed_tb_z030):
+            continue
+
+        if clean_sitb:
+            dr["no_sitb"] = clean_sitb
+            dr["tb_sitb_status"] = "TERDAFTAR_SITB"
+            if was_downgraded_tb:
+                ref_tb = exact_map.get(saved_first) if exact_map else None
+                dr["icd10"] = saved_tb
+                if ref_tb and ref_tb.get("deskripsi") and "," not in saved_tb:
+                    dr["deskripsi_icd10"] = ref_tb["deskripsi"]
+                dr["icd10_db_is_im"] = False
+                dr["icd10_replaced_by_db"] = bool(dr.get("icd10_ai_awal") and dr.get("icd10_ai_awal") != saved_tb)
+                changed = True
+            elif is_confirmed_tb_z030:
+                sugg_tb = suggest_icd10_for_text(diag_s, use_ref_fallback=False)
+                tb_hit = next(
+                    (s for s in sugg_tb if re.match(r"^A1[5-9](?:\.|$)", str(s.get("kode") or "").upper())),
+                    None,
+                )
+                target_tb = (
+                    str(tb_hit["kode"]).strip().upper()
+                    if tb_hit
+                    else ("A16.2" if "klinis" in diag_l else "A15.0")
+                )
+                ref_tb = exact_map.get(target_tb) if exact_map else None
+                dr["icd10"] = target_tb
+                dr["deskripsi_icd10"] = (
+                    (ref_tb or {}).get("deskripsi")
+                    or (tb_hit or {}).get("deskripsi")
+                    or "Tuberculosis of lung"
+                )
+                dr["icd10_db_is_im"] = False
+                changed = True
+        else:
+            dr["no_sitb"] = ""
+            dr["tb_sitb_status"] = "TANPA_SITB"
+            if is_active_tb:
+                if not saved_tb:
+                    dr["tb_kode_asal"] = raw_code or cur_tok
+                if not dr.get("icd10_ai_awal"):
+                    dr["icd10_ai_awal"] = raw_code or cur_tok
+                if is_single_code:
+                    ref_z03 = exact_map.get("Z03.0") if exact_map else None
+                    z03_desc = (ref_z03 or {}).get("deskripsi") or "Observation for suspected tuberculosis"
+                    dr["icd10"] = "Z03.0"
+                    dr["deskripsi_icd10"] = z03_desc
+                    dr["icd10_valid_db"] = True
+                    dr["icd10_db_status"] = "exact"
+                    dr["icd10_db_kode"] = "Z03.0"
+                    dr["icd10_db_deskripsi"] = z03_desc
+                    dr["icd10_db_is_im"] = False
+                    dr["icd10_replaced_by_db"] = True
+                else:
+                    new_parts: List[str] = []
+                    for p in parts:
+                        p_toks = re.findall(r"[A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,2})?", p)
+                        if any(re.match(r"^A1[5-9](?:\.|$)", pt) for pt in p_toks):
+                            if "Z03.0" not in new_parts:
+                                new_parts.append("Z03.0")
+                        elif p not in new_parts:
+                            new_parts.append(p)
+                    dr["icd10"] = ", ".join(new_parts)
+                    dr["icd10_replaced_by_db"] = True
+                changed = True
+    return changed
 
 
 def apply_clinical_im_decision_rules(
@@ -1130,12 +1557,25 @@ def apply_clinical_im_decision_rules(
     raw = re.sub(r"[†+*]+$", "", (code_str or "").strip().upper())
     if not diag_text and not raw:
         return None
+    diag_low = normalize_clinical_diagnosis_text(diag_text or "", include_dental_expand=True).lower()
+    if is_hf_chf_adhf_diagnosa(diag_text or ""):
+        ef_val = extract_echo_ef_value(clinical_context=clinical_context)
+        if ef_val is not None and ef_val > 50.0:
+            if raw != "Z03.5":
+                return "Z03.5", "Observation for other suspected cardiovascular diseases", False
+            return None
+    is_hnp_diag = bool(re.search(r"\b(?:hnp|hernia\s+nucleus\s+pulposus|herniated\s+disc)\b", diag_low))
+    if (
+        raw in {"M51.1", "M51.1† G55.1*", "M51.1† G55.1", "M51.1, G55.1"}
+        and is_hnp_diag
+        and not _has_positive_hnp_radiculopathy(diag_text or "")
+    ):
+        return "M51.2", "Other specified intervertebral disc displacement", False
     if "," in raw or "†" in (code_str or "") or "*" in (code_str or "") or "+" in (code_str or ""):
         return None
 
     combined_raw = f"{diag_text or ''} {clinical_context or ''}".strip()
     combined_low = normalize_clinical_diagnosis_text(combined_raw, include_dental_expand=True).lower()
-    diag_low = normalize_clinical_diagnosis_text(diag_text or "", include_dental_expand=True).lower()
 
     # Dental Impaksi split in IM (Pemicu B & C): K01.1 -> K01.10-K01.18 (with FDI/anatomy) or K01.19 (unspecified)
     if (
@@ -1193,11 +1633,11 @@ def apply_clinical_im_decision_rules(
             return raw[:5], "", False
         return None
 
-    # HNP myelopathy / radiculopathy (M51.0† G99.2* / M51.1† G55.1*)
+    # HNP myelopathy / radiculopathy (M51.0† G99.2* / M51.1† G55.1*): only when explicit in Diagnosa
     if raw in {"M51", "M51.0", "M51.1", "M51.2", "M51.9"}:
-        if re.search(r"\b(?:mielopati|myelopathy)\b", combined_low):
+        if re.search(r"\b(?:mielopati|myelopathy)\b", diag_low):
             return "M51.0† G99.2*", "Lumbar and other intervertebral disc disorders with myelopathy", False
-        if _has_positive_hnp_radiculopathy(diag_text or "", clinical_context=clinical_context):
+        if _has_positive_hnp_radiculopathy(diag_text or ""):
             return "M51.1† G55.1*", "Lumbar and other intervertebral disc disorders with radiculopathy", False
 
     # H90.* hearing loss IM splits (mild/ringan, mod-sev/sedang/berat, profound/sangat berat)
@@ -1327,7 +1767,7 @@ def _suggest_icd10_single_segment(
             # Avoid appending generic standalone fallbacks when a more specific dagger/asterisk combination already matched
             if code == "E11.9" and any(c.startswith(("E10", "E11", "E12", "E13", "E14")) for c in seen_codes):
                 continue
-            if code == "A15.0" and any(c.startswith(("A17", "A18", "B90", "Z03.0")) for c in seen_codes):
+            if code == "A15.0" and any(c.startswith(("A17", "A18", "A19", "B90", "Z03.0")) for c in seen_codes):
                 continue
             if code == "Z03.8" and "Z03.0" in seen_codes:
                 continue
@@ -1544,7 +1984,13 @@ def extract_supporting_clinical_text(meta: Dict[str, Any]) -> str:
             _push(pm.get(key))
     penunjang = meta.get("penunjang_info")
     if isinstance(penunjang, dict):
-        for key in ("ringkasan_hasil", "jenis", "echo", "spirometri", "sitb", "laporan_operasi"):
+        echo_val = str(penunjang.get("echo") or "").strip()
+        if echo_val and echo_val.lower() not in ignored:
+            parts.append(echo_val if "[echo]" in echo_val.lower() else f"[Echo] {echo_val}")
+        tono_val = str(penunjang.get("tonometri") or "").strip()
+        if tono_val and tono_val.lower() not in ignored:
+            parts.append(tono_val if "[tonometri]" in tono_val.lower() else f"[Tonometri] {tono_val}")
+        for key in ("ringkasan_hasil", "jenis", "spirometri", "sitb", "laporan_operasi"):
             _push(penunjang.get(key))
     return re.sub(r"\s+", " ", " ".join(parts)).strip()
 
@@ -1910,11 +2356,25 @@ def build_koding_entry(
     # Snapshot the doctor-written procedures before any AI/manual override is applied.
     doctor_tindakan_rows = [dict(row) for row in tindakan_rows]
 
-    diagnosa_bawaan: List[Dict[str, str]] = [
-        {"poli": dr["poli"], "diagnosa": dr["diagnosa"]}
-        for dr in diagnosa_rows
-        if dr.get("diagnosa") and dr["diagnosa"] != "-"
-    ]
+    diagnosa_bawaan: List[Dict[str, str]] = []
+    _bawaan_by_poli: Dict[str, List[str]] = {}
+    _bawaan_poli_label: Dict[str, str] = {}
+    for dr in diagnosa_rows:
+        diag_val = str(dr.get("diagnosa") or "").strip()
+        if not diag_val or diag_val == "-":
+            continue
+        p_label = str(dr.get("poli") or "-").strip() or "-"
+        p_key = p_label.lower()
+        if p_key not in _bawaan_by_poli:
+            _bawaan_by_poli[p_key] = []
+            _bawaan_poli_label[p_key] = p_label
+        if not any(existing.lower() == diag_val.lower() for existing in _bawaan_by_poli[p_key]):
+            _bawaan_by_poli[p_key].append(diag_val)
+    for p_key, diag_items in _bawaan_by_poli.items():
+        diagnosa_bawaan.append({
+            "poli": _bawaan_poli_label[p_key],
+            "diagnosa": " ; ".join(diag_items),
+        })
 
     tindakan_bawaan: List[Dict[str, str]] = []
     seen_tb_raw = set()
@@ -2080,20 +2540,36 @@ def build_koding_entry(
     )
     diagnosa_rows = _apply_oa_genu_and_site_rules(diagnosa_rows, meta)
     diagnosa_rows = _apply_susp_and_riwayat_rules(diagnosa_rows, age_ctx, meta)
+    no_sitb = extract_sitb_from_meta(meta)
+    if not no_sitb:
+        for dr in diagnosa_rows:
+            if dr.get("no_sitb"):
+                no_sitb = _clean_sitb_str(dr["no_sitb"])
+                if no_sitb:
+                    break
+    tonometri_raw, tonometri_max = extract_tonometri_info(meta=meta, clinical_context=clinical_context_text)
+    tonometri_gt20 = bool(tonometri_max is not None and tonometri_max > 20.0)
+    echo_raw = extract_echo_display(meta)
+
     if not meta.get("koding_manual"):
         im_idx_row = build_icd10_ref_index(icd10_refs) if icd10_refs else None
         is_ped_or_rehab = bool(is_rehab_poli or age_ctx.get("is_child_under15") or age_ctx.get("is_neonate"))
+        echo_ef_val = extract_echo_ef_value(meta=meta, clinical_context=clinical_context_text)
         for dr in diagnosa_rows:
             if dr.get("sumber") == "manual" or "," in str(dr.get("icd10") or ""):
                 continue
             cur_c = str(dr.get("icd10") or "").strip().upper()
             diag_s = str(dr.get("diagnosa") or "")
-            # Restore M51.2 when an earlier DB pass erroneously replaced AI M51.2 with M51.1 without positive radiculopathy.
+            if echo_ef_val is not None and echo_ef_val > 50.0 and is_hf_chf_adhf_diagnosa(diag_s):
+                dr["icd10"] = "Z03.5"
+                dr["deskripsi_icd10"] = "Observation for other suspected cardiovascular diseases"
+                dr["icd10_db_is_im"] = False
+                continue
+            # Restore M51.2 for HNP when doctor did not explicitly state radiculopathy/sciatica/ischialgia in Diagnosa.
             if (
-                cur_c in {"M51.1", "M51.1† G55.1*"}
-                and dr.get("icd10_replaced_by_db")
-                and str(dr.get("icd10_ai_awal") or "").strip().upper() == "M51.2"
-                and not _has_positive_hnp_radiculopathy(diag_s, clinical_context=clinical_context_text)
+                cur_c in {"M51.1", "M51.1† G55.1*", "M51.1† G55.1"}
+                and re.search(r"\b(?:hnp|hernia\s+nucleus\s+pulposus|herniated\s+disc)\b", diag_s, re.IGNORECASE)
+                and not _has_positive_hnp_radiculopathy(diag_s)
             ):
                 dr["icd10"] = "M51.2"
                 dr["deskripsi_icd10"] = "Other specified intervertebral disc displacement"
@@ -2112,6 +2588,7 @@ def build_koding_entry(
                 if im_up[1]:
                     dr["deskripsi_icd10"] = im_up[1]
                 dr["icd10_db_is_im"] = bool(im_up[2] or _lookup_bundled_im_code(im_up[0]))
+        apply_tb_sitb_rule(diagnosa_rows, no_sitb, icd10_index=im_idx_row)
 
     if icd10_refs:
         icd10_index = build_icd10_ref_index(icd10_refs)
@@ -2151,6 +2628,17 @@ def build_koding_entry(
                     if dr.get("icd10_valid_db") is None:
                         dr["icd10_valid_db"] = True
                         dr["icd10_db_status"] = "exact"
+
+    if not meta.get("koding_manual") and tonometri_gt20:
+        default_eye_poli = next(
+            (
+                str(d.get("poli") or "").strip()
+                for d in diagnosa_rows
+                if str(d.get("poli") or "").strip() and any(kw in str(d.get("poli") or "").lower() for kw in ("mata", "eye", "oftal"))
+            ),
+            (diagnosa_rows[0].get("poli") if diagnosa_rows else "") or meta.get("poli_pdf") or "-",
+        )
+        tindakan_rows = apply_tonometri_gt20_icd9_rule(tindakan_rows, default_poli=default_eye_poli)
 
     if tindakan_rows:
         if not meta.get("koding_manual"):
@@ -2203,19 +2691,15 @@ def build_koding_entry(
 
     diagnosa_rows = _dedup_by_code(diagnosa_rows, "icd10")
     tindakan_rows = _dedup_by_code(tindakan_rows, "icd9")
-    no_sitb = str(
-        meta.get("matched_no_sitb")
-        or meta.get("no_sitb")
-        or penunjang.get("sitb")
-        or ""
-    ).strip()
     if not no_sitb:
         for dr in diagnosa_rows:
             if dr.get("no_sitb"):
-                no_sitb = str(dr["no_sitb"]).strip()
-                break
-    tb_tanpa_sitb = any(
-        dr.get("tb_sitb_status") == "TANPA_SITB" or dr.get("tb_kode_asal")
+                no_sitb = _clean_sitb_str(dr["no_sitb"])
+                if no_sitb:
+                    break
+    tb_tanpa_sitb = (not bool(no_sitb)) and any(
+        dr.get("tb_sitb_status") == "TANPA_SITB"
+        or (str(dr.get("icd10") or "").strip().upper() == "Z03.0" and dr.get("tb_kode_asal"))
         for dr in diagnosa_rows
     )
 
@@ -2271,6 +2755,10 @@ def build_koding_entry(
         "tindakan_rows": tindakan_rows,
         "no_sitb": no_sitb,
         "tb_tanpa_sitb": tb_tanpa_sitb,
+        "tonometri": tonometri_raw,
+        "tonometri_gt20": tonometri_gt20,
+        "echo": echo_raw,
+        "koding_manual": bool(meta.get("koding_manual")),
         "uji_fungsi_sama_sep": uji_fungsi_sama_sep,
         "uji_fungsi_tanggal": uji_fungsi_tanggal,
         "umur_tahun": age_ctx.get("umur_tahun"),
@@ -2278,6 +2766,8 @@ def build_koding_entry(
         "kategori_umur": age_ctx.get("kategori_umur") or "",
         "kaidah_kasus_icd10": override.get("kaidah_kasus_icd10") or None,
         "kaidah_kasus_icd9": override.get("kaidah_kasus_icd9") or None,
+        "excel_exported_at": str(meta.get("excel_exported_at") or ""),
+        "is_unexported": not bool(meta.get("excel_exported_at")),
     }
 
 

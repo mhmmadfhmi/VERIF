@@ -21,13 +21,33 @@ ICD10_RULES: List[Tuple[List[str], str, str]] = [
     (["bph", "benign prostatic", "hiperplasia prostat"], "N40", "Benign prostatic hyperplasia"),
     (["gbe", "gangguan bicara ekspresif", "gangguan bahasa ekspresif"], "F80.1", "Expressive language disorder"),
     (["gbre", "gangguan bahasa reseptif", "gangguan bicara dan bahasa reseptif"], "F80.2", "Receptive language disorder"),
-    (["gdd", "global developmental delay"], "F88", "Other disorders of psychological development"),
+    (["gdd", "global developmental delay", "global developmental delayed"], "F88", "Other disorders of psychological development"),
+    (["ggn fine motor", "gangguan fine motor", "ganggaun fine motor", "fine motor delay", "fine motor impairment", "fine motor disorder", "gangguan motorik halus"], "F82", "Specific developmental disorder of motor function"),
+    (["sensory processing disorder", "sensory integration disorder", "gangguan integrasi sensori", "spd"], "F88", "Other disorders of psychological development"),
+    (["fraktur kompresi lumbal", "fr. kompresi lumbal", "fr kompresi lumbal", "fractur kompresi lumbal", "fracture compression lumbar"], "S32.00", "Fracture of lumbar vertebra, compression type"),
+    (["fraktur kompresi thorakal", "fr. kompresi thorakal", "fr kompresi thorakal", "fraktur kompresi torakal"], "S22.00", "Fracture of thoracic vertebra, compression type"),
+    (["ggn fungsi tangan", "gn fungsi tangan", "gangguan fungsi tangan"], "R29.8", "Other and unspecified symptoms and signs involving the nervous and musculoskeletal systems"),
+    (["gg oromotor", "ggn oromotor", "gangguan oromotor", "feeding problem", "gangguan feeding"], "R63.3", "Feeding difficulties and mismanagement"),
+    (["meibomian gland dysfunction", "disfungsi kelenjar meibom", "mgd"], "H02.8", "Other specified disorders of eyelid"),
+    (["itb syndrome", "iliotibial band syndrome", "sindrom itb"], "M76.3", "Iliotibial band syndrome"),
+    (["pes anserinus tendinitis", "pes anserines tenditis", "pes anserinus tendinopathy"], "M76.8", "Other enthesopathies of lower limb, excluding foot"),
+    (["joint stiffness", "stiffness of joint", "kekakuan sendi"], "M25.6", "Stiffness of joint, not elsewhere classified"),
+    (["trigger finger", "triger finger", "trigger fingger"], "M65.3", "Trigger finger"),
+    (["hemiparesis", "hemiparese", "hemiplegia", "hemiplegi"], "G81.9", "Hemiplegia, unspecified"),
+    (["myalgia", "mialgia"], "M79.1", "Myalgia"),
+    (["cerumen obsturan", "serumen obsturan", "impacted cerumen", "impaksi serumen"], "H61.2", "Impacted cerumen"),
+    (["grave disease", "graves disease", "penyakit graves"], "E05.0", "Thyrotoxicosis with diffuse goitre"),
+    (["mikrocephal", "mikrosefal", "microcephaly"], "Q02", "Microcephaly"),
+    (["purpura senilis", "senile purpura"], "D69.2", "Other nonthrombocytopenic purpura"),
+    (["migrain type headache", "migraine type headache", "migrain", "migraine"], "G43.9", "Migraine, unspecified"),
+    (["aortic regurgitation", "regurgitasi aorta"], "I35.1", "Aortic (valve) insufficiency"),
     (["down syndrome", "down's syndrome", "sindrom down", "trisomi 21", "trisomy 21"], "Q90.9", "Down's syndrome, unspecified"),
     (["ventricular septal defect", "vsd"], "Q21.0", "Ventricular septal defect"),
     (["pulmonary hypertension", "hipertensi pulmonal", "hipertensi paru"], "I27.0", "Primary pulmonary hypertension"),
     (["adhd", "attention deficit hyperactivity disorder", "attention-deficit hyperactivity disorder"], "F90.0", "Disturbance of activity and attention"),
     (["intellectual disability", "mental retardation", "retardasi mental", "disabilitas intelektual"], "F71.1", "Significant impairment of behaviour requiring attention or"),
     (["delayed speech", "speech delayed", "terlambat bicara", "gangguan bicara dan bahasa"], "F80.9", "Developmental disorder of speech and language, unspecified"),
+    (["gangguan autisme atipikal", "autisme atipikal", "atypical autism"], "F84.1", "Atypical autism"),
     (["autism spectrum disorder", "autisme", "autism"], "F84.0", "Childhood autism"),
     (["omsk", "chronic suppurative otitis media", "otitis media supuratif"], "H66.3", "Other chronic suppurative otitis media"),
     (["chl bilateral", "conductive hearing loss, bilateral", "tuli konduktif bilateral"], "H90.0", "Conductive hearing loss, bilateral"),
@@ -69,6 +89,11 @@ ICD10_RULES: List[Tuple[List[str], str, str]] = [
             "dm neuropati",
             "neuropati diabetik",
             "polineuropati diabetik",
+            "polineuropati dm",
+            "polyneuropaty dm",
+            "polyneuropathy dm",
+            "dm polineuropati",
+            "diabetic polineuropati",
             "diabetic neuropathy",
             "diabetic polyneuropathy",
             "dm dengan neuropati",
@@ -156,7 +181,8 @@ ICD10_RULES: List[Tuple[List[str], str, str]] = [
     (["cml", "chronic myeloid leukemia"], "C92.1", "Chronic myeloid leukaemia, BCR/ABL-positive"),
     (["febris", "demam"], "R50.9", "Fever, unspecified"),
     (["tia", "transient ischaemic attack"], "G45.9", "Transient cerebral ischaemic attack, unspecified"),
-    (["dislipidemia", "hiperkolesterolemia", "kolesterol tinggi"], "E78.5", "Hyperlipidaemia, unspecified"),
+    (["hiperkolesterolemia", "hypercholesterolemia", "hipercoleterolemia", "kolesterol tinggi"], "E78.0", "Pure hypercholesterolaemia"),
+    (["dislipidemia"], "E78.5", "Hyperlipidaemia, unspecified"),
     (["hipertiroid", "tirotoksikosis"], "E05.9", "Thyrotoxicosis, unspecified"),
     (["dhf syok", "dhf dengan syok", "dhf shock", "dss", "dengue shock syndrome"], "A91.0", "Dengue hemorrhagic fever, with shock"),
     (["dhf tanpa syok", "dhf without shock", "dbd tanpa syok"], "A91.1", "Dengue hemorrhagic fever, without shock"),
@@ -178,7 +204,17 @@ ICD10_RULES: List[Tuple[List[str], str, str]] = [
     (["gastritis"], "K29.7", "Gastritis, unspecified"),
     (["vertigo"], "R42", "Dizziness and giddiness"),
     (["katarak"], "H26.9", "Cataract, unspecified"),
-    (["gangguan mental organik", "organic mental disorder", "gmo"], "F09", "Unspecified organic or symptomatic mental disorder"),
+    (["gangguan mental organik", "organic mental disorder", "gmo"], "F06.9", "Unspecified mental disorder due to brain damage and dysfunction and to physical disease"),
+    (["epilepsi", "epilepsy"], "G40.9", "Epilepsy, unspecified"),
+    (["gangguan artikulasi", "ganggaun artikulasi", "ggn artikulasi"], "F80.0", "Specific speech articulation disorder"),
+    (["tantrum"], "R45.8", "Other symptoms and signs involving emotional state"),
+    (["skoliosis", "scoliosis"], "M41.9", "Scoliosis, unspecified"),
+    (["osteoporosis"], "M81.9", "Osteoporosis, unspecified"),
+    (["cervical radikulopati", "cervical radiculopathy", "radikulopati servikal", "radikulopati cervical"], "M54.12", "Radiculopathy, cervical region"),
+    (["polineuropati", "polyneuropathy"], "G62.9", "Polyneuropathy, unspecified"),
+    (["dermatitis alergi", "allergic dermatitis"], "L23.9", "Allergic contact dermatitis, unspecified cause"),
+    (["dermatitis seboroik", "seborrhoeic dermatitis"], "L21.9", "Seborrhoeic dermatitis, unspecified"),
+    (["dermatitis"], "L30.9", "Dermatitis, unspecified"),
     (["artralgia", "nyeri sendi"], "M25.5", "Pain in joint"),
     (["gout", "asam urat", "pirai"], "M10.9", "Gout, unspecified"),
 ]
@@ -305,6 +341,7 @@ SINGKATAN_DIAGNOSA = sorted(
         "LBP", "HNP", "CTS", "ISK", "GDD", "GBE", "ASD", "VSD", "KME", "KMD", "KMP",
         "DMT2", "DMT1", "T2DM", "T1DM", "SOPT", "GEA", "AKI", "TIA", "BBLR", "RDS", "DBD",
         "CML", "ITP", "AUB", "LPR", "AMS", "AMK", "BMK", "KMK", "OSA", "OHS",
+        "SPD", "CPSP", "CPPS", "MTPS", "MGD",
         "OA", "RA", "HF", "HT", "DM", "TB", "AF", "PH", "DS", "ID",
     ],
     key=len,
@@ -405,8 +442,9 @@ def split_dental_fdi_notation(text: str) -> Tuple[str, List[str]]:
         return _DENTAL_ABBR_LABELS.get(prefix, prefix)
 
     cleaned = _DENTAL_FDI_TOKEN_RE.sub(_repl, raw)
-    # Also capture standalone FDI tooth numbers in dental diagnosis phrases (e.g. "Impaksi 38", "Gigi 48")
-    if re.search(r"\b(?:impaksi|impacted|karies|nekrosis|gangren|pulpitis|kme|kmd|kmp|kg|np|gp|gr|ip|gigi|molar|incisor|canine|premolar)\b", cleaned, re.I):
+    # Also capture standalone FDI tooth numbers in genuine dental diagnosis phrases (e.g. "Impaksi 38", "Gigi 48").
+    # Exclude generic 2-letter abbreviations like 'kg' (kilogram in 'BB 36 kg') so vitals are never misread as FDI teeth.
+    if re.search(r"\b(?:impaksi|impacted|karies|nekrosis|gangren|pulpitis|kme|kmd|kmp|gigi|molar|incisor|canine|premolar|odont)\b", cleaned, re.I):
         for m in re.finditer(r"\b([1-4][1-8]|[5-8][1-5])\b", cleaned):
             fdi = m.group(1)
             if fdi not in tooth_numbers:
@@ -497,6 +535,8 @@ def normalize_clinical_diagnosis_text(
                 seg = re.sub(r"\basd\b", "Autism Spectrum Disorder", seg, flags=re.IGNORECASE)
             if re.fullmatch(r"(?:(?:obs(?:ervasi)?|susp(?:ek|ect)?|riwayat|rwy|rw)\.?\s+)?id", seg, re.IGNORECASE):
                 seg = re.sub(r"\bid\b", "Intellectual Disability", seg, flags=re.IGNORECASE)
+            if re.fullmatch(r"(?:(?:obs(?:ervasi)?|susp(?:ek|ect)?|riwayat|rwy|rw)\.?\s+)?spd", seg, re.IGNORECASE):
+                seg = re.sub(r"\bspd\b", "Sensory Processing Disorder", seg, flags=re.IGNORECASE)
         out_segs.append(seg)
     norm = " ; ".join(out_segs) if out_segs else norm
     return re.sub(r"\s+", " ", norm).strip()
@@ -626,11 +666,128 @@ def split_merged_diagnosa(val: Any) -> str:
         ).strip(" ;,-")
         if not cleaned or cleaned.lower().startswith("jam"):
             continue
+        # Normalize eye-laterality shorthand ('oDS', 'oD', 'oS') before boundary splitting so 'oDS' is never split as 'o ; DS'
+        cleaned = re.sub(r"\bo(DS|D|S)\b", lambda m: "O" + m.group(1), cleaned)
+        # Split comma-separated explicit ICD-10 diagnosis lists (e.g. "I50.0 (Gagal Jantung), I10, E87.6 (Hipokalemia)")
+        cleaned = re.sub(
+            r"(?<=\))\s*,\s*(?=[A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,2})?\b)"
+            r"|(?<=\b[A-TV-Z][0-9]{2}\.[0-9A-Z])\s*,\s*(?=[A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,2})?\b)"
+            r"|(?<=\b[A-TV-Z][0-9]{2})\s*,\s*(?=[A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,2})?\b)",
+            " ; ",
+            cleaned,
+        )
         # Insert separator between lowercase/digit end and uppercase diagnosis/obstetric code
         cleaned = _ABBR_BOUNDARY_RE.sub(" ; ", cleaned)
-        # Split specific clinically unambiguous glued words observed in hospital records
+        # Split specific clinically unambiguous glued words & space-separated pairs observed in hospital records
         cleaned = re.sub(r"(?i)\b(hyperthyroid(?:ism)?)(grave(?:s)?)\b", r"\1 ; \2", cleaned)
         cleaned = re.sub(r"(?i)\b(motor(?:ik)?)(lbp)\b", r"\1 ; \2", cleaned)
+        cleaned = re.sub(r"(?i)(delay(?:ed)?)(autism\b)", r"\1 ; \2", cleaned)
+        cleaned = re.sub(
+            r"(?i)(bilateral|dextra|dektra|dekstra|sinistra)"
+            r"(joint\s+stiffness\b|polineuropati\b|polyneuropathy\b|neuropati\b|neuropathy\b"
+            r"|radikulopati\b|skoliosis\b|scoliosis\b|spondylosis\b|spondylolistesis\b"
+            r"|osteoporosis\b|dispepsia\b|dyspepsia\b|hipertensi\b|gangguan\b|ggn\b"
+            r"|myalgia\b|cervicalgia\b|shoulder\s+pain\b|knee\s+pain\b|muscle\s+(?:spasm|weakness)\b)",
+            r"\1 ; \2",
+            cleaned,
+        )
+        cleaned = re.sub(
+            r"(?i)(radikulopati|radiculopathy)(gn\s+fungsi\b|ggn\s+fungsi\b|gangguan\s+fungsi\b)",
+            r"\1 ; \2",
+            cleaned,
+        )
+        cleaned = re.sub(
+            r"(?<=\bDx)(?=(?:Myogenic|Shoulder|Knee|Hip|Ankle|Wrist|Elbow|Muscle|Joint|Cervical|Lumbar|Lumbal|"
+            r"Thoracal|Spondyl|Skolios|Scolios|Osteo|Stroke|Hemipar|Polineur|Neuropat|Trigger|Frozen|Rotator|"
+            r"Tendin|Bursit|Myalgia|Gangguan)\b)",
+            " ; ",
+            cleaned,
+        )
+        cleaned = re.sub(
+            r"(?i)(pneumonia|bronkitis|asma(?:\s+persisten(?:\s+(?:ringan|sedang|berat))?)?|dermatitis|"
+            r"epilepsi|hipertensi|dispepsia|skoliosis|spondylosis|spondylolistesis|radikulopati|"
+            r"osteoporosis|gastritis|faringitis|rhinitis|sinusitis|tonsilitis|vertigo|cephalgia|"
+            r"migrain|myalgia|cervicalgia|anemia|obesitas|stunting|tantrum|oromotor)"
+            r"(obs\b|susp\b|gangguan\s+[a-z]|ggn\s+[a-z]|dispepsia\b|dyspepsia\b|feeding\s+problem\b|"
+            r"skoliosis\b|scoliosis\b|osteoporosis\b|polineuropati\b|epilepsi\b)",
+            r"\1 ; \2",
+            cleaned,
+        )
+        cleaned = re.sub(
+            r"(?<=\bSNH)(?=EPILEPSI\b)|(?<=\bICH)(?=EPILEPSI\b)|(?<=\bHT)(?=EPILEPSI\b)|(?<=\bDM)(?=EPILEPSI\b)",
+            " ; ",
+            cleaned,
+        )
+        cleaned = re.sub(
+            r"(?<=[0-9])(?=(?:Osteoporosis|Skoliosis|Scoliosis|Spondylosis|Spondylolistesis|"
+            r"Hipertensi|Dispepsia|Dyspepsia|Underweight|Stunting|Anemia|Epilepsi|Obesitas|"
+            r"Pneumonia|Dermatitis|Hemipares|Stroke|Myalgia|Gastritis|Vertigo|Cephalgia)\b)",
+            " ; ",
+            cleaned,
+        )
+        cleaned = re.sub(
+            r"(?i)\b(lbp)\s+(osteoporosis|skoliosis|scoliosis|dispepsia|dyspepsia|hipertensi|hypertension|"
+            r"dm|ht|hhd|chf|cad|ppok|gerd|gastritis|vertigo|cephalgia|epilepsi|anemia|obesitas|"
+            r"myalgia|cervicalgia|shoulder\s+pain|knee\s+pain|frozen\s+shoulder|trigger\s+finger|cts|oa\s+genu)\b",
+            r"\1 ; \2",
+            cleaned,
+        )
+        cleaned = re.sub(
+            r"(?i)\b(hypertension|hipertensi)\s+(lbp|dm|hhd|chf|cad|ppok|dispepsia|dyspepsia|epilepsi|"
+            r"stroke|snh|ich|vertigo|cephalgia|oa\s+genu|hnp|skoliosis|spondylosis|osteoporosis)\b",
+            r"\1 ; \2",
+            cleaned,
+        )
+        cleaned = re.sub(
+            r"(?i)\b(epilepsi|epilepsy)\s+(gangguan\s+mental\s+organik|gdd|gbe|gbre|asd|adhd|cerebral\s+palsy|hipertensi|ht|dm|dispepsia)\b",
+            r"\1 ; \2",
+            cleaned,
+        )
+        cleaned = re.sub(
+            r"(?i)\b(migrain(?:e)?(?:\s+type)?\s+headache)\s+(hypercholesterolemia|hiperkolesterolemia|hypertension|hipertensi|dispepsia|dm|ht)\b",
+            r"\1 ; \2",
+            cleaned,
+        )
+        cleaned = re.sub(
+            r"(?i)\b(tantrum)\s+(obs\.?\s+adhd|susp\.?\s+adhd|adhd|asd|gbe|gbre|gdd)\b",
+            r"\1 ; \2",
+            cleaned,
+        )
+        cleaned = re.sub(
+            r"(?i)\b(spondylosis|skoliosis|scoliosis)\s+(susp\.?\s+hnp|obs\.?\s+hnp)\b",
+            r"\1 ; \2",
+            cleaned,
+        )
+        cleaned = re.sub(
+            r"(?i)\b(cervicalgia)\s+(shoulder\s+pain|lbp|myalgia|hnp|cts|oa\s+genu|polineuropati)\b",
+            r"\1 ; \2",
+            cleaned,
+        )
+        cleaned = re.sub(
+            r"(?i)\b(tongue\s+tie)\s+(gg\.?\s+oromotor|ggn\.?\s+oromotor|gangguan\s+oromotor|feeding\s+problem)\b",
+            r"\1 ; \2",
+            cleaned,
+        )
+        cleaned = re.sub(
+            r"(?i)\b(humerus|femur|radius|ulna|tibia|fibula|clavicula|patella)\s+(muscle\s+spasm(?:e)?|joint\s+stiffness|myalgia|lbp)\b",
+            r"\1 ; \2",
+            cleaned,
+        )
+        cleaned = re.sub(
+            r"(?i)\b(ich|snh|stroke(?:\s+infark)?)\s+(shoulder\s+pain|lbp|oa\s+genu|hipertensi|ht|dm|epilepsi|dispepsia|frozen\s+shoulder|insomnia)\b",
+            r"\1 ; \2",
+            cleaned,
+        )
+        cleaned = re.sub(
+            r"(?i)(dektra|dextra|dekstra|sinistra|bilateral)\s*-\s*(polineuropati|polyneuropathy|neuropati|lbp|oa\s+genu|dm|ht|hipertensi|dispepsia)\b",
+            r"\1 ; \2",
+            cleaned,
+        )
+        cleaned = re.sub(
+            r"(?i)\b(fr\.?\s*kompresi[^;]*?\b(?:l[1-5](?:[\s,\-]+(?:dan\s+)?[1-5])*|lumbal|thorakal|vl\s*[0-9]+|vt\s*[0-9]+))\s+(osteoporosis)\b",
+            r"\1 ; \2",
+            cleaned,
+        )
         raw_segs: List[str] = []
         for seg in re.split(r"\s*;\s*|\s+\+\s*", cleaned):
             seg = seg.strip(" ;,-")
@@ -638,9 +795,14 @@ def split_merged_diagnosa(val: Any) -> str:
                 continue
             raw_segs.extend(_expand_glued_segment(seg))
 
+        _ORPHAN_LATERALITY_ONLY = {
+            "dx", "sin", "dektra", "dextra", "dekstra", "sinistra", "bilateral", "ad", "as", "ads", "od", "os", "ods",
+        }
         for seg in raw_segs:
             seg_norm = re.sub(r"\s+", " ", seg.strip().lower())
             if not seg_norm or seg_norm in seen_lower:
+                continue
+            if len(raw_segs) >= 2 and seg_norm in _ORPHAN_LATERALITY_ONLY:
                 continue
             # Drop repeated/wrapped fragments from duplicate PDF columns already covered by kept segments
             if len(seg_norm) >= 2 and out_parts:
@@ -827,13 +989,18 @@ def _apply_rehab_diagnosa_corrections(
             is_asd_row = bool(re.search(r"\basd\b|autis", txt)) or is_cardiac_row
             if is_asd_row:
                 is_suspected_asd = row_is_susp or (asd_susp and not re.search(r"\bautis", txt))
-                target = "Z03.8" if is_suspected_asd else "F84.0"
+                is_atypical_autism = bool(re.search(r"\b(?:atipikal|atypical)\b", txt))
+                if is_suspected_asd:
+                    target = "Z03.8"
+                    target_desc = "Observation for other suspected diseases and conditions"
+                elif is_atypical_autism:
+                    target = "F84.1"
+                    target_desc = "Atypical autism"
+                else:
+                    target = "F84.0"
+                    target_desc = "Childhood autism"
                 row["icd10"] = target
-                row["deskripsi_icd10"] = (
-                    "Observation for other suspected diseases and conditions"
-                    if target == "Z03.8"
-                    else "Childhood autism"
-                )
+                row["deskripsi_icd10"] = target_desc
                 if is_cardiac_row:
                     row["diagnosa"] = "ASD"
                 row["sumber"] = "kaidah_rehab"
@@ -924,15 +1091,22 @@ def _apply_rehab_diagnosa_corrections(
             })
 
     # Remove duplicate rows produced when stale AI split one shorthand into two rows
-    # (e.g. "ASD" -> "Defek septum atrium (ASD)" + "AUTISM SPECTRUM DISORDER").
+    # within the SAME poli (e.g. "ASD" -> "Defek septum atrium (ASD)" + "AUTISM SPECTRUM DISORDER"),
+    # while preserving rows across distinct polis on Konsul 2-poli SEPs.
     deduped: List[Dict[str, Any]] = []
     seen_rehab_codes = set()
     for row in diagnosa_rows:
         code = str(row.get("icd10") or "").strip().upper()
-        if row.get("sumber") == "kaidah_rehab" and code in seen_rehab_codes:
+        p_norm = re.sub(
+            r"^(?:poli(?:klinik)?|instalasi)\s+",
+            "",
+            str(row.get("poli") or "").strip().lower(),
+        ).strip()
+        rk = (p_norm, code)
+        if row.get("sumber") == "kaidah_rehab" and rk in seen_rehab_codes:
             continue
         if row.get("sumber") == "kaidah_rehab":
-            seen_rehab_codes.add(code)
+            seen_rehab_codes.add(rk)
         deduped.append(row)
     return deduped
 
@@ -1135,7 +1309,11 @@ def apply_dorsopathy_site_code(code: str, diag_text: str) -> Optional[Tuple[str,
     low = (diag_text or "").lower()
     if not low:
         return None
+    # Low back pain (M54.5) is anatomically lumbar/lumbosacral/sacral only (never cervical/thoracic from another poli).
+    allowed_digits = {"6", "7", "8"} if norm == "M54.5" else None
     for pat, digit, label in _DORSOPATHY_SITE_RULES:
+        if allowed_digits is not None and digit not in allowed_digits:
+            continue
         if re.search(pat, low):
             return f"{norm}{digit}", label
     return None
@@ -1822,6 +2000,12 @@ def apply_clinical_im_decision_rules(
         if not re.match(r"^F7[0-9](?:\.[0-9])?$", raw) or raw in {"F79", "F79.9"}:
             return "F71.1", "Significant impairment of behaviour requiring attention or", False
 
+    # Compression fracture of lumbar / thoracic vertebra (IM S32.00 / S22.00)
+    if raw in {"S32", "S32.0", "S32.09"} and re.search(r"\b(?:kompresi|compressi(?:on)?)\b", combined_low):
+        return "S32.00", "Fracture of lumbar vertebra, compression type", True
+    if raw in {"S22", "S22.0", "S22.09"} and re.search(r"\b(?:kompresi|compressi(?:on)?)\b", combined_low):
+        return "S22.00", "Fracture of thoracic vertebra, compression type", True
+
     # Pemicu C: unspecified IM rule fallback
     unspec_im = apply_icd10_im_unspecified_rule(raw, diag_text, ref_index=ref_index)
     if unspec_im and unspec_im[0] != raw:
@@ -1933,6 +2117,14 @@ def _suggest_icd10_single_segment(
                 continue
             if code in {"N18.9", "D64.9"} and any("†" in c or "*" in c for c in seen_codes):
                 continue
+            if code == "M19.9" and any(c.startswith("M17") for c in seen_codes):
+                continue
+            if code == "M25.6" and re.search(r"\b(?:tmj|temporomandibular|tm\s+joint)\b", low):
+                continue
+            if code == "M79.1" and re.search(r"\b(?:epidemic|bornholm)\b", low):
+                continue
+            if code == "K02.9" and re.search(r"\d+\s*kg\b", low):
+                continue
             if code not in seen_codes:
                 seen_codes.add(code)
                 found.append({
@@ -1964,20 +2156,27 @@ def _suggest_icd10_single_segment(
             "is_im": bool(_lookup_bundled_im_code("I27.0")),
         })
 
-    # 2b. Prioritize ICD-10 IM overrides when segment directly matches an IM modification term
-    # (exclude TB A15-A19 since TB uses WHO Standard codes in INA-CBGs)
+    # 2b. Prioritize ICD-10 IM overrides ONLY within the same 3-char category already matched
+    # (exclude TB A15-A19 since TB uses WHO Standard codes in INA-CBGs; never jump to an unrelated chapter like K07.64 or Q68.85)
     if extra_refs and found and not any(
         str(f.get("kode") or "").upper().startswith(("A15", "A16", "A17", "A18", "A19"))
         for f in found
     ):
+        found_cats = {
+            re.sub(r"[†*+]", "", str(f.get("kode") or "").strip().upper()).split(".")[0]
+            for f in found
+            if f.get("kode")
+        }
         im_only_refs = [
             r for r in extra_refs
-            if r.get("is_im") and not str(r.get("kode") or "").upper().startswith(("A15", "A16", "A17", "A18", "A19"))
+            if r.get("is_im")
+            and str(r.get("kode") or "").strip().upper().split(".")[0] in found_cats
+            and not str(r.get("kode") or "").upper().startswith(("A15", "A16", "A17", "A18", "A19"))
         ]
         if im_only_refs:
             for ref_hit in suggest_from_icd_refs(seg_for_lookup, im_only_refs, limit=1):
                 if ref_hit["kode"] not in seen_codes:
-                    # Replace generic standard code if IM extension matches specifically
+                    # Replace generic standard code if same-category IM extension matches specifically
                     found = [ref_hit]
                     seen_codes = {ref_hit["kode"]}
                     break
@@ -2031,7 +2230,9 @@ def _suggest_icd10_single_segment(
             if im_rule_hit[1]:
                 item["deskripsi"] = im_rule_hit[1]
             item["is_im"] = bool(im_rule_hit[2] or _lookup_bundled_im_code(im_rule_hit[0]))
-        site_hit = apply_dorsopathy_site_code(item.get("kode") or "", f"{seg} {clinical_context}")
+        site_hit = apply_dorsopathy_site_code(item.get("kode") or "", seg) or apply_dorsopathy_site_code(
+            item.get("kode") or "", f"{seg} {clinical_context}"
+        )
         if site_hit:
             item["kode"] = site_hit[0]
             if item.get("deskripsi") and site_hit[1] not in item["deskripsi"]:
@@ -2270,10 +2471,19 @@ def _apply_susp_and_riwayat_rules(
             elif diag_raw.isupper() and diag_raw.isalnum() and len(diag_raw) >= 4:
                 abbr_parts = _split_upper_abbreviations(diag_raw)
         if len(abbr_parts) > 1:
+            row_rehab_flag = is_rehab_context_text(row.get("poli"))
             for part in abbr_parts:
                 part_row = dict(row)
                 part_row["diagnosa"] = part
                 hits = suggest_icd10_for_text(part)
+                if not hits:
+                    part_norm = normalize_clinical_diagnosis_text(
+                        part,
+                        include_dental_expand=True,
+                        is_rehab_or_pediatric=row_rehab_flag,
+                    )
+                    if part_norm and part_norm.lower() != part.lower():
+                        hits = suggest_icd10_for_text(part_norm)
                 if hits:
                     part_row["icd10"] = hits[0]["kode"]
                     part_row["deskripsi_icd10"] = hits[0].get("deskripsi") or ""
@@ -2283,8 +2493,11 @@ def _apply_susp_and_riwayat_rules(
                     part_row["deskripsi_icd10"] = orig_desc or "Down's syndrome, unspecified"
                     part_row["sumber"] = "aturan_split_singkatan"
                 else:
-                    part_row["icd10"] = orig_code
-                    part_row["deskripsi_icd10"] = orig_desc
+                    # Never clone the first segment's code onto an unresolved second segment
+                    # (which would cause dedup to silently drop the second diagnosis).
+                    part_row["icd10"] = ""
+                    part_row["deskripsi_icd10"] = ""
+                    part_row["sumber"] = "aturan_split_singkatan"
                 expanded_rows.append(part_row)
             continue
         expanded_rows.append(row)

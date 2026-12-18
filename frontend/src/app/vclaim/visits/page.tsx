@@ -3,12 +3,22 @@
 import React, { useMemo, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ColumnDef } from "@tanstack/react-table";
-import { Eye, RefreshCw, Search } from "lucide-react";
+import {
+  CheckCircle2,
+  Clock,
+  Eye,
+  FileCheck2,
+  RefreshCw,
+  Search,
+  Users,
+} from "lucide-react";
 import { apiFetch, formatRupiah } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { VirtualizedDataTable } from "@/components/VirtualizedDataTable";
 import { DateRangePicker } from "@/components/ui/DateRangePicker";
 import { AccessibleOverlay, Card, QueryErrorState } from "@/components/ui/Primitives";
+
+type MonitoringStatus = "all" | "terkirim" | "terkoding" | "belum_terkoding";
 
 interface VclaimVisit {
   id: number;
@@ -30,6 +40,69 @@ interface VclaimVisit {
   biaya_disetujui: number;
   pcare_kode_faskes: string;
   pcare_diagnosa: string;
+  status_monitoring: "terkirim" | "terkoding" | "belum_terkoding";
+  status_monitoring_label: string;
+  status_monitoring_sumber: string;
+  in_koding: boolean;
+  in_eklaim: boolean;
+  from_vclaim: boolean;
+  sumber_import: string;
+}
+
+interface VclaimVisitsSummary {
+  total: number;
+  terkirim: number;
+  terkoding: number;
+  belum_terkoding: number;
+}
+
+interface VclaimVisitsResponse {
+  total: number;
+  summary: VclaimVisitsSummary;
+  items: VclaimVisit[];
+}
+
+function MonitoringStatusBadge({
+  status,
+  label,
+}: {
+  status: VclaimVisit["status_monitoring"];
+  label?: string;
+}) {
+  if (status === "terkirim") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        {label || "Terkirim"}
+      </span>
+    );
+  }
+  if (status === "terkoding") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-xs font-semibold text-sky-800">
+        <FileCheck2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        {label || "Terkoding"}
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
+      <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      {label || "Belum Terkoding"}
+    </span>
+  );
+}
+
+function formatSumberImport(sumber: string): string {
+  if (sumber === "simgos+vclaim") return "SIMGOS + V-Claim";
+  if (sumber === "simgos") return "SIMGOS Kunjungan";
+  if (sumber === "vclaim") return "V-Claim";
+  return "Manual / Lainnya";
+}
+
+function formatPercent(count: number, total: number): string {
+  if (!total) return "0%";
+  return `${Math.round((count / total) * 100)}%`;
 }
 
 export default function VclaimVisitsPage() {
@@ -38,33 +111,49 @@ export default function VclaimVisitsPage() {
   const [searchInput, setSearchInput] = useState("");
   const [appliedSearch, setAppliedSearch] = useState("");
   const [jenisPelayanan, setJenisPelayanan] = useState("all");
+  const [statusMonitoring, setStatusMonitoring] = useState<MonitoringStatus>("all");
   const [tanggalAwal, setTanggalAwal] = useState("");
   const [tanggalAkhir, setTanggalAkhir] = useState("");
   const [selected, setSelected] = useState<VclaimVisit | null>(null);
 
   const hasActiveFilter = Boolean(
-    appliedSearch || tanggalAwal || tanggalAkhir || jenisPelayanan !== "all"
+    appliedSearch ||
+      tanggalAwal ||
+      tanggalAkhir ||
+      jenisPelayanan !== "all" ||
+      statusMonitoring !== "all"
   );
 
-  const { data, isLoading, isFetching, isError, error, refetch } = useQuery<{
-    total: number;
-    items: VclaimVisit[];
-  }>({
-    queryKey: ["vclaim-visits", tanggalAwal, tanggalAkhir, jenisPelayanan, appliedSearch],
-    enabled: isAdmin && hasActiveFilter,
-    placeholderData: keepPreviousData,
-    queryFn: () => {
-      const qs = new URLSearchParams();
-      if (tanggalAwal) qs.set("tanggal_awal", tanggalAwal);
-      if (tanggalAkhir) qs.set("tanggal_akhir", tanggalAkhir);
-      if (jenisPelayanan !== "all") qs.set("jenis_pelayanan", jenisPelayanan);
-      if (appliedSearch) qs.set("search", appliedSearch);
-      qs.set("limit", "2000");
-      return apiFetch<{ total: number; items: VclaimVisit[] }>(
-        `/vclaim/visits?${qs.toString()}`
-      );
-    },
-  });
+  const { data, isLoading, isFetching, isError, error, refetch } =
+    useQuery<VclaimVisitsResponse>({
+      queryKey: [
+        "vclaim-visits",
+        tanggalAwal,
+        tanggalAkhir,
+        jenisPelayanan,
+        statusMonitoring,
+        appliedSearch,
+      ],
+      enabled: isAdmin,
+      placeholderData: keepPreviousData,
+      queryFn: () => {
+        const qs = new URLSearchParams();
+        if (tanggalAwal) qs.set("tanggal_awal", tanggalAwal);
+        if (tanggalAkhir) qs.set("tanggal_akhir", tanggalAkhir);
+        if (jenisPelayanan !== "all") qs.set("jenis_pelayanan", jenisPelayanan);
+        if (statusMonitoring !== "all") qs.set("status_monitoring", statusMonitoring);
+        if (appliedSearch) qs.set("search", appliedSearch);
+        qs.set("limit", "2000");
+        return apiFetch<VclaimVisitsResponse>(`/vclaim/visits?${qs.toString()}`);
+      },
+    });
+
+  const summary: VclaimVisitsSummary = data?.summary ?? {
+    total: 0,
+    terkirim: 0,
+    terkoding: 0,
+    belum_terkoding: 0,
+  };
 
   function handleSearchSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -75,8 +164,13 @@ export default function VclaimVisitsPage() {
     setTanggalAwal("");
     setTanggalAkhir("");
     setJenisPelayanan("all");
+    setStatusMonitoring("all");
     setSearchInput("");
     setAppliedSearch("");
+  }
+
+  function handleToggleStatusCard(target: MonitoringStatus) {
+    setStatusMonitoring((prev) => (prev === target ? "all" : target));
   }
 
   const columns = useMemo<ColumnDef<VclaimVisit, unknown>[]>(
@@ -85,33 +179,32 @@ export default function VclaimVisitsPage() {
         accessorKey: "no_sep",
         header: "No. SEP",
         cell: ({ row }) => (
-          <div>
-            <div className="font-mono text-xs font-semibold tabular-nums text-slate-900">
-              {row.original.no_sep}
-            </div>
-            <div className="font-mono text-[11px] tabular-nums text-slate-600">
-              Kartu: {row.original.no_kartu || "-"}
-            </div>
-          </div>
+          <span className="font-mono text-xs font-semibold tabular-nums text-slate-900">
+            {row.original.no_sep}
+          </span>
+        ),
+      },
+      {
+        accessorKey: "no_kartu",
+        header: "No. Kartu",
+        cell: ({ row }) => (
+          <span className="font-mono text-xs tabular-nums text-slate-700">
+            {row.original.no_kartu || "-"}
+          </span>
         ),
       },
       {
         accessorKey: "nama_pasien",
-        header: "Peserta",
+        header: "Nama",
         cell: ({ row }) => (
-          <div>
-            <div className="font-medium text-slate-900">
-              {row.original.nama_pasien || "-"}
-            </div>
-            <div className="font-mono text-[11px] tabular-nums text-slate-600">
-              RM: {row.original.no_rm || "-"}
-            </div>
-          </div>
+          <span className="font-medium text-slate-900">
+            {row.original.nama_pasien || "-"}
+          </span>
         ),
       },
       {
-        accessorKey: "poli_tujuan",
-        header: "Poli & Layanan",
+        accessorKey: "jenis_pelayanan",
+        header: "Layanan",
         cell: ({ row }) => {
           const val = row.original.jenis_pelayanan || "-";
           const isRj = val === "RJ" || val.toLowerCase().includes("jalan");
@@ -122,49 +215,43 @@ export default function VclaimVisitsPage() {
             ? "bg-bpjs-50 text-bpjs-800 border-bpjs-200"
             : "bg-slate-100 text-slate-700 border-slate-300";
           return (
-            <div className="text-xs">
-              <span
-                className={`inline-flex rounded-md border px-2 py-0.5 font-semibold ${badgeClass}`}
-              >
-                {val}
-              </span>
-              <div className="mt-1 max-w-[160px] truncate text-slate-700">
-                {row.original.poli_tujuan || "-"}
-              </div>
-            </div>
+            <span
+              className={`inline-flex whitespace-nowrap rounded-md border px-2 py-0.5 text-xs font-semibold ${badgeClass}`}
+            >
+              {val}
+            </span>
           );
         },
       },
       {
-        accessorKey: "diagnosa_awal",
-        header: "Diagnosa Awal",
+        accessorKey: "tgl_sep",
+        header: "Tgl. SEP",
         cell: ({ row }) => (
-          <span className="font-mono text-xs font-bold text-bpjs-700">
-            {row.original.diagnosa_awal || "-"}
+          <span className="font-mono text-xs tabular-nums text-slate-700">
+            {row.original.tgl_sep || "-"}
           </span>
         ),
       },
       {
-        accessorKey: "tgl_sep",
-        header: "Tgl SEP / Pulang",
+        accessorKey: "poli_tujuan",
+        header: "Poli",
         cell: ({ row }) => (
-          <div className="font-mono text-xs tabular-nums text-slate-700">
-            <div>{row.original.tgl_sep || "-"}</div>
-            {row.original.tgl_pulang && (
-              <div className="text-[11px] text-slate-600">
-                Plg: {row.original.tgl_pulang}
-              </div>
-            )}
-          </div>
+          <span
+            title={row.original.poli_tujuan || "-"}
+            className="block max-w-[200px] truncate text-sm text-slate-700"
+          >
+            {row.original.poli_tujuan || "-"}
+          </span>
         ),
       },
       {
-        accessorKey: "status_klaim",
+        accessorKey: "status_monitoring_label",
         header: "Status",
         cell: ({ row }) => (
-          <span className="text-xs font-medium text-slate-700">
-            {row.original.status_klaim || "-"}
-          </span>
+          <MonitoringStatusBadge
+            status={row.original.status_monitoring}
+            label={row.original.status_monitoring_label}
+          />
         ),
       },
       {
@@ -179,7 +266,7 @@ export default function VclaimVisitsPage() {
               setSelected(row.original);
             }}
             aria-label={`Lihat detail kunjungan ${row.original.no_sep}`}
-            className="inline-flex min-h-[36px] items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            className="inline-flex min-h-[36px] cursor-pointer items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600"
           >
             <Eye className="h-3.5 w-3.5" aria-hidden="true" />
             Detail
@@ -201,33 +288,145 @@ export default function VclaimVisitsPage() {
     );
   }
 
+  const displayedCount = data?.items.length ?? 0;
+  const filteredTotal = data?.total ?? 0;
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-xl font-bold text-slate-900 sm:text-2xl">
+          <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl">
             Data Kunjungan V-Claim
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            {hasActiveFilter
-              ? `Menampilkan ${data?.total ?? 0} data kunjungan V-Claim (klik baris atau tombol Detail).`
-              : "Lakukan pencarian atau pilih filter untuk memuat data kunjungan V-Claim."}
+            Pantau status pasien dari kunjungan SIMGOS: Terkirim, Terkoding, atau Belum
+            Terkoding. Menampilkan{" "}
+            <strong className="tabular-nums text-slate-900">
+              {displayedCount.toLocaleString("id-ID")}
+            </strong>{" "}
+            dari{" "}
+            <strong className="tabular-nums text-slate-900">
+              {filteredTotal.toLocaleString("id-ID")}
+            </strong>{" "}
+            kunjungan.
           </p>
         </div>
-        {hasActiveFilter && (
-          <button
-            type="button"
-            onClick={() => refetch()}
-            disabled={isFetching}
-            className="inline-flex min-h-[44px] items-center gap-1.5 self-start rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 sm:min-h-0"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} aria-hidden="true" />
-            {isFetching ? "Memuat..." : "Refresh"}
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => refetch()}
+          disabled={isFetching}
+          className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 self-start rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600 disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-0"
+        >
+          <RefreshCw
+            className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`}
+            aria-hidden="true"
+          />
+          {isFetching ? "Memuat..." : "Refresh"}
+        </button>
       </div>
 
-      <Card className="p-4">
+      {/* Monitoring summary cards: clickable to filter by status */}
+      <div
+        role="group"
+        aria-label="Ringkasan status monitoring kunjungan"
+        className="grid grid-cols-2 gap-3 lg:grid-cols-4"
+      >
+        <button
+          type="button"
+          onClick={() => setStatusMonitoring("all")}
+          aria-pressed={statusMonitoring === "all"}
+          className={`flex min-h-[44px] cursor-pointer items-start justify-between rounded-xl border p-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600 ${
+            statusMonitoring === "all"
+              ? "border-bpjs-600 bg-bpjs-50/40 ring-1 ring-bpjs-600"
+              : "border-slate-200 bg-white hover:bg-slate-50"
+          }`}
+        >
+          <div>
+            <div className="text-xs font-semibold text-slate-600">Total Kunjungan</div>
+            <div className="mt-1 text-2xl font-bold tabular-nums text-slate-900">
+              {summary.total.toLocaleString("id-ID")}
+            </div>
+            <div className="mt-1 text-xs text-slate-600">Semua status</div>
+          </div>
+          <div className="rounded-lg bg-slate-100 p-2 text-slate-700">
+            <Users className="h-4 w-4" aria-hidden="true" />
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleToggleStatusCard("terkirim")}
+          aria-pressed={statusMonitoring === "terkirim"}
+          className={`flex min-h-[44px] cursor-pointer items-start justify-between rounded-xl border p-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600 ${
+            statusMonitoring === "terkirim"
+              ? "border-emerald-700 bg-emerald-50/70 ring-1 ring-emerald-700"
+              : "border-slate-200 bg-white hover:bg-emerald-50/30"
+          }`}
+        >
+          <div>
+            <div className="text-xs font-semibold text-emerald-800">Terkirim</div>
+            <div className="mt-1 text-2xl font-bold tabular-nums text-slate-900">
+              {summary.terkirim.toLocaleString("id-ID")}
+            </div>
+            <div className="mt-1 text-xs text-slate-600">
+              {formatPercent(summary.terkirim, summary.total)} dari total
+            </div>
+          </div>
+          <div className="rounded-lg bg-emerald-50 p-2 text-emerald-800">
+            <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleToggleStatusCard("terkoding")}
+          aria-pressed={statusMonitoring === "terkoding"}
+          className={`flex min-h-[44px] cursor-pointer items-start justify-between rounded-xl border p-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600 ${
+            statusMonitoring === "terkoding"
+              ? "border-sky-700 bg-sky-50/70 ring-1 ring-sky-700"
+              : "border-slate-200 bg-white hover:bg-sky-50/30"
+          }`}
+        >
+          <div>
+            <div className="text-xs font-semibold text-sky-800">Terkoding</div>
+            <div className="mt-1 text-2xl font-bold tabular-nums text-slate-900">
+              {summary.terkoding.toLocaleString("id-ID")}
+            </div>
+            <div className="mt-1 text-xs text-slate-600">
+              {formatPercent(summary.terkoding, summary.total)} dari total
+            </div>
+          </div>
+          <div className="rounded-lg bg-sky-50 p-2 text-sky-800">
+            <FileCheck2 className="h-4 w-4" aria-hidden="true" />
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleToggleStatusCard("belum_terkoding")}
+          aria-pressed={statusMonitoring === "belum_terkoding"}
+          className={`flex min-h-[44px] cursor-pointer items-start justify-between rounded-xl border p-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600 ${
+            statusMonitoring === "belum_terkoding"
+              ? "border-amber-700 bg-amber-50/70 ring-1 ring-amber-700"
+              : "border-slate-200 bg-white hover:bg-amber-50/30"
+          }`}
+        >
+          <div>
+            <div className="text-xs font-semibold text-amber-800">Belum Terkoding</div>
+            <div className="mt-1 text-2xl font-bold tabular-nums text-slate-900">
+              {summary.belum_terkoding.toLocaleString("id-ID")}
+            </div>
+            <div className="mt-1 text-xs text-slate-600">
+              {formatPercent(summary.belum_terkoding, summary.total)} dari total
+            </div>
+          </div>
+          <div className="rounded-lg bg-amber-50 p-2 text-amber-800">
+            <Clock className="h-4 w-4" aria-hidden="true" />
+          </div>
+        </button>
+      </div>
+
+      <Card className="p-3.5 sm:p-4">
         <form
           onSubmit={handleSearchSubmit}
           className="flex flex-wrap items-center gap-3"
@@ -236,19 +435,22 @@ export default function VclaimVisitsPage() {
             <label htmlFor="vclaim-search-input" className="sr-only">
               Cari kunjungan V-Claim
             </label>
-            <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-600 sm:top-2.5" aria-hidden="true" />
+            <Search
+              className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-600 sm:top-2.5"
+              aria-hidden="true"
+            />
             <input
               id="vclaim-search-input"
               type="text"
-              placeholder="Cari No. SEP, No. Kartu, nama, diagnosa, atau poli..."
+              placeholder="Cari No. SEP, No. Kartu, nama pasien, atau poli..."
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
-              className="min-h-[44px] w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm text-slate-900 focus-visible:border-bpjs-600 focus-visible:ring-2 focus-visible:ring-bpjs-600 sm:min-h-0"
+              className="min-h-[44px] w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm text-slate-900 focus-visible:border-bpjs-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600 sm:min-h-0"
             />
           </div>
           <button
             type="submit"
-            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-bpjs-600 px-4 py-2 text-sm font-semibold text-white hover:bg-bpjs-700 sm:min-h-0"
+            className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-lg bg-bpjs-600 px-4 py-2 text-sm font-semibold text-white hover:bg-bpjs-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600 sm:min-h-0"
           >
             <Search className="h-4 w-4" aria-hidden="true" />
             Cari
@@ -275,18 +477,34 @@ export default function VclaimVisitsPage() {
               id="visits-jenis-pelayanan"
               value={jenisPelayanan}
               onChange={(e) => setJenisPelayanan(e.target.value)}
-              className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 sm:min-h-0"
+              className="min-h-[44px] cursor-pointer rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600 sm:min-h-0"
             >
               <option value="all">Semua Layanan</option>
               <option value="RJ">Rawat Jalan (RJ)</option>
               <option value="RI">Rawat Inap (RI)</option>
             </select>
           </div>
+          <div>
+            <label htmlFor="visits-status-monitoring" className="sr-only">
+              Filter status monitoring
+            </label>
+            <select
+              id="visits-status-monitoring"
+              value={statusMonitoring}
+              onChange={(e) => setStatusMonitoring(e.target.value as MonitoringStatus)}
+              className="min-h-[44px] cursor-pointer rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600 sm:min-h-0"
+            >
+              <option value="all">Semua Status</option>
+              <option value="terkirim">Terkirim</option>
+              <option value="terkoding">Terkoding</option>
+              <option value="belum_terkoding">Belum Terkoding</option>
+            </select>
+          </div>
           {(hasActiveFilter || searchInput) && (
             <button
               type="button"
               onClick={handleResetFilters}
-              className="min-h-[44px] rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 sm:min-h-0"
+              className="min-h-[44px] cursor-pointer rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600 sm:min-h-0"
             >
               Reset Filter
             </button>
@@ -294,21 +512,7 @@ export default function VclaimVisitsPage() {
         </form>
       </Card>
 
-      {!hasActiveFilter ? (
-        <Card className="p-8 text-center sm:p-10">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-bpjs-50 text-bpjs-700">
-            <Search className="h-6 w-6" aria-hidden="true" />
-          </div>
-          <h2 className="mt-3 text-base font-bold text-slate-900">
-            Cari Data Kunjungan V-Claim
-          </h2>
-          <p className="mx-auto mt-1 max-w-lg text-sm text-slate-600">
-            Data kunjungan dimuat saat Anda melakukan pencarian agar halaman tetap
-            ringan. Masukkan No. SEP, No. Kartu, nama peserta, diagnosa, atau
-            poli lalu klik <strong>Cari</strong>, atau pilih filter tanggal/layanan.
-          </p>
-        </Card>
-      ) : isLoading ? (
+      {isLoading ? (
         <Card className="p-8 text-center text-sm text-slate-600">
           Memuat data kunjungan V-Claim...
         </Card>
@@ -319,12 +523,21 @@ export default function VclaimVisitsPage() {
           onRetry={() => refetch()}
         />
       ) : (
-        <VirtualizedDataTable
-          data={data?.items || []}
-          columns={columns}
-          emptyMessage="Tidak ada data kunjungan V-Claim yang sesuai dengan filter."
-          onRowClick={(row) => setSelected(row)}
-        />
+        <div className="space-y-2">
+          {filteredTotal > displayedCount && (
+            <div className="rounded-lg border border-bpjs-100 bg-bpjs-50 px-3.5 py-2 text-xs text-bpjs-900">
+              Menampilkan {displayedCount.toLocaleString("id-ID")} baris pertama dari{" "}
+              {filteredTotal.toLocaleString("id-ID")} kunjungan. Gunakan filter tanggal,
+              status, atau pencarian untuk menyaring data lebih spesifik.
+            </div>
+          )}
+          <VirtualizedDataTable
+            data={data?.items || []}
+            columns={columns}
+            emptyMessage="Tidak ada data kunjungan V-Claim yang sesuai dengan filter."
+            onRowClick={(row) => setSelected(row)}
+          />
+        </div>
       )}
 
       <AccessibleOverlay
@@ -341,6 +554,24 @@ export default function VclaimVisitsPage() {
         {selected && (
           <dl className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-2">
             <div>
+              <dt className="text-xs font-medium text-slate-600">Status Monitoring</dt>
+              <dd className="mt-1 flex flex-wrap items-center gap-2">
+                <MonitoringStatusBadge
+                  status={selected.status_monitoring}
+                  label={selected.status_monitoring_label}
+                />
+                <span className="text-xs text-slate-600">
+                  ({selected.status_monitoring_sumber})
+                </span>
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs font-medium text-slate-600">Sumber Import</dt>
+              <dd className="mt-1 font-medium text-slate-900">
+                {formatSumberImport(selected.sumber_import)}
+              </dd>
+            </div>
+            <div>
               <dt className="text-xs font-medium text-slate-600">No. SEP</dt>
               <dd className="font-mono font-semibold tabular-nums text-slate-900">
                 {selected.no_sep}
@@ -353,7 +584,7 @@ export default function VclaimVisitsPage() {
               </dd>
             </div>
             <div>
-              <dt className="text-xs font-medium text-slate-600">Nama Peserta</dt>
+              <dt className="text-xs font-medium text-slate-600">Nama</dt>
               <dd className="font-medium text-slate-900">{selected.nama_pasien || "-"}</dd>
             </div>
             <div>
@@ -361,17 +592,18 @@ export default function VclaimVisitsPage() {
               <dd className="font-mono tabular-nums text-slate-900">{selected.no_rm || "-"}</dd>
             </div>
             <div>
-              <dt className="text-xs font-medium text-slate-600">Layanan / Kelas Rawat</dt>
+              <dt className="text-xs font-medium text-slate-600">Layanan</dt>
               <dd className="font-medium text-slate-900">
-                {selected.jenis_pelayanan || "-"} (Kelas {selected.kelas_rawat || "-"})
+                {selected.jenis_pelayanan || "-"}
+                {selected.kelas_rawat ? ` (Kelas ${selected.kelas_rawat})` : ""}
               </dd>
             </div>
             <div>
-              <dt className="text-xs font-medium text-slate-600">Poli Tujuan</dt>
+              <dt className="text-xs font-medium text-slate-600">Poli</dt>
               <dd className="text-slate-900">{selected.poli_tujuan || "-"}</dd>
             </div>
             <div>
-              <dt className="text-xs font-medium text-slate-600">Tgl SEP / Pulang</dt>
+              <dt className="text-xs font-medium text-slate-600">Tgl. SEP / Pulang</dt>
               <dd className="font-mono tabular-nums text-slate-900">
                 {selected.tgl_sep || "-"} s/d {selected.tgl_pulang || "-"}
               </dd>
@@ -387,17 +619,17 @@ export default function VclaimVisitsPage() {
               </dd>
             </div>
             <div>
-              <dt className="text-xs font-medium text-slate-600">Status Klaim</dt>
+              <dt className="text-xs font-medium text-slate-600">Status Grouping (File)</dt>
               <dd className="font-medium text-slate-900">{selected.status_klaim || "-"}</dd>
             </div>
             <div>
-              <dt className="text-xs font-medium text-slate-600">Biaya Diajukan</dt>
+              <dt className="text-xs font-medium text-slate-600">Biaya Diajukan / Tarif RS</dt>
               <dd className="font-bold tabular-nums text-slate-900">
                 {formatRupiah(selected.biaya_diajukan)}
               </dd>
             </div>
             <div>
-              <dt className="text-xs font-medium text-slate-600">Biaya Disetujui</dt>
+              <dt className="text-xs font-medium text-slate-600">Biaya Disetujui / INA-CBG</dt>
               <dd className="font-bold tabular-nums text-emerald-800">
                 {formatRupiah(selected.biaya_disetujui)}
               </dd>

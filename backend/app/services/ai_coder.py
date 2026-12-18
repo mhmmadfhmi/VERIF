@@ -318,6 +318,8 @@ def _resolve_single_segment_icd10(
 
 _DAGGER_KEYWORDS = (
     "neuropati",
+    "neuropaty",
+    "neuropathy",
     "retinopati",
     "nefropati",
     "katarak diabet",
@@ -389,6 +391,41 @@ def _resolve_susp_or_sopt_override(teks: str, current_code: str) -> Optional[Tup
     return None
 
 
+def _is_cross_chapter_collision_code(teks: str, kode: str) -> bool:
+    """Detect known single-word / cross-chapter IM or Vol.3 collision mistakes that must be re-coded."""
+    tl = (teks or "").strip().lower()
+    cu = re.sub(r"[†*+]", "", (kode or "").strip().upper())
+    if not tl or not cu:
+        return False
+    if cu == "K07.64" and not re.search(r"\b(?:tmj|temporomandibular|tm\s+joint)\b", tl):
+        return True
+    if cu == "K07.60" and not re.search(r"\b(?:tmj|temporomandibular|costen)\b", tl):
+        return True
+    if cu == "Q87.05" and not re.search(r"\brobin\b", tl):
+        return True
+    if cu == "N50.7" and not re.search(r"\b(?:ejaculat|ejakulasi|sexual|seksual)\b", tl):
+        return True
+    if cu == "E66.21" and not re.search(r"\b(?:obes|hypox|hipoks|sleep\s+apnea)\b", tl):
+        return True
+    if cu == "S02.64" and not re.search(r"\b(?:mandib|ramus|rahang|jaw)\b", tl):
+        return True
+    if cu == "B33.0" and not re.search(r"\b(?:epidemic|bornholm)\b", tl):
+        return True
+    if cu == "K59.4" and not re.search(r"\b(?:anal|anus|ani|rektal|rectal)\b", tl):
+        return True
+    if cu == "Q68.85" and not re.search(r"\b(?:congenital|kongenital|bawaan)\b", tl):
+        return True
+    if cu == "S33.1" and re.search(r"\bspondylolist?esis\b", tl) and not re.search(r"\b(?:trauma|traumatik|traumatic|akut|acute)\b", tl):
+        return True
+    if cu == "K00.46" and not re.search(r"\bturner\b", tl):
+        return True
+    if cu in {"F07.8", "Q21.8"} and re.search(r"\bhemipares[ie]|hemipleg", tl):
+        return True
+    if cu.startswith("H90") and re.search(r"\bar\s+(?:mild|moderate|severe)\b", tl):
+        return True
+    return False
+
+
 def _needs_row_upgrade(
     teks: str,
     kode: str,
@@ -418,6 +455,8 @@ def _needs_row_upgrade(
             return True
         if apply_icd10_im_unspecified_rule(cu, teks):
             return True
+        if _is_cross_chapter_collision_code(teks, cu):
+            return True
         if any(kw in tl for kw in ("oa genu", "osteoarthritis genu", "osteoartritis genu", "gonarthrosis", "oa lutut")) and not re.search(r"\bM17\.0\b", cu):
             return True
         if is_rehab and re.fullmatch(r"id", tl) and (not re.match(r"^F7[0-9]", cu) or cu in {"F79", "F79.9"}):
@@ -430,7 +469,9 @@ def _needs_row_upgrade(
             return True
         has_dual = any(m in (kode or "") for m in ("†", "*", "+"))
         code_cnt = len(re.findall(r"[A-TV-Z][0-9]{2}", (kode or "").upper()))
-        if len(segs_sp) >= 2 and not has_dual and code_cnt <= 1 and cu not in _WHO_COMBINATION_CODES:
+        if not has_dual and "," in (kode or "") and code_cnt >= 2:
+            return True
+        if len(segs_sp) >= 2 and not has_dual and code_cnt <= 1 and cu not in (_WHO_COMBINATION_CODES | {"I11", "J45.0"}):
             return True
     if (sistem or "").upper() == "ICD10" and age_ctx:
         if resolve_age_specific_icd10_override(kode, teks, age_ctx):
@@ -573,8 +614,12 @@ def _is_merged_or_unsplit_text(teks: str, sistem: str = "ICD10") -> bool:
         return True
     if re.search(r"(?<=[a-z]{2})(?=[A-Z][a-z])", stripped):
         return True
-    # Already carries an explicit ICD-10 code like "I50.0 (Gagal Jantung), I10" -> do not treat as uncoded messy merge
-    if re.search(r"\b[A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,2})?\b", stripped.upper()):
+    # Single explicit ICD-10 code like "M51.1-[Lumbar...]" or "A91 (Dengue...)" is not an uncoded merge,
+    # whereas 2+ explicit ICD-10 codes in one string (e.g. "I50.0 (Gagal Jantung), I10") MUST still be split.
+    explicit_icd_codes = re.findall(r"\b[A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,2})?\b", stripped.upper())
+    if len(explicit_icd_codes) >= 2:
+        return True
+    if len(explicit_icd_codes) == 1:
         return False
     if "," in stripped and len([p for p in stripped.split(",") if p.strip()]) >= 2:
         return True
@@ -646,8 +691,8 @@ def _post_split_merged_icd10_items(
         if (
             len(segs) >= 2
             and not has_dual
-            and code_cnt <= 1
-            and cu not in _WHO_COMBINATION_CODES
+            and (code_cnt <= 1 or "," in kode)
+            and cu not in (_WHO_COMBINATION_CODES | {"I11", "J45.0"})
         ):
             resolved_pairs: List[Tuple[str, Optional[Tuple[str, str]]]] = [
                 (
@@ -663,6 +708,7 @@ def _post_split_merged_icd10_items(
             resolved_codes = {pair[1][0].upper() for pair in resolved_pairs if pair[1] and pair[1][0]}
             # Expand if at least one segment resolved cleanly (avoid blind duplication when nothing resolved)
             if resolved_codes:
+                orig_first_code = (re.findall(r"[A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,2})?", kode.upper()) or [kode])[0]
                 orig_claimed = cu in resolved_codes
                 for seg, hit_pair in resolved_pairs:
                     if hit_pair and hit_pair[0]:
@@ -671,12 +717,27 @@ def _post_split_merged_icd10_items(
                             "kode": _normalize_icd_code(hit_pair[0]),
                             "deskripsi": hit_pair[1] or "",
                         })
-                    elif not orig_claimed and kode:
+                    elif not orig_claimed and orig_first_code:
                         orig_claimed = True
-                        out.append({"nama": seg, "kode": kode, "deskripsi": desc})
+                        out.append({"nama": seg, "kode": orig_first_code, "deskripsi": desc})
                     else:
-                        out.append({"nama": seg, "kode": kode, "deskripsi": desc})
+                        out.append({"nama": seg, "kode": orig_first_code, "deskripsi": desc})
                 continue
+        if len(segs) == 1 and not has_dual and "," in kode and code_cnt >= 2:
+            m_lead_code = re.match(r"^\s*([A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,2})?)\b", nama.upper())
+            if m_lead_code:
+                it = {**it, "kode": m_lead_code.group(1)}
+            else:
+                single_hit = _resolve_single_segment_icd10(
+                    segs[0],
+                    icd10_refs=icd10_refs,
+                    is_rehab_or_pediatric=is_rehab_or_pediatric,
+                )
+                if single_hit and single_hit[0]:
+                    it = {**it, "kode": _normalize_icd_code(single_hit[0]), "deskripsi": single_hit[1] or desc}
+                else:
+                    first_tok = re.findall(r"[A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,2})?", kode.upper())[0]
+                    it = {**it, "kode": first_tok}
         out.append(it)
     return out
 
@@ -709,13 +770,21 @@ def _resolve_icd10_from_leadterm(
     is_rehab_or_pediatric: bool = False,
     is_pregnancy: bool = False,
     clinical_context: str = "",
+    ai_kode: str = "",
 ) -> Optional[Tuple[str, str]]:
     """Resolve an AI-extracted split segment + Lead Term strictly from the official ICD-10 2010 + IM dictionary."""
+    from app.services.icd_dictionary import (
+        _GENERIC_SINGLE_REF_TOKENS,
+        _QUALIFIER_MISMATCH_TOKENS,
+        _tokenize as _ref_tokenize,
+    )
+
     nama_clean = (nama or "").strip()
     lead_clean = (lead_term or "").strip()
     mods_clean = [str(m).strip() for m in (modifiers or []) if str(m).strip()]
     clin_clean = (istilah_klinis or "").strip()
     combined_lt = " ".join([lead_clean, *mods_clean]).strip()
+    ai_kode_clean = _normalize_icd_code(ai_kode)
 
     try:
         from app.services.icd10 import get_icd10_service
@@ -732,10 +801,29 @@ def _resolve_icd10_from_leadterm(
             return True
         if is_rehab_or_pediatric and not is_pregnancy and re.match(r"^O[0-9]{2}", ku):
             return True
+        if _is_us_icd10_cm_code(ku, "ICD10"):
+            return True
         return False
 
+    def _f1_desc_score(q_text: str, target_text: str) -> float:
+        q_toks = set(_ref_tokenize(q_text))
+        t_toks = set(_ref_tokenize(target_text))
+        if not q_toks or not t_toks:
+            return 0.0
+        if len(q_toks) == 1 and next(iter(q_toks)) in _GENERIC_SINGLE_REF_TOKENS:
+            return 0.0
+        if (t_toks - q_toks) & _QUALIFIER_MISMATCH_TOKENS:
+            return 0.0
+        ov = q_toks & t_toks
+        if not ov:
+            return 0.0
+        rec = len(ov) / len(q_toks)
+        prec = len(ov) / len(t_toks)
+        return (2.0 * rec * prec) / max(rec + prec, 1e-9)
+
     # 1. Explicit hospital/clinical normalization rules (Rehab ASD/ID/GDD/DS/GBE/GBRE, susp/obs, SOPT,
-    #    HNP Lumbal, OA Genu, Dental FDI, Echo EF>50, etc.), verified in official dictionary.
+    #    HNP Lumbal, OA Genu, MGD, ITB syndrome, Joint stiffness, SPD, Hemiparesis, Myalgia, Dental FDI, etc.),
+    #    verified in official dictionary.
     for probe_txt in (nama_clean, clin_clean):
         if not probe_txt or probe_txt == "-":
             continue
@@ -781,6 +869,9 @@ def _resolve_icd10_from_leadterm(
         if key_c in seen_codes:
             return
         seen_codes.add(key_c)
+        # Penalize generic "unspecified body region" T14.* so site-specific S/T codes win when available
+        if re.match(r"^T14(?:\.|$)", key_c):
+            score -= 0.22
         best_candidates.append((score, kode_n, (desc_raw or "").strip()))
 
     if svc is not None:
@@ -789,13 +880,13 @@ def _resolve_icd10_from_leadterm(
             try:
                 for cand in svc.search_index(lead_clean, mods_clean)[:12]:
                     ck = (cand.get("kode") or "").strip()
-                    if not ck:
+                    base_s = float(cand.get("skor") or 0.0)
+                    if not ck or base_s < 0.50:
                         continue
                     v1 = svc.validate_code(ck)
                     st = v1.get("status")
                     if st == "KODE_TIDAK_DITEMUKAN":
                         continue
-                    base_s = float(cand.get("skor") or 0.5)
                     # Strong preference for leaf VALID codes over non-specific 3-char categories
                     adj_s = base_s + (0.12 if st == "VALID" else -0.15)
                     _add_candidate(
@@ -814,14 +905,15 @@ def _resolve_icd10_from_leadterm(
                 sug = svc.suggest_code(q_who)
                 for alt in (sug.get("alternatif") or [])[:5]:
                     ak = (alt.get("kode") or "").strip()
-                    if not ak:
+                    base_s = float(alt.get("skor") or 0.0)
+                    if not ak or base_s < 0.55:
                         continue
                     st = alt.get("status_vol1")
                     if st == "KODE_TIDAK_DITEMUKAN":
                         continue
-                    base_s = float(alt.get("skor") or 0.5)
-                    im_bonus = 0.04 if (alt.get("is_im") and not ak.upper().startswith(("A15", "A16", "A17", "A18", "A19"))) else 0.0
-                    adj_s = base_s + (0.10 if st == "VALID" else -0.15) + im_bonus
+                    # Only tiny tie-break for IM (never jump across unrelated chapters)
+                    im_bonus = 0.01 if (alt.get("is_im") and not ak.upper().startswith(("A15", "A16", "A17", "A18", "A19"))) else 0.0
+                    adj_s = base_s + (0.08 if st == "VALID" else -0.15) + im_bonus
                     _add_candidate(
                         adj_s,
                         ak,
@@ -832,11 +924,10 @@ def _resolve_icd10_from_leadterm(
             except Exception:
                 pass
 
-        # 2c. Direct Vol.1 + IM Tabular title/includes search if still low confidence
-        if not best_candidates or max(c[0] for c in best_candidates) < 0.78:
-            q_vol1 = clin_clean or combined_lt or lead_clean
-            if q_vol1 and len(q_vol1) >= 3:
-                q_toks = {t for t in re.findall(r"[a-z0-9]+", q_vol1.lower()) if len(t) >= 3}
+        # 2c. Direct Vol.1 + IM Tabular title/includes search (strict F1 + qualifier guard; never bare generic lead word)
+        if not best_candidates or max(c[0] for c in best_candidates) < 0.80:
+            q_vol1 = clin_clean or combined_lt or (lead_clean if not mods_clean else "")
+            if q_vol1 and len(q_vol1) >= 4:
                 try:
                     for vh in svc.repo.search_vol1(q_vol1, limit=12):
                         vk = (vh.get("kode") or "").strip()
@@ -845,26 +936,49 @@ def _resolve_icd10_from_leadterm(
                         v1 = svc.validate_code(vk)
                         if v1.get("status") == "KODE_TIDAK_DITEMUKAN":
                             continue
-                        title_l = f"{v1.get('judul') or ''} {vh.get('includes_text') or ''}".lower()
-                        t_toks = set(re.findall(r"[a-z0-9]+", title_l))
-                        overlap = len(q_toks & t_toks) / max(len(q_toks), 1)
-                        sc = 0.45 + 0.45 * overlap + (0.08 if v1.get("status") == "VALID" else -0.10)
-                        _add_candidate(sc, v1.get("kode") or vk, v1.get("judul") or "", bool(v1.get("is_im")))
+                        title_txt = str(v1.get("judul") or "")
+                        f1 = _f1_desc_score(q_vol1, title_txt)
+                        if f1 < 0.55:
+                            continue
+                        sc = 0.45 + 0.45 * f1 + (0.08 if v1.get("status") == "VALID" else -0.10)
+                        _add_candidate(sc, v1.get("kode") or vk, title_txt, bool(v1.get("is_im")))
                 except Exception:
                     pass
 
-    # 3. User's imported IcdReference (ICD-10 + IM) table lookup
+        # 2d. AI candidate code strictly verified in official ICD-10 2010 + IM Vol.1 DB.
+        # Bridges modern clinical terms absent verbatim in WHO 2010 Vol.3 Index (e.g. Meibomian gland dysfunction -> H02.8,
+        # Sensory processing disorder -> F88, Fine motor disorder -> F82, Aortic regurgitation -> I35.1, CPSP -> R52.2/I69.8).
+        if ai_kode_clean and _is_valid_code_for_system(ai_kode_clean, "ICD10"):
+            base_ai = ai_kode_clean.split()[0].rstrip("†+*")
+            if not _is_forbidden_code(base_ai, False):
+                v_ai = svc.validate_code(base_ai)
+                if v_ai.get("status") == "KURANG_SPESIFIK":
+                    v_ai9 = svc.validate_code(f"{base_ai}.9")
+                    if v_ai9.get("status") == "VALID":
+                        v_ai = v_ai9
+                        ai_kode_clean = v_ai9["kode"]
+                if v_ai.get("status") == "VALID" and not _is_forbidden_code(v_ai.get("kode") or base_ai, bool(v_ai.get("is_im"))):
+                    final_ai_code = ai_kode_clean if ("†" in ai_kode_clean or "*" in ai_kode_clean or "+" in ai_kode_clean) else (v_ai.get("kode") or base_ai)
+                    # If AI gave a more specific Vol.1/IM code in the same 3-char category as an existing candidate, prefer it
+                    ai_cat3 = base_ai.split(".")[0]
+                    same_cat_boost = 0.08 if any(c[1].split(".")[0] == ai_cat3 for c in best_candidates) and len(base_ai) >= 5 else 0.0
+                    _add_candidate(0.86 + same_cat_boost, final_ai_code, v_ai.get("judul") or "", bool(v_ai.get("is_im")))
+
+    # 3. User's imported IcdReference (ICD-10 + IM) table lookup — NEVER query bare single generic lead_clean
     if icd10_refs:
-        for q_ref in dict.fromkeys(q for q in (clin_clean, combined_lt, lead_clean, nama_clean) if q and q != "-"):
+        ref_queries = [q for q in (clin_clean, combined_lt, nama_clean) if q and q != "-"]
+        if not ref_queries and lead_clean:
+            ref_queries = [lead_clean]
+        for q_ref in dict.fromkeys(ref_queries):
             try:
                 for rh in suggest_from_icd_refs(q_ref, icd10_refs, limit=3):
                     rk = (rh.get("kode") or "").strip()
                     if not rk or _is_forbidden_code(rk, bool(rh.get("is_im"))):
                         continue
-                    q_toks = {t for t in re.findall(r"[a-z0-9]+", q_ref.lower()) if len(t) >= 3}
-                    d_toks = set(re.findall(r"[a-z0-9]+", (rh.get("deskripsi") or "").lower()))
-                    overlap = len(q_toks & d_toks) / max(len(q_toks), 1)
-                    sc = 0.48 + 0.40 * overlap + (0.04 if rh.get("is_im") else 0.0)
+                    f1 = _f1_desc_score(q_ref, rh.get("deskripsi") or "")
+                    if f1 < 0.55:
+                        continue
+                    sc = 0.48 + 0.42 * f1 + (0.01 if rh.get("is_im") else 0.0)
                     _add_candidate(sc, rk, rh.get("deskripsi") or "", bool(rh.get("is_im")))
             except Exception:
                 pass
@@ -872,7 +986,13 @@ def _resolve_icd10_from_leadterm(
     if best_candidates:
         best_candidates.sort(key=lambda x: x[0], reverse=True)
         top_score, top_code, top_desc = best_candidates[0]
-        if top_score >= 0.45:
+        if top_score >= 0.62:
+            # Apply dorsopathy site code (e.g. Spondylolisthesis M43.1 + lumbar -> M43.16)
+            site_hit = apply_dorsopathy_site_code(top_code, f"{nama_clean} {clin_clean}")
+            if site_hit:
+                top_code = site_hit[0]
+                if top_desc and site_hit[1] not in top_desc:
+                    top_desc = f"{top_desc} ({site_hit[1]})"
             return top_code, top_desc
     return None
 
@@ -1040,7 +1160,7 @@ def _normalize_ai_hit(
         resolved_kode = ""
         resolved_desc = ""
 
-        # Primary flow: AI provides Split + Lead Term / Istilah Klinis -> code is determined STRICTLY from official dictionary DB.
+        # Primary flow: AI provides Split + Lead Term / Istilah Klinis + candidate code -> strictly verified in official dictionary DB.
         if lead_term or istilah_klinis:
             if sys_u == "ICD10":
                 dict_hit = _resolve_icd10_from_leadterm(
@@ -1052,6 +1172,7 @@ def _normalize_ai_hit(
                     is_rehab_or_pediatric=is_rehab_or_pediatric,
                     is_pregnancy=is_pregnancy,
                     clinical_context=clinical_context,
+                    ai_kode=raw_kode,
                 )
             elif sys_u == "ICD9":
                 dict_hit = _resolve_icd9_from_leadterm(
@@ -1198,47 +1319,51 @@ def _call_ai_batch(items: List[Dict[str, Any]], _retry: int = 0) -> Tuple[Dict[i
         )
     elif systems_in_batch == {"ICD10"}:
         system_prompt = (
-            "Anda adalah asisten klinis rumah sakit Indonesia yang membantu tahap SPLIT diagnosa dan pencarian LEAD TERM "
-            "untuk Kamus Resmi WHO ICD-10 Tahun 2010 + Indonesian Modification (IM). "
-            "PENTING: Tugas Anda HANYA melakukan 2 hal (JANGAN mengarang kode ICD sendiri — kode akhir akan ditentukan "
-            "dan divalidasi langsung oleh sistem dari Kamus Resmi ICD-10 2010 + IM rumah sakit berdasarkan Lead Term Anda):\n"
+            "Anda adalah asisten klinis rumah sakit Indonesia yang membantu tahap SPLIT diagnosa, pencarian LEAD TERM, "
+            "dan kandidat kode WHO ICD-10 Tahun 2010 + Indonesian Modification (IM) untuk divalidasi langsung terhadap Kamus Resmi rumah sakit:\n"
             "1. SPLIT DULU (Tahap A): Jika pada 'teks' ada beberapa diagnosa tergabung (termasuk tanpa spasi, ';', '+', '/', koma antar-penyakit, "
-            "mis. 'GDDDS' -> 'GDD' & 'DS', 'ASDID' -> 'ASD' & 'ID', 'GDDUnderweight' -> 'GDD' & 'Underweight', 'ASDISPA' -> 'ASD' & 'ISPA', "
-            "'DMT2HT' -> 'DMT2' & 'HT', 'HYPERTHYROIDGRAVE DISEASE' -> 'HYPERTHYROID' & 'GRAVE DISEASE', 'stroke infark ganggaun fine motorlbp' -> "
-            "'stroke infark', 'gangguan fine motor', 'lbp'), WAJIB pisahkan dulu menjadi elemen terpisah dalam array 'items'. "
+            "mis. 'GDDDS' -> 'GDD' & 'DS', 'GBRESPD' -> 'GBRE' & 'SPD', 'ASDID' -> 'ASD' & 'ID', 'GDDUnderweight' -> 'GDD' & 'Underweight', 'ASDISPA' -> 'ASD' & 'ISPA', "
+            "'DMT2HT' -> 'DMT2' & 'HT', 'SNHEPILEPSI' -> 'SNH' & 'EPILEPSI', 'Cervical radikulopatign fungsi tangan kanan' -> 'Cervical radikulopati' & 'ggn fungsi tangan kanan', "
+            "'asma persisten beratdispepsia' -> 'asma persisten berat' & 'dispepsia', 'LBP Osteoporosis' -> 'LBP' & 'Osteoporosis', 'LBP dispepsia' -> 'LBP' & 'dispepsia', "
+            "'MIGRAIN TYPE HEADACHE HYPERCHOLESTEROLEMIA' -> 'MIGRAIN TYPE HEADACHE' & 'HYPERCHOLESTEROLEMIA', 'HYPERTHYROIDGRAVE DISEASE' -> 'HYPERTHYROID' & 'GRAVE DISEASE', "
+            "'stroke infark ganggaun fine motorlbp' -> 'stroke infark', 'gangguan fine motor', 'lbp'), WAJIB pisahkan dulu menjadi elemen terpisah dalam array 'items'. "
+            "JANGAN PERNAH menggabungkan 2 kode berbeda dengan koma dalam 1 item (contoh salah: 'M54.5, K30') — setiap diagnosa berbeda WAJIB menjadi objek terpisah di 'items'. "
             "PERTAHANKAN penulisan asli tiap segmen dokter pada field 'nama'. "
             "Pengecualian: kombinasi etiologi+manifestasi dagger-asterisk (mis. 'DM neuropati', 'DM retinopati', 'DM nefropati', 'Meningitis TB', "
             "'Anemia pada CKD') tetap 1 item agar dicocokkan sebagai pasangan dagger-asterisk di kamus.\n"
-            "2. CARI LEAD TERM & ISTILAH KLINIS BAKU (Tahap B): Untuk MASING-MASING segmen hasil split, terjemahkan singkatan, typo, dan istilah Indonesia "
-            "(didukung 'bukti_klinis' & 'konteks') menjadi istilah medis bahasa Inggris baku untuk pencarian Indeks Alfabetis WHO ICD-10 Vol. 3 + IM:\n"
+            "2. CARI LEAD TERM, ISTILAH KLINIS BAKU, & KANDIDAT KODE (Tahap B): Untuk MASING-MASING segmen hasil split, terjemahkan singkatan, typo, dan istilah Indonesia "
+            "(didukung 'poli', 'bukti_klinis', & 'konteks') menjadi istilah medis bahasa Inggris baku untuk pencarian Indeks Alfabetis WHO ICD-10 Vol. 3 + IM:\n"
             "   - 'lead_term': kata kunci kondisi/penyakit utama bahasa Inggris baku (mis. 'Polyp', 'Delay', 'Autism', 'Hypertension', 'Diabetes', 'Displacement', 'Caries', 'Observation', 'Sequelae', 'Infarction', 'Failure').\n"
             "   - 'modifiers': array modifier/sub-term bahasa Inggris baku (lokasi, tipe, akut/kronis/eksaserbasi/stabil, komplikasi, kehamilan, neonatus, grade/elemen gigi).\n"
             "   - 'istilah_klinis': frasa medis bahasa Inggris baku lengkap (mis. 'Nasal polyp', 'Global developmental delay', 'Childhood autism', 'Lumbar intervertebral disc displacement').\n"
-            "Panduan terjemahan singkatan RS Indonesia:\n"
-            "- Rehab Medik/Anak: ASD = Childhood autism; ID = Intellectual disability / Moderate mental retardation; GDD = Global developmental delay; "
-            "DS = Down syndrome; GBE = Expressive language disorder; GBRE = Receptive language disorder; ADHD = Attention-deficit hyperactivity disorder.\n"
-            "- Umum/Dalam/Paru/Saraf/THT/Gigi: HT = Essential hypertension; DM/DMT2 = Type 2 diabetes mellitus; PPOK = Chronic obstructive pulmonary disease "
-            "(tambahkan exacerbation/ACOS jika ada di bukti_klinis); SOPT = Sequelae of respiratory tuberculosis; susp/obs TB = Observation for suspected tuberculosis; "
-            "susp/obs lain = Observation for other suspected disease; BE = Bronchiectasis (stabil/eksaserbasi jika tertulis); ISK = Urinary tract infection; "
-            "SNH = Cerebral infarction; ICH = Intracerebral haemorrhage; HNP Lumbal = Lumbar intervertebral disc displacement (tambahkan radiculopathy HANYA jika tertulis eksplisit di diagnosa); "
-            "OA Genu = Gonarthrosis / Osteoarthritis of knee; LBP = Low back pain; Echo EF > 50% pada HF/CHF/ADHF = Observation for suspected cardiovascular disease; "
-            "Post op <kondisi> atau Riwayat <kondisi> (non-obstetri) = terjemahkan kondisi utamanya; Gigi FDI (KG=Dental caries, NP/GP=Necrosis of pulp, GR=Retained dental root, Impaksi=Impacted tooth).\n"
+            "   - 'kode': kandidat kode WHO ICD-10 Tahun 2010 + IM yang paling tepat (BUKAN ICD-10-CM AS seperti G89/O09/K64; gunakan ICD-10 IM hanya jika rincian klinis cocok, TB tetap standar WHO A15-A19). Sistem akan memverifikasi kode ini terhadap Kamus Vol. 3 & Vol. 1 resmi.\n"
+            "Panduan terjemahan singkatan RS Indonesia (perhatikan juga kolom 'poli'):\n"
+            "- Rehab Medik/Anak: ASD = Childhood autism (F84.0); ID = Intellectual disability (F71.1); GDD = Global developmental delay (F88); "
+            "Sensory processing disorder = F88; Fine motor disorder = F82; DS = Down syndrome (Q90.9); GBE = Expressive language disorder (F80.1); "
+            "GBRE = Receptive language disorder (F80.2); ADHD = Attention-deficit hyperactivity disorder (F90.0); ITB syndrome = Iliotibial band syndrome (M76.3); "
+            "Joint stiffness (non-TMJ) = Stiffness of joint (M25.6); CPSP (Central post-stroke pain) = I69.8 atau R52.2 (BUKAN K07.60/G89).\n"
+            "- Mata: MGD / Meibomian gland dysfunction = Other specified disorders of eyelid (H02.8); Trikiasis = H02.0.\n"
+            "- Jantung: AR (Aortic regurgitation) = I35.1; MR = I34.0; TR = I36.1; HHD = I11.9; Echo EF > 50% pada HF/CHF/ADHF = Z03.5.\n"
+            "- Umum/Dalam/Paru/Saraf/THT/Gigi: HT = I10; DM/DMT2 = E11.9; PPOK = J44.9 (J44.1 eksaserbasi, J44.90 ACOS); SOPT = B90.9; susp/obs TB = Z03.0; "
+            "susp/obs lain = Z03.8; BE = J47 (J47.0 stabil / J47.1 eksaserbasi); ISK = N39.0; SNH = I63.9; ICH = I61.9; Hemiparesis = G81.9; Myalgia = M79.1; "
+            "HNP Lumbal = M51.2 (M51.1† G55.1* HANYA jika radikulopati tertulis di diagnosa); Spondylolistesis lumbal = M43.16 (BUKAN S33.1 kecuali trauma akut); "
+            "OA Genu = M17.0; OA shoulder/sendi lain = M19.0/M19.9; LBP = M54.5; Fraktur kompresi lumbal/thorakal = S32.00/S22.00; "
+            "Post op <kondisi> atau Riwayat <kondisi> (non-obstetri) = terjemahkan kondisi utamanya; Gigi FDI (KG=K02.9, NP/GP=K04.1, GR=K08.3, Impaksi=K01.1x).\n"
             "- Konteks Kehamilan/Neonatus: jika ada 'konteks' hamil/obstetri sertakan 'complicating pregnancy' pada modifiers/istilah_klinis; jika bayi <28 hari sertakan 'neonatal/newborn'.\n"
             "Kembalikan HANYA JSON valid: "
-            '{"results": [{"idx": number, "items": [{"nama": string, "lead_term": string, "modifiers": [string], "istilah_klinis": string}]}]}.'
+            '{"results": [{"idx": number, "items": [{"nama": string, "lead_term": string, "modifiers": [string], "istilah_klinis": string, "kode": string}]}]}.'
         )
     else:
         system_prompt = (
-            "Anda adalah asisten klinis rumah sakit Indonesia yang membantu tahap SPLIT diagnosa/tindakan dan pencarian LEAD TERM "
-            "untuk Kamus Resmi WHO ICD-10 Tahun 2010 + IM dan Kamus ICD-9-CM. "
-            "PENTING: Tugas Anda HANYA melakukan SPLIT dan mencari LEAD TERM + MODIFIERS + ISTILAH KLINIS bahasa Inggris baku "
-            "(JANGAN mengarang kode ICD sendiri — sistem akan mengambil & memvalidasi kode langsung dari kamus resmi rumah sakit).\n"
+            "Anda adalah asisten klinis rumah sakit Indonesia yang membantu tahap SPLIT diagnosa/tindakan, pencarian LEAD TERM, "
+            "dan kandidat kode untuk Kamus Resmi WHO ICD-10 Tahun 2010 + IM dan Kamus ICD-9-CM (sistem akan memverifikasi langsung terhadap kamus resmi rumah sakit).\n"
             "1. SPLIT: Pisahkan setiap diagnosa/tindakan tergabung (termasuk tanpa spasi seperti 'GDDDS' -> 'GDD' & 'DS', 'DMT2HT' -> 'DMT2' & 'HT') "
             "menjadi elemen terpisah dalam array 'items', pertahankan teks asli tiap segmen pada field 'nama'.\n"
-            "2. LEAD TERM: Untuk ICD10 cari Lead Term penyakit/kondisi (WHO Vol. 3); untuk ICD9 cari Lead Term kata kerja tindakan/prosedur (ICD-9-CM Index). "
+            "2. LEAD TERM & KANDIDAT KODE: Untuk ICD10 cari Lead Term penyakit/kondisi (WHO Vol. 3) + kandidat 'kode' WHO ICD-10 2010/IM (perhatikan kolom 'poli'); "
+            "untuk ICD9 cari Lead Term kata kerja tindakan/prosedur (ICD-9-CM Index). "
             "Sertakan 'modifiers' (array kata penjelas bahasa Inggris) dan 'istilah_klinis' (frasa bahasa Inggris baku lengkap, termasuk konteks hamil/neonatus/rehab/gigi/eksaserbasi jika relevan).\n"
             "Kembalikan HANYA JSON valid: "
-            '{"results": [{"idx": number, "items": [{"nama": string, "lead_term": string, "modifiers": [string], "istilah_klinis": string}]}]}.'
+            '{"results": [{"idx": number, "items": [{"nama": string, "lead_term": string, "modifiers": [string], "istilah_klinis": string, "kode": string}]}]}.'
         )
     user_prompt = json.dumps({"items": prompt_items}, ensure_ascii=False)
 
@@ -1957,6 +2082,16 @@ def validate_upload_batch_with_who(
                 cur_code = str(dr.get("icd10") or "").strip()
                 cu_pre = re.sub(r"[†*+]", "", cur_code.upper())
                 has_dual_pre = any(m in cur_code for m in ("†", "*", "+"))
+                row_poli_pre = str(dr.get("poli") or "").strip()
+                row_is_ped_rehab = (
+                    bool(
+                        is_rehab_context_text(row_poli_pre)
+                        or age_ctx_pre.get("is_child_under15")
+                        or age_ctx_pre.get("is_neonate")
+                    )
+                    if row_poli_pre and row_poli_pre != "-"
+                    else is_ped_rehab
+                )
                 _, pre_segs = _split_diagnosis_segments(raw_diag_txt)
                 # Drop pure header noise segments (e.g. "Diagnosa Primer (ICD10):") when real clinical segments exist
                 clean_pre_segs = [
@@ -1965,10 +2100,18 @@ def validate_upload_batch_with_who(
                 ]
                 if clean_pre_segs:
                     pre_segs = clean_pre_segs
+                is_false_ph_combo = cu_pre in {"I11", "I11.0"} and bool(
+                    re.search(r"\b(?:hipertensi\s+pulmonal|pulmonary\s+hypertension|ph\s+severe)\b", raw_diag_txt, re.IGNORECASE)
+                )
+                is_valid_who_combo = (
+                    cu_pre in (_WHO_COMBINATION_CODES | {"I11", "J45.0"})
+                    and "," not in cur_code
+                    and not is_false_ph_combo
+                )
                 if (
                     len(pre_segs) >= 2
                     and not has_dual_pre
-                    and cu_pre not in _WHO_COMBINATION_CODES
+                    and not is_valid_who_combo
                 ):
                     for seg_p in pre_segs:
                         seg_row = {
@@ -1981,7 +2124,7 @@ def validate_upload_batch_with_who(
                         resolved_seg = _resolve_single_segment_icd10(
                             seg_p,
                             icd10_refs=icd10_refs,
-                            is_rehab_or_pediatric=is_ped_rehab,
+                            is_rehab_or_pediatric=row_is_ped_rehab,
                             clinical_context=clin_ctx,
                         )
                         if resolved_seg and resolved_seg[0]:
@@ -1993,7 +2136,7 @@ def validate_upload_batch_with_who(
                                 ref_index=icd10_index,
                                 is_pregnancy=is_preg_pre,
                                 clinical_context=clin_ctx,
-                                is_pediatric_or_rehab=is_ped_rehab,
+                                is_pediatric_or_rehab=row_is_ped_rehab,
                             )
                             seg_row["icd10"] = rec_s["kode"] or resolved_seg[0]
                             seg_row["deskripsi_icd10"] = rec_s["deskripsi"] or resolved_seg[1]
@@ -2011,11 +2154,48 @@ def validate_upload_batch_with_who(
                             seen_pre_diag_keys.add(dk)
                             rebuilt_pre_diags.append(seg_row)
                     continue
-                if not cur_code and raw_diag_txt and raw_diag_txt != "-":
+                # Collapse legacy comma-separated multi-codes on a single-diagnosis row (e.g. "Z03.3, Z03.8" or "J46, J45.9")
+                if not has_dual_pre and "," in cur_code and len(re.findall(r"[A-TV-Z][0-9]{2}", cur_code.upper())) >= 2:
+                    m_lead_c = re.match(r"^\s*([A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,2})?)\b", raw_diag_txt.upper())
+                    cand_single = m_lead_c.group(1) if m_lead_c else ""
+                    cand_desc = str(dr.get("deskripsi_icd10") or "")
+                    if not cand_single:
+                        res_single = _resolve_single_segment_icd10(
+                            raw_diag_txt,
+                            icd10_refs=icd10_refs,
+                            is_rehab_or_pediatric=row_is_ped_rehab,
+                            clinical_context=clin_ctx,
+                        )
+                        if res_single and res_single[0]:
+                            cand_single, cand_desc = res_single[0], res_single[1]
+                        else:
+                            cand_single = re.findall(r"[A-TV-Z][0-9]{2}(?:\.[0-9A-Z]{1,2})?", cur_code.upper())[0]
+                    if cand_single:
+                        rec_c = reconcile_icd10_with_db(
+                            cand_single,
+                            raw_diag_txt,
+                            cand_desc,
+                            icd10_refs,
+                            ref_index=icd10_index,
+                            is_pregnancy=is_preg_pre,
+                            clinical_context=clin_ctx,
+                            is_pediatric_or_rehab=row_is_ped_rehab,
+                        )
+                        dr = dict(dr)
+                        dr["icd10"] = rec_c["kode"] or cand_single
+                        if rec_c["deskripsi"]:
+                            dr["deskripsi_icd10"] = rec_c["deskripsi"]
+                        dr["icd10_valid_db"] = rec_c["valid"]
+                        dr["icd10_db_status"] = rec_c["status"]
+                        dr["icd10_db_kode"] = rec_c["db_kode"]
+                        dr["icd10_db_deskripsi"] = rec_c["db_deskripsi"]
+                        dr["icd10_db_is_im"] = rec_c["is_im"]
+                        cur_code = dr["icd10"]
+                if (not cur_code or _needs_dagger_asterisk_upgrade(raw_diag_txt, cur_code, "ICD10")) and raw_diag_txt and raw_diag_txt != "-":
                     resolved_empty = _resolve_single_segment_icd10(
                         raw_diag_txt,
                         icd10_refs=icd10_refs,
-                        is_rehab_or_pediatric=is_ped_rehab,
+                        is_rehab_or_pediatric=row_is_ped_rehab,
                         clinical_context=clin_ctx,
                     )
                     if resolved_empty and resolved_empty[0]:
@@ -2027,7 +2207,7 @@ def validate_upload_batch_with_who(
                             ref_index=icd10_index,
                             is_pregnancy=is_preg_pre,
                             clinical_context=clin_ctx,
-                            is_pediatric_or_rehab=is_ped_rehab,
+                            is_pediatric_or_rehab=row_is_ped_rehab,
                         )
                         dr = dict(dr)
                         dr["icd10"] = rec_e["kode"] or resolved_empty[0]
@@ -2455,58 +2635,74 @@ def run_ai_batch_coding(
     for mr in records:
         entry = build_koding_entry(mr, icd10_refs=icd10_refs, icd9_refs=icd9_refs)
         is_konsul_mr = bool(entry.get("is_konsul"))
-        # For Konsul SEPs, only run AI Split+LeadTerm on uncoded or merged diagnosis rows
-        # (never overwrite already-coded non-merged Konsul rows).
-        if is_konsul_mr:
-            has_konsul_gap = any(
-                isinstance(d, dict)
-                and str(d.get("diagnosa") or "").strip() not in {"", "-"}
-                and (
-                    not str(d.get("icd10") or "").strip()
-                    or (
-                        d.get("sumber") != "ai"
-                        and _is_merged_or_unsplit_text(str(d.get("diagnosa") or ""), sistem="ICD10")
-                    )
-                )
-                for d in (entry.get("diagnosa_rows") or [])
-            )
-            if not has_konsul_gap:
-                continue
-        mr_entries.append((mr, entry))
         sep_is_preg = is_pregnancy_context(mr, entry.get("diagnosa_rows"))
         age_ctx = resolve_patient_age_context(
             mr,
             diagnosa_rows=entry.get("diagnosa_rows"),
             eklaim_claim=eklaim_by_sep.get(mr.no_sep),
         )
-        mr_preg_map[mr.id] = sep_is_preg
-        mr_age_map[mr.id] = age_ctx
-        mr_sitb_map[mr.id] = _resolve_patient_sitb(mr, sitb_lookup=sitb_lookup)
         mr_meta = mr.extracted_metadata or {}
-        clinical_ctx_txt = extract_supporting_clinical_text(mr_meta)
-        mr_clinical_map[mr.id] = clinical_ctx_txt
         sep_is_rehab = is_rehab_context_text(
             mr_meta.get("poli_pdf"),
             *[d.get("poli") for d in (entry.get("diagnosa_rows") or []) if isinstance(d, dict)],
             *[t.get("poli") for t in (entry.get("tindakan_rows") or []) if isinstance(t, dict)],
         )
-        mr_ped_rehab_map[mr.id] = bool(sep_is_rehab or age_ctx.get("is_child_under15") or age_ctx.get("is_neonate"))
-        ctx_parts: List[str] = []
-        if sep_is_preg:
-            ctx_parts.append("obstetri")
-        if age_ctx.get("is_neonate"):
-            ctx_parts.append("neonatus")
-        elif age_ctx.get("is_child_under15"):
-            ctx_parts.append("anak")
-        if sep_is_rehab:
-            ctx_parts.append("rehab")
-        base_ctx_tag = "|".join(ctx_parts)
+        def _konsul_row_needs_split_or_fix(d_row: Dict[str, Any]) -> bool:
+            dg_k = str(d_row.get("diagnosa") or "").strip()
+            cd_k = str(d_row.get("icd10") or "").strip()
+            if not dg_k or dg_k == "-":
+                return False
+            if not cd_k:
+                return True
+            if _is_cross_chapter_collision_code(dg_k, cd_k):
+                return True
+            has_dual_k = any(m in cd_k for m in ("†", "*", "+"))
+            cu_k = re.sub(r"[†*+]", "", cd_k.upper())
+            if not has_dual_k and "," in cd_k and len(re.findall(r"[A-TV-Z][0-9]{2}", cd_k.upper())) >= 2:
+                return True
+            if not has_dual_k and cu_k not in (_WHO_COMBINATION_CODES | {"I11", "J45.0"}):
+                _, segs_k = _split_diagnosis_segments(dg_k)
+                if len(segs_k) >= 2:
+                    return True
+            if d_row.get("sumber") != "ai" and _is_merged_or_unsplit_text(dg_k, sistem="ICD10"):
+                return True
+            return False
 
-        def _clinical_trigger_tag(diag_txt: str, clin_txt: str) -> str:
+        # For Konsul SEPs, only run AI Split+LeadTerm on uncoded, merged/multi-code, dagger-missing,
+        # or known cross-chapter collision rows (never overwrite already-coded clean Konsul rows).
+        if is_konsul_mr:
+            has_konsul_gap = any(
+                isinstance(d, dict) and _konsul_row_needs_split_or_fix(d)
+                for d in (entry.get("diagnosa_rows") or [])
+            )
+            if not has_konsul_gap:
+                continue
+        mr_entries.append((mr, entry))
+        mr_preg_map[mr.id] = sep_is_preg
+        mr_age_map[mr.id] = age_ctx
+        mr_sitb_map[mr.id] = _resolve_patient_sitb(mr, sitb_lookup=sitb_lookup)
+        clinical_ctx_txt = extract_supporting_clinical_text(mr_meta)
+        mr_clinical_map[mr.id] = clinical_ctx_txt
+        mr_ped_rehab_map[mr.id] = bool(sep_is_rehab or age_ctx.get("is_child_under15") or age_ctx.get("is_neonate"))
+
+        def _row_base_ctx_tag(row_rehab: bool) -> str:
+            parts: List[str] = []
+            if sep_is_preg:
+                parts.append("obstetri")
+            if age_ctx.get("is_neonate"):
+                parts.append("neonatus")
+            elif age_ctx.get("is_child_under15"):
+                parts.append("anak")
+            if row_rehab:
+                parts.append("rehab")
+            return "|".join(parts)
+
+        def _clinical_trigger_tag(diag_txt: str, clin_txt: str, row_poli: str = "") -> str:
             if not clin_txt:
                 return ""
             cl_low = clin_txt.lower()
             dl_low = (diag_txt or "").lower()
+            rp_low = (row_poli or "").lower()
             tags: List[str] = []
             for label, pat in (
                 ("syok", r"(?<!tanpa )(?<!tidak )(?<!without )(?<!non )\b(?:syok|shock|dss|renjatan)\b"),
@@ -2524,9 +2720,11 @@ def run_ai_batch_coding(
             ):
                 if re.search(pat, cl_low) and not re.search(pat, dl_low):
                     tags.append(label)
-            _, clin_fdi = split_dental_fdi_notation(clin_txt)
-            if clin_fdi:
-                tags.append(f"fdi{clin_fdi[0]}")
+            # Only attach dental FDI tooth tag when the diagnosis or poli is actually dental
+            if re.search(r"\b(?:gigi|dent|odont|karies|impaksi|pulpa|radiks|molar|kme|kmd|kmp)\b", f"{dl_low} {rp_low}"):
+                _, clin_fdi = split_dental_fdi_notation(clin_txt)
+                if clin_fdi:
+                    tags.append(f"fdi{clin_fdi[0]}")
             if is_hf_chf_adhf_diagnosa(diag_txt):
                 ef_tag_val = extract_echo_ef_value(clinical_context=clin_txt)
                 if ef_tag_val is not None:
@@ -2551,13 +2749,17 @@ def run_ai_batch_coding(
             for idx, row in enumerate(entry.get(list_name) or []):
                 teks = (row.get(text_field) or "").strip()
                 existing_code = (row.get(code_field) or "").strip()
+                poli_val = (row.get("poli") or "").strip()
+                row_is_rehab = is_rehab_context_text(poli_val) if poli_val else sep_is_rehab
                 is_merged = _is_merged_or_unsplit_text(teks, sistem=sistem) and row.get("sumber") != "ai"
-                if is_konsul_mr and existing_code and not is_merged:
-                    continue
-                needs_upgrade = _needs_row_upgrade(teks, existing_code, sistem, sep_is_preg, age_ctx=age_ctx, is_rehab=sep_is_rehab)
+                needs_upgrade = _needs_row_upgrade(teks, existing_code, sistem, sep_is_preg, age_ctx=age_ctx, is_rehab=row_is_rehab)
                 invalid_db = (sistem == "ICD10" and row.get("icd10_valid_db") is False) or (
                     sistem == "ICD9" and row.get("icd9_valid_db") is False
                 )
+                is_collision = sistem == "ICD10" and _is_cross_chapter_collision_code(teks, existing_code)
+                is_konsul_fix = sistem == "ICD10" and is_konsul_mr and _konsul_row_needs_split_or_fix(row)
+                if is_konsul_mr and existing_code and not is_merged and not is_collision and not is_konsul_fix:
+                    continue
                 if not teks or teks == "-":
                     continue
                 # Rehab Medik & explicit doctor ICD-9 codes never use AI: validate directly against icd9.db
@@ -2572,27 +2774,41 @@ def run_ai_batch_coding(
                 if existing_code and not overwrite_existing and not is_merged and not needs_upgrade and not invalid_db:
                     continue
                 teks_for_ai = (split_merged_diagnosa(teks) or teks).strip() if sistem == "ICD10" else teks
-                trig_tag = _clinical_trigger_tag(teks_for_ai, clinical_ctx_txt) if sistem == "ICD10" else ""
-                ctx_tag = "|".join(p for p in (base_ctx_tag, trig_tag) if p)
+                trig_tag = _clinical_trigger_tag(teks_for_ai, clinical_ctx_txt, row_poli=poli_val) if sistem == "ICD10" else ""
+                ctx_tag = "|".join(p for p in (_row_base_ctx_tag(row_is_rehab), trig_tag) if p)
                 key = _normalize_term_key(sistem, teks_for_ai, context_tag=ctx_tag)
-                poli_val = row.get("poli") or ""
                 pending_slots.append((mr, entry, list_name, idx, sistem, teks_for_ai, poli_val, key))
                 cached_pair = raw_cache_map.get(key)
                 stale_cache = False
                 if cached_pair:
-                    stale_cache = _needs_row_upgrade(
-                        teks_for_ai, cached_pair[0], sistem, sep_is_preg, age_ctx=age_ctx, is_rehab=sep_is_rehab
-                    )
-                    if not stale_cache and sistem == "ICD10":
-                        # Also invalidate stale cache entries whose payload still contains an unsplit merged diagnosis (e.g. 'GDDDS')
-                        dec_cached = _decode_cache_payload(cached_pair[0], cached_pair[1], teks_for_ai)
+                    c_kode_raw, c_desc_raw = cached_pair[0] or "", cached_pair[1] or ""
+                    if c_desc_raw.startswith(_SPLIT_CACHE_PREFIX):
+                        dec_cached = _decode_cache_payload(c_kode_raw, c_desc_raw, teks_for_ai)
                         for dc in dec_cached:
                             dc_nama = str(dc.get("nama") or "")
-                            _, dc_segs = _split_diagnosis_segments(dc_nama)
-                            dc_raw_cnt = len([s for s in re.split(r"\s*;\s*|\n+", dc_nama.strip()) if s.strip()])
-                            if len(dc_segs) > dc_raw_cnt:
+                            dc_kode = str(dc.get("kode") or "")
+                            if _needs_row_upgrade(
+                                dc_nama, dc_kode, sistem, sep_is_preg, age_ctx=age_ctx, is_rehab=row_is_rehab
+                            ):
                                 stale_cache = True
                                 break
+                            if sistem == "ICD10":
+                                if "," in dc_kode and "†" not in dc_kode and "*" not in dc_kode:
+                                    stale_cache = True
+                                    break
+                                _, dc_segs = _split_diagnosis_segments(dc_nama)
+                                dc_raw_cnt = len([s for s in re.split(r"\s*;\s*|\n+", dc_nama.strip()) if s.strip()])
+                                if len(dc_segs) > dc_raw_cnt:
+                                    stale_cache = True
+                                    break
+                    else:
+                        stale_cache = _needs_row_upgrade(
+                            teks_for_ai, c_kode_raw, sistem, sep_is_preg, age_ctx=age_ctx, is_rehab=row_is_rehab
+                        )
+                        if not stale_cache and sistem == "ICD10":
+                            # Invalidate legacy unsplit comma-separated multi-code cache entries (e.g. "E11.9, I10" without __SPLIT__:)
+                            if "," in c_kode_raw and "†" not in c_kode_raw and "*" not in c_kode_raw:
+                                stale_cache = True
                 if cached_pair and not overwrite_existing and not stale_cache:
                     cache_hits += 1
                 elif cached_pair and overwrite_existing:
@@ -2603,12 +2819,12 @@ def run_ai_batch_coding(
                     else:
                         _enqueue_uncached(
                             key, sistem, teks_for_ai, poli_val, sep_is_preg,
-                            age_ctx=age_ctx, is_rehab=sep_is_rehab, clinical_str=clinical_ctx_txt,
+                            age_ctx=age_ctx, is_rehab=row_is_rehab, clinical_str=clinical_ctx_txt,
                         )
                 else:
                     _enqueue_uncached(
                         key, sistem, teks_for_ai, poli_val, sep_is_preg,
-                        age_ctx=age_ctx, is_rehab=sep_is_rehab, clinical_str=clinical_ctx_txt,
+                        age_ctx=age_ctx, is_rehab=row_is_rehab, clinical_str=clinical_ctx_txt,
                     )
 
     uncached_list = list(unique_uncached.values())

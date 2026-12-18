@@ -861,10 +861,10 @@ export default function UploadPage() {
               className="mt-1.5 min-h-[44px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 sm:min-h-0"
             >
               <option value="auto">
-                Deteksi Otomatis (.txt: E-Klaim, .xls/.xlsx/.csv: V-Claim / Laporan Tindakan / Meninggal / SITB / GABUNGAN, .pdf: Dokumen)
+                Deteksi Otomatis (.txt: E-Klaim, .xls/.xlsx/.csv: Kunjungan SIMGOS / V-Claim / Laporan Tindakan / Meninggal / SITB / GABUNGAN, .pdf: Dokumen)
               </option>
               <option value="eklaim">E-Klaim (TXT)</option>
-              <option value="vclaim">V-Claim Kunjungan (Excel / CSV)</option>
+              <option value="vclaim">Kunjungan SIMGOS / V-Claim (Excel / CSV)</option>
               <option value="laporan_tindakan">Laporan Tindakan RS - Underklaim (Excel / CSV)</option>
               <option value="vclaim_meninggal">Data Meninggal V-Claim (Excel / CSV)</option>
               <option value="sitb">Data Register SITB TB (Excel / CSV)</option>

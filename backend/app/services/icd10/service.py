@@ -463,7 +463,15 @@ class ICD10Service:
         accepted_leads = {lead_low} if lead_low else set()
         main_ids: List[int] = []
         for hit in hits:
-            if hit.get("see"):
+            hit_teks_low = (hit.get("teks") or "").lower()
+            is_lead_hit = (
+                not lead_low
+                or (
+                    hit.get("level") == 0
+                    and bool(re.match(rf"^{re.escape(lead_low)}(?:[\s,(]|$)", hit_teks_low))
+                )
+            )
+            if hit.get("see") and is_lead_hit:
                 see_parts = [p.strip() for p in hit["see"].split(",") if p.strip()]
                 if see_parts:
                     accepted_leads.add(see_parts[0].lower())
@@ -476,11 +484,16 @@ class ICD10Service:
                 for r in redirect_hits:
                     if r["main_term_id"] and r["main_term_id"] not in main_ids:
                         main_ids.append(r["main_term_id"])
+            if is_lead_hit and hit.get("level") == 0 and hit.get("see_also") and lead_low:
+                sa_lead = hit["see_also"].split(",")[0].strip().lower()
+                if sa_lead and sa_lead not in {"condition", "disease", "disorder"}:
+                    accepted_leads.add(sa_lead)
             if hit["main_term_id"] and hit["main_term_id"] not in main_ids:
                 main_ids.append(hit["main_term_id"])
 
         candidates: Dict[str, dict] = {}
         query_mod_text = " ".join(mods)
+        query_full_text = f"{lead_low} {query_mod_text}".strip()
 
         # Prepare modifier tokens once outside the branch loop.
         eff_mods = [m for m in mods if m not in {"type", "1", "2"}]
@@ -488,6 +501,19 @@ class ICD10Service:
             eff_mods.append("type 2")
         if "type 1" in query_mod_text:
             eff_mods.append("type 1")
+
+        _non_index_mods = {
+            "left", "right", "dextra", "dektra", "sinistra", "sin", "dex", "dx",
+            "improving", "perbaikan", "stabil", "stable", "kontrol", "control",
+            "mild", "moderate", "severe", "grade", "stage",
+        }
+        _unstated_path_qualifiers = (
+            "pregnancy", "childbirth", "puerperium", "maternal", "neonatal", "newborn",
+            "congenital", "traumatic", "epidemic", "temporomandibular", "anal",
+            "ejaculatory", "hypoxemia", "hypoxaemia", "syphilitic", "tuberculous",
+            "postprocedural", "psychogenic", "hysterical", "hysteria", "hereditary",
+            "familial", "bornholm", "costen",
+        )
 
         for mid in main_ids:
             branch = self.repo.get_index_branch(mid)
@@ -551,14 +577,24 @@ class ICD10Service:
                 full_path = " > ".join(path_parts)
                 path_low = " ".join(path_parts).lower()
                 main_low = (path_parts[0] if path_parts else "").lower()
+                main_matches_lead = bool(
+                    accepted_leads
+                    and any(re.match(rf"^{re.escape(al)}(?:[\s,(]|$)", main_low) for al in accepted_leads)
+                )
 
                 if not eff_mods:
-                    if not any(re.match(rf"^{re.escape(al)}(?:[\s,(]|$)", main_low) for al in accepted_leads):
+                    if not main_matches_lead:
                         continue
                     if code_ref == "E14":
                         code_ref = "E14.9"
                     score = 0.92
                 else:
+                    # Guard: when a lead term is given, NEVER return completely unrelated branches
+                    # that do not match the lead term (nor any 'see' redirect) anywhere in the branch path.
+                    # Fixes e.g. Hemiparesis+right -> F07.8, Myalgia+rhomboid -> K14.2, Spasm+muscle -> G71.0.
+                    if lead_low and not main_matches_lead and not any(al in path_low for al in accepted_leads):
+                        continue
+
                     matched_mods = 0
                     row_matched_mods = 0
                     for mod in eff_mods:
@@ -580,25 +616,46 @@ class ICD10Service:
                     if row["level"] > 0 and row_matched_mods == 0:
                         continue
 
-                    score = 0.10 if lead_low and lead_low in path_low else 0.05
-                    if lead_low and main_low.startswith(lead_low):
-                        score += 0.30
-                    score += 0.45 * (matched_mods / len(eff_mods))
-                    score += 0.10 * (row_matched_mods / len(eff_mods))
+                    if row["level"] == 0 and main_matches_lead and matched_mods == 0:
+                        # Exact level-0 main-term match when modifiers are non-indexable laterality/region/progress
+                        # (e.g. Hemiparesis+right -> G81.9, Myalgia+hip/rhomboid -> M79.1, Spondylolisthesis+lumbar -> M43.1).
+                        only_non_index = all(m in _non_index_mods for m in eff_mods)
+                        score = 0.88 if only_non_index else 0.72
+                    else:
+                        score = 0.10 if (lead_low and (main_matches_lead or lead_low in path_low)) else 0.05
+                        if main_matches_lead:
+                            score += 0.30
+                        elif lead_low and main_low.startswith(lead_low):
+                            score += 0.25
+                        score += 0.45 * (matched_mods / len(eff_mods))
+                        score += 0.10 * (row_matched_mods / len(eff_mods))
 
-                    if "." in code_ref and row_matched_mods > 0:
-                        score += 0.04
-                    if row["level"] > matched_mods:
-                        score -= 0.08 * (row["level"] - matched_mods)
+                        if "." in code_ref and row_matched_mods > 0:
+                            score += 0.04
+                        if row["level"] > matched_mods:
+                            score -= 0.08 * (row["level"] - matched_mods)
+
                     if code_ref in ("E10", "E11", "E14") and all(
                         m in {"type 1", "type 2", "without", "complications"} for m in eff_mods
                     ):
                         code_ref = f"{code_ref}.9"
                         score += 0.04
 
-                    for special in ("pregnancy", "childbirth", "puerperium", "maternal", "neonatal", "congenital"):
-                        if special in path_low and special not in query_mod_text:
-                            score -= 0.45
+                    sub_path_low = " ".join(path_parts[1:]).lower() if len(path_parts) > 1 else ""
+                    for special in _unstated_path_qualifiers:
+                        if re.search(rf"\b{re.escape(special)}\b", path_low) and special not in query_full_text:
+                            score -= 0.55 if (sub_path_low and re.search(rf"\b{re.escape(special)}\b", sub_path_low)) else 0.45
+
+                    # Guard against jumping through an unstated intermediate clinical branch
+                    # (e.g. Spondylolisthesis > traumatic (old) > acute (lumbar) -> S33.1 when "traumatic" was never stated).
+                    if row["level"] >= 2 and len(path_parts) >= 3:
+                        for mid_part in path_parts[1:-1]:
+                            mid_words = {
+                                w for w in re.findall(r"[a-z]+", mid_part.lower())
+                                if len(w) >= 4 and w not in STOPWORDS and w not in {"continued", "with", "without", "other"}
+                            }
+                            if mid_words and not any(w in query_full_text for w in mid_words):
+                                score -= 0.35
 
                 score = round(max(0.05, min(0.99, score)), 2)
 
@@ -1016,6 +1073,11 @@ class ICD10Service:
                     matched = all(tok in blob for tok in phrase_tokens)
                     if not matched and "renal" in phrase_tokens and other_code.startswith(("N18", "N19", "I12")):
                         matched = True
+                    # Guard: WHO 'due to hypertension (I11/I12/I13)' refers to systemic hypertension (I10-I15),
+                    # never pulmonary (I27.*), portal (K76.6), intracranial (G93.2), or ocular (H40.0) hypertension.
+                    if matched and target_base in {"I11", "I11.0", "I12", "I13"} and "hypertension" in phrase_tokens:
+                        if not (other_code == "I10" or other_code.startswith(("I11", "I12", "I13", "I15"))):
+                            matched = False
                     if not matched:
                         continue
 

@@ -108,19 +108,19 @@ DISCHARGE_STATUS_MAP = {
 }
 
 VCLAIM_CANONICAL_FIELDS = {
-    "no_sep": ["no_sep", "no. sep", "nosep", "nomor sep", "sep"],
-    "no_kartu": ["no_kartu", "no. kartu", "nokartu", "no kartu bpjs", "noka", "no peserta"],
+    "no_sep": ["no_sep", "no. sep", "nosep", "nomor sep", "sep", "sep rj/rd", "sep ri"],
+    "no_kartu": ["no_kartu", "no. kartu", "nokartu", "nomor kartu", "no kartu bpjs", "noka", "no peserta"],
     "no_rm": ["no_rm", "no. rm", "norm", "no mr", "mr", "rekam medis"],
     "nama_pasien": ["nama_pasien", "nama peserta", "namapeserta", "nama pasien", "nama"],
-    "tgl_sep": ["tgl_sep", "tgl. sep", "tglsep", "tanggal sep", "tgl kunjungan", "tgl masuk", "tgl pelayanan"],
+    "tgl_sep": ["tgl_sep", "tgl. sep", "tglsep", "tanggal sep", "tgl reg", "tgl. reg", "tanggal reg", "tgl kunjungan", "tgl masuk", "tgl pelayanan"],
     "tgl_pulang": ["tgl_pulang", "tgl. pulang", "tglpulang", "tanggal pulang", "tgl keluar"],
-    "poli_tujuan": ["poli_tujuan", "poli", "poliklinik", "poli tujuan", "instalasi"],
+    "poli_tujuan": ["poli_tujuan", "unit pelayanan", "poli", "poliklinik", "poli tujuan", "ruang akhir", "instalasi"],
     "jenis_pelayanan": ["jenis_pelayanan", "jenis rawat", "pelayanan", "layanan", "jns pelayanan", "rirj", "ri/rj"],
     "kelas_rawat": ["kelas_rawat", "kelas", "hak kelas", "kls rawat"],
-    "diagnosa_awal": ["diagnosa_awal", "diagnosa", "diag awal", "kode icd", "icd10"],
+    "diagnosa_awal": ["diagnosa_awal", "diagnosa / icd 10", "diagnosa", "diag awal", "kode icd", "icd10"],
     "faskes_perujuk": ["faskes_perujuk", "perujuk", "ppk perujuk", "asal rujukan"],
     "dpjp": ["dpjp", "dokter", "nama dpjp"],
-    "status_klaim": ["status_klaim", "status", "status verifikasi"],
+    "status_klaim": ["status_klaim", "status grouping", "status", "status verifikasi"],
     "status_pulang": ["status_pulang", "cara_pulang", "kondisi_pulang", "status_keluar", "discharge_status", "ket_pulang"],
     "tgl_meninggal": ["tgl_meninggal", "tgl. meninggal", "tanggal meninggal", "tglmeninggal", "tgl wafat", "tanggal wafat"],
     "biaya_diajukan": ["biaya_diajukan", "tarif rs", "biaya", "tagihan", "tarif diajukan"],
@@ -197,11 +197,13 @@ def _normalize_date(val: Any) -> str:
     s = str(val).strip()
     if not s or s.lower() in {"nan", "none", "nat", "-"}:
         return ""
-    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d", "%Y%m%d"):
-        try:
-            return datetime.strptime(s[:10], fmt).strftime("%Y-%m-%d")
-        except ValueError:
-            continue
+    date_part = s.split()[0]
+    for candidate in (date_part, s[:10]):
+        for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d", "%Y%m%d"):
+            try:
+                return datetime.strptime(candidate, fmt).strftime("%Y-%m-%d")
+            except ValueError:
+                continue
     return s[:20]
 
 
@@ -494,7 +496,10 @@ def read_excel_dataframe(
     if ext == "csv":
         return _read_csv_dataframe(raw_bytes)
     raw_bytes = _decrypt_excel_if_needed(raw_bytes, password=password)
-    engine = "xlrd" if ext == "xls" else "openpyxl"
+    if raw_bytes[:4] == b"PK\x03\x04":
+        engine = "openpyxl"
+    else:
+        engine = "xlrd" if ext == "xls" else "openpyxl"
     try:
         df = pd.read_excel(io.BytesIO(raw_bytes), engine=engine, dtype=str)
     except Exception:
@@ -510,25 +515,179 @@ def read_excel_dataframe(
     return df
 
 
-def detect_vclaim_column_mapping(columns: List[str]) -> Dict[str, str]:
+def _clean_vclaim_diagnosa_awal(raw: str) -> str:
+    s = (raw or "").strip()
+    if not s or s.lower() in {"-", "--", "belum koding", "none", "null", "nan"}:
+        return ""
+    m = re.match(r"^([A-Z]\d{2}(?:\.[0-9A-Z]{1,2})?)\s*-\s*\[", s, re.IGNORECASE)
+    if m:
+        return m.group(1).upper()
+    return s.upper()[:20]
+
+
+def read_vclaim_dataframe(
+    raw_bytes: bytes,
+    filename: str = "",
+    password: str = "",
+) -> Tuple[pd.DataFrame, Dict[str, Any]]:
     """
-    Returns {canonical_field: source_column_name} for detected V-Claim Excel headers.
+    Read V-Claim or SIMGOS Kunjungan ('LaporanPengunjungPerPasien') spreadsheets into
+    a clean DataFrame plus source metadata:
+      {"source_format": "simgos"|"vclaim", "default_jenis_pelayanan": str, "prefer_sep": "rj"|"ri", "header_row": int}
+    """
+    rows = _iter_spreadsheet_raw_rows(
+        raw_bytes, filename=filename, password=password, max_sheets=1
+    )
+    if rows:
+        header_idx: Optional[int] = None
+        banner_lines: List[str] = []
+        for r_idx, row in enumerate(rows[:25]):
+            vals = [_cell_to_str(c) for c in row]
+            norms = {_normalize_header(v) for v in vals if v}
+            has_simgos_sep = bool({"sep_rj_rd", "sep_ri"} & norms)
+            has_any_sep = has_simgos_sep or bool({"no_sep", "nosep", "nomor_sep"} & norms)
+            has_simgos_cols = bool(
+                {"nama_pasien", "nomor_kartu", "unit_pelayanan", "nopen"} & norms
+            )
+            banner_joined = " ".join(banner_lines).upper()
+            is_simgos_banner = (
+                "LAPORAN PENGUNJUNG" in banner_joined
+                or "LAPORAN KUNJUNGAN" in banner_joined
+            )
+            if (has_simgos_sep and has_simgos_cols) or (
+                is_simgos_banner and has_any_sep and has_simgos_cols
+            ):
+                header_idx = r_idx
+                break
+            non_empty_text = " ".join(v for v in vals if v)
+            if non_empty_text:
+                banner_lines.append(non_empty_text)
+
+        if header_idx is not None:
+            banner_up = " ".join(banner_lines).upper()
+            if "RAWAT INAP" in banner_up and "RAWAT JALAN" not in banner_up:
+                default_layanan = "Rawat Inap"
+                prefer_sep = "ri"
+            elif "RAWAT JALAN" in banner_up:
+                default_layanan = "Rawat Jalan"
+                prefer_sep = "rj"
+            elif any(k in banner_up for k in ("GAWAT DARURAT", "RAWAT DARURAT", "IGD")):
+                default_layanan = "Rawat Jalan"
+                prefer_sep = "rj"
+            else:
+                default_layanan = ""
+                prefer_sep = "rj"
+
+            raw_header = rows[header_idx]
+            kept_indices: List[int] = []
+            raw_names: List[str] = []
+            for c_idx, cell in enumerate(raw_header):
+                name = _cell_to_str(cell)
+                if name:
+                    kept_indices.append(c_idx)
+                    raw_names.append(name)
+
+            # Collect non-empty data rows after header (skipping JasperReports blank spacers)
+            raw_data_rows: List[List[str]] = []
+            for row in rows[header_idx + 1 :]:
+                vals = [
+                    _cell_to_str(row[c_idx]) if c_idx < len(row) else ""
+                    for c_idx in kept_indices
+                ]
+                if not any(vals):
+                    continue
+                raw_data_rows.append(vals)
+
+            # Disambiguate duplicate header names (especially SIMGOS's two 'Status' columns)
+            status_positions = [
+                i for i, nm in enumerate(raw_names) if _normalize_header(nm) == "status"
+            ]
+            clean_names = list(raw_names)
+            if len(status_positions) >= 2:
+                for order_idx, col_pos in enumerate(status_positions):
+                    samples = [
+                        r[col_pos].strip().lower()
+                        for r in raw_data_rows[:25]
+                        if col_pos < len(r) and r[col_pos].strip()
+                    ]
+                    if samples and all(s in {"lama", "baru"} for s in samples[:10]):
+                        clean_names[col_pos] = "Status Pengunjung"
+                    elif any(
+                        tok in s
+                        for s in samples[:10]
+                        for tok in ("grouping", "kirim", "klaim", "verif", "final")
+                    ):
+                        clean_names[col_pos] = "Status Grouping"
+                    elif order_idx == 0:
+                        clean_names[col_pos] = "Status Pengunjung"
+                    else:
+                        clean_names[col_pos] = "Status Grouping"
+
+            seen_counts: Dict[str, int] = {}
+            final_headers: List[str] = []
+            for nm in clean_names:
+                cnt = seen_counts.get(nm, 0) + 1
+                seen_counts[nm] = cnt
+                final_headers.append(nm if cnt == 1 else f"{nm} ({cnt})")
+
+            df_simgos = pd.DataFrame(raw_data_rows, columns=final_headers)
+            return df_simgos, {
+                "source_format": "simgos",
+                "default_jenis_pelayanan": default_layanan,
+                "prefer_sep": prefer_sep,
+                "header_row": header_idx + 1,
+            }
+
+    df = read_excel_dataframe(raw_bytes, filename, password=password)
+    return df, {
+        "source_format": "vclaim",
+        "default_jenis_pelayanan": "",
+        "prefer_sep": "rj",
+        "header_row": 1,
+    }
+
+
+def detect_vclaim_column_mapping(
+    columns: List[str],
+    prefer_sep: str = "rj",
+) -> Dict[str, str]:
+    """
+    Returns {canonical_field: source_column_name} for detected V-Claim or SIMGOS headers.
     """
     mapping: Dict[str, str] = {}
     norm_cols = {col: _normalize_header(col) for col in columns}
 
     for canonical, aliases in VCLAIM_CANONICAL_FIELDS.items():
-        norm_aliases = [_normalize_header(a) for a in aliases]
-        # Exact match first
+        if canonical == "no_sep" and prefer_sep == "ri":
+            ordered_aliases = [
+                "sep ri",
+                "no_sep",
+                "no. sep",
+                "nosep",
+                "nomor sep",
+                "sep",
+                "sep rj/rd",
+            ]
+        else:
+            ordered_aliases = list(aliases)
+        norm_aliases = [_normalize_header(a) for a in ordered_aliases]
+        # Exact match first (respecting alias priority)
         matched = None
-        for col, ncol in norm_cols.items():
-            if ncol in norm_aliases:
-                matched = col
+        for alias in norm_aliases:
+            for col, ncol in norm_cols.items():
+                if ncol == alias and col not in mapping.values():
+                    matched = col
+                    break
+            if matched:
                 break
         # Substring fallback
         if not matched:
             for col, ncol in norm_cols.items():
-                if any(a in ncol or ncol in a for a in norm_aliases if len(a) >= 4):
+                if any(
+                    a in ncol or (len(ncol) >= 4 and ncol in a)
+                    for a in norm_aliases
+                    if len(a) >= 4
+                ):
                     if col not in mapping.values():
                         matched = col
                         break
@@ -543,9 +702,14 @@ def parse_vclaim_excel(
     custom_mapping: Optional[Dict[str, str]] = None,
     password: str = "",
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, str], List[str]]:
-    df = read_excel_dataframe(raw_bytes, filename, password=password)
+    df, source_meta = read_vclaim_dataframe(raw_bytes, filename, password=password)
+    source_format = source_meta.get("source_format", "vclaim")
+    default_layanan = source_meta.get("default_jenis_pelayanan", "")
+    prefer_sep = source_meta.get("prefer_sep", "rj")
+    header_row = int(source_meta.get("header_row", 1) or 1)
+
     columns = list(df.columns)
-    detected_mapping = detect_vclaim_column_mapping(columns)
+    detected_mapping = detect_vclaim_column_mapping(columns, prefer_sep=prefer_sep)
     active_mapping = dict(detected_mapping)
     if custom_mapping:
         for k, v in custom_mapping.items():
@@ -554,11 +718,15 @@ def parse_vclaim_excel(
             elif v == "":
                 active_mapping.pop(k, None)
 
+    norm_to_col = {_normalize_header(c): c for c in columns}
+    sep_rj_col = norm_to_col.get("sep_rj_rd")
+    sep_ri_col = norm_to_col.get("sep_ri")
+
     parsed: List[Dict[str, Any]] = []
     errors: List[Dict[str, Any]] = []
 
     for idx, row in df.iterrows():
-        row_num = int(idx) + 2  # Excel 1-indexed + header
+        row_num = int(idx) + header_row + 1
         row_dict = {str(k): ("" if pd.isna(v) else str(v).strip()) for k, v in row.items()}
 
         def get_field(canonical: str, default: str = "") -> str:
@@ -568,7 +736,21 @@ def parse_vclaim_excel(
             return row_dict.get(col, default)
 
         no_sep = get_field("no_sep")
+        used_fallback_layanan = ""
+        if not no_sep and source_format == "simgos":
+            mapped_sep_col = active_mapping.get("no_sep", "")
+            if sep_ri_col and sep_ri_col != mapped_sep_col and row_dict.get(sep_ri_col):
+                no_sep = row_dict[sep_ri_col]
+                used_fallback_layanan = "Rawat Inap"
+            elif sep_rj_col and sep_rj_col != mapped_sep_col and row_dict.get(sep_rj_col):
+                no_sep = row_dict[sep_rj_col]
+                used_fallback_layanan = "Rawat Jalan"
+
         if not no_sep:
+            nama_val = get_field("nama_pasien")
+            kartu_val = get_field("no_kartu")
+            if source_format == "simgos" and not nama_val and not kartu_val:
+                continue
             errors.append({
                 "row": row_num,
                 "raw": str(row_dict)[:200],
@@ -582,8 +764,21 @@ def parse_vclaim_excel(
             jenis_pelayanan = "Rawat Inap"
         elif layanan_up in {"2", "RJ", "RAWAT JALAN", "JALAN"}:
             jenis_pelayanan = "Rawat Jalan"
-        else:
+        elif raw_layanan:
             jenis_pelayanan = raw_layanan
+        elif used_fallback_layanan:
+            jenis_pelayanan = used_fallback_layanan
+        elif default_layanan:
+            jenis_pelayanan = default_layanan
+        elif source_format == "simgos":
+            mapped_sep_norm = _normalize_header(active_mapping.get("no_sep", ""))
+            jenis_pelayanan = "Rawat Inap" if mapped_sep_norm == "sep_ri" else "Rawat Jalan"
+        else:
+            jenis_pelayanan = ""
+
+        stored_raw = dict(row_dict)
+        stored_raw["_sumber_import"] = source_format
+        stored_raw["_from_vclaim"] = source_format != "simgos"
 
         parsed.append({
             "no_sep": no_sep,
@@ -595,7 +790,7 @@ def parse_vclaim_excel(
             "poli_tujuan": get_field("poli_tujuan"),
             "jenis_pelayanan": jenis_pelayanan,
             "kelas_rawat": get_field("kelas_rawat"),
-            "diagnosa_awal": get_field("diagnosa_awal").upper(),
+            "diagnosa_awal": _clean_vclaim_diagnosa_awal(get_field("diagnosa_awal")),
             "faskes_perujuk": get_field("faskes_perujuk"),
             "dpjp": get_field("dpjp"),
             "status_klaim": get_field("status_klaim"),
@@ -605,7 +800,7 @@ def parse_vclaim_excel(
             "biaya_disetujui": _parse_float(get_field("biaya_disetujui")),
             "pcare_kode_faskes": get_field("pcare_kode_faskes"),
             "pcare_diagnosa": get_field("pcare_diagnosa").upper(),
-            "raw_data": row_dict,
+            "raw_data": stored_raw,
         })
 
     return parsed, errors, active_mapping, columns

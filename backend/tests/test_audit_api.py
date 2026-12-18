@@ -7529,6 +7529,637 @@ def test_laporan_tindakan_ai_leadterm_icd9_dictionary_resolution(client: TestCli
             db.close()
 
 
+def _build_simgos_kunjungan_ooxml(
+    report_title: str = "LAPORAN PENGUNJUNG RAWAT JALAN PER PASIEN",
+    instalasi_text: str = "INSTALASI : Instalasi Rawat Jalan\nUNIT : Semua\nSUB UNIT : Semua",
+    rows_data: list = None,
+) -> bytes:
+    """Build a realistic JasperReports/SIMGOS OOXML workbook (commonly saved as .xls)."""
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "LaporanPengunjungPerPasien"
+    ws.append([])
+    ws.append([None, "RSUD SULTAN SURIANSYAH"])
+    ws.append([None, "Jl. Rantauan Darat"])
+    ws.append([None, report_title])
+    ws.append([None, "CARA BAYAR : BPJS / JKN"])
+    ws.append([None, instalasi_text])
+    ws.append([None, "PERIODE 1 DESEMBER 2026"])
+    ws.append([
+        None,
+        "No.",
+        "No. RM",
+        "NOPEN",
+        "Nama Pasien",
+        "JK",
+        "Tgl Lahir/Umur",
+        "Status",
+        "Tgl Reg",
+        "Unit Pelayanan",
+        "Cara Bayar",
+        "Nomor Kartu",
+        "SEP RJ/RD",
+        "SEP RI",
+        "Nopen RI",
+        "Dokter",
+        "Tgl Keluar",
+        "Ruang Akhir",
+        "LOS",
+        "Status",
+        "Tarif RS",
+        "Tarif INACBG",
+        "Kode INACBG",
+        "Nama INACBG",
+        "Diagnosa / ICD 10",
+        "Prosedure / ICD 9CM",
+        "User Daftar",
+        None,
+        "Petugas Coding",
+    ])
+    for item in rows_data or []:
+        ws.append([])  # Blank spacer row as emitted by SIMGOS JasperReports
+        ws.append(item)
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def test_simgos_kunjungan_import_and_monitoring_status(client: TestClient):
+    from app.database import SessionLocal
+    from app.models import (
+        DocumentMatch,
+        EklaimClaim,
+        MedicalRecordCheck,
+        UploadBatch,
+        ValidationResult,
+        VclaimVisit,
+    )
+
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+    per = "2027-08"
+
+    sep_belum = "0290R0270827V900001"
+    sep_koding = "0290R0270827V900002"
+    sep_eklaim = "0290R0270827V900003"
+    sep_vclaim = "0290R0270827V900004"
+
+    simgos_bytes = _build_simgos_kunjungan_ooxml(
+        rows_data=[
+            [
+                None, 1.0, 30480.0, "2708010001", "NURUL BAITI, NY", "P",
+                "07-07-1972 (54 Th)", "Lama", "01-08-2027 06:53:16",
+                "Instalasi Rehab Medik", "BPJS / JKN", "0000123352637",
+                sep_belum, None, None, "dr. RAMLAH, Sp.KFR",
+                "01-08-2027 08:04:21", "Instalasi Rehab Medik", None,
+                "Belum Grouping", 135000.0, None, None, None,
+                "Belum Koding", None, "USER1", None, None,
+            ],
+            [
+                None, 2.0, 31296.0, "2708010002", "ELLY SOPIAH, NY", "P",
+                "07-04-1960 (66 Th)", "Lama", "01-08-2027 06:54:26",
+                "Poli Saraf", "BPJS / JKN", "0000123703097",
+                sep_koding, None, None, "dr. SARAF",
+                "01-08-2027 08:06:25", "Poli Saraf", None,
+                "Belum Grouping", 195000.0, None, None, None,
+                "G54.2-[Cervical root disorders()]", "93.34-[Diathermy]", "USER1", None, "CODER",
+            ],
+            [
+                None, 3.0, 61965.0, "2708010003", "HANIAH, NY", "P",
+                "17-01-1964 (62 Th)", "Lama", "01-08-2027 06:55:18",
+                "Poli Jantung", "BPJS / JKN", "0000123530062",
+                sep_eklaim, None, None, "dr. JANTUNG",
+                "01-08-2027 08:38:12", "Poli Jantung", None,
+                "Belum Grouping", 250000.0, None, None, None,
+                "I10-[Essential hypertension()]", None, "USER1", None, "CODER",
+            ],
+            [
+                None, 4.0, 115676.0, "2708010004", "BUDI SANTOSO, TN", "L",
+                "28-05-1990 (37 Th)", "Baru", "01-08-2027 07:10:00",
+                "Poli Penyakit Dalam", "BPJS / JKN", "0000122693962",
+                sep_vclaim, None, None, "dr. DALAM",
+                "01-08-2027 09:00:00", "Poli Penyakit Dalam", None,
+                "Belum Grouping", 160000.0, None, None, None,
+                "E11.9-[Type 2 diabetes()]", None, "USER1", None, "CODER",
+            ],
+        ]
+    )
+
+    try:
+        # 1. Auto-detect SIMGOS OOXML saved with .xls extension
+        up = client.post(
+            "/uploads",
+            data={"periode": per, "source_system": "auto", "auto_process": "false"},
+            files={"files": ("1797557457.xls", simgos_bytes, "application/vnd.ms-excel")},
+            headers=headers,
+        )
+        assert up.status_code == 200, up.text
+        batch = up.json()["uploaded"][0]
+        assert batch["source_system"] == "vclaim"
+
+        # 2. Preview mapping detects SIMGOS format and exact columns (no false pcare_diagnosa)
+        prev = client.post(
+            f"/vclaim/preview-mapping/{batch['id']}",
+            json={"password": ""},
+            headers=headers,
+        )
+        assert prev.status_code == 200, prev.text
+        p_body = prev.json()
+        assert p_body["source_format"] == "simgos"
+        assert p_body["default_jenis_pelayanan"] == "Rawat Jalan"
+        assert p_body["total_rows"] == 4
+        det = p_body["detected_mapping"]
+        assert det["no_sep"] == "SEP RJ/RD"
+        assert det["no_kartu"] == "Nomor Kartu"
+        assert det["no_rm"] == "No. RM"
+        assert det["nama_pasien"] == "Nama Pasien"
+        assert det["tgl_sep"] == "Tgl Reg"
+        assert det["poli_tujuan"] == "Unit Pelayanan"
+        assert det["status_klaim"] == "Status Grouping"
+        assert "pcare_diagnosa" not in det
+
+        # 3. Confirm import
+        imp = client.post(
+            "/vclaim/import",
+            json={"batch_id": batch["id"], "column_mapping": det},
+            headers=headers,
+        )
+        assert imp.status_code == 200, imp.text
+        assert imp.json()["success_rows"] == 4
+        assert imp.json()["error_rows"] == 0
+
+        # Initially all 4 SIMGOS visits must be Belum Terkoding
+        res0 = client.get(f"/vclaim/visits?periode={per}", headers=headers)
+        assert res0.status_code == 200, res0.text
+        b0 = res0.json()
+        assert b0["summary"] == {
+            "total": 4,
+            "terkirim": 0,
+            "terkoding": 0,
+            "belum_terkoding": 4,
+        }
+        by_sep0 = {it["no_sep"]: it for it in b0["items"]}
+        assert by_sep0[sep_belum]["no_rm"] == "30480"
+        assert by_sep0[sep_belum]["no_kartu"] == "0000123352637"
+        assert by_sep0[sep_belum]["jenis_pelayanan"] == "Rawat Jalan"
+        assert by_sep0[sep_belum]["tgl_sep"] == "2027-08-01"
+        assert by_sep0[sep_belum]["poli_tujuan"] == "Instalasi Rehab Medik"
+        assert by_sep0[sep_belum]["diagnosa_awal"] == ""
+        assert by_sep0[sep_belum]["status_monitoring"] == "belum_terkoding"
+        assert by_sep0[sep_koding]["diagnosa_awal"] == "G54.2"
+
+        # 4. Seed Koding (MedicalRecordCheck) for sep_koding & sep_eklaim, and E-Klaim for sep_eklaim
+        db = SessionLocal()
+        try:
+            fac_id = db.query(VclaimVisit.facility_id).filter(VclaimVisit.no_sep == sep_belum).scalar()
+            db.add(
+                MedicalRecordCheck(
+                    facility_id=fac_id,
+                    periode=per,
+                    no_sep=sep_koding,
+                    no_rm="31296",
+                    nama_pasien="ELLY SOPIAH, NY",
+                    status="Lengkap",
+                    anamnesis_ok=True,
+                    pemeriksaan_fisik_ok=True,
+                    diagnosis_ok=True,
+                    rencana_terapi_ok=True,
+                )
+            )
+            db.add(
+                MedicalRecordCheck(
+                    facility_id=fac_id,
+                    periode=per,
+                    no_sep=sep_eklaim,
+                    no_rm="61965",
+                    nama_pasien="HANIAH, NY",
+                    status="Lengkap",
+                    anamnesis_ok=True,
+                    pemeriksaan_fisik_ok=True,
+                    diagnosis_ok=True,
+                    rencana_terapi_ok=True,
+                )
+            )
+            db.add(
+                EklaimClaim(
+                    facility_id=fac_id,
+                    periode=per,
+                    no_sep=sep_eklaim,
+                    no_kartu="0000123530062",
+                    no_rm="61965",
+                    nama_pasien="HANIAH, NY",
+                    tgl_masuk="2027-08-01",
+                    tgl_pulang="2027-08-01",
+                    jenis_rawat="RJ",
+                    icd10_utama="I10",
+                )
+            )
+            db.commit()
+        finally:
+            db.close()
+
+        # 5. Import native V-Claim CSV for sep_vclaim with masked fields -> must flip to Terkirim
+        #    while preserving SIMGOS's unmasked nama_pasien, no_kartu, and poli_tujuan!
+        native_vc_csv = (
+            "NMR,NOSEP,TGLSEP,RIRJ,NOKARTU,MR,NAMAPESERTA,DIAGNOSA,POLI\n"
+            f"1,{sep_vclaim},2027-08-01,RJ,000012***3962,,BU** SA******,E11.9,\n"
+        ).encode("utf-8")
+        up_vc = client.post(
+            "/uploads",
+            data={"periode": per, "source_system": "vclaim", "auto_process": "true"},
+            files={"files": ("vclaim_terkirim.csv", native_vc_csv, "text/csv")},
+            headers=headers,
+        )
+        assert up_vc.status_code == 200, up_vc.text
+
+        # Check monitoring summary and statuses across all 4 SEPs
+        res1 = client.get(f"/vclaim/visits?periode={per}", headers=headers)
+        assert res1.status_code == 200, res1.text
+        b1 = res1.json()
+        assert b1["summary"] == {
+            "total": 4,
+            "terkirim": 2,
+            "terkoding": 1,
+            "belum_terkoding": 1,
+        }
+        by_sep1 = {it["no_sep"]: it for it in b1["items"]}
+        assert by_sep1[sep_belum]["status_monitoring"] == "belum_terkoding"
+        assert by_sep1[sep_koding]["status_monitoring"] == "terkoding"
+        assert by_sep1[sep_koding]["status_monitoring_label"] == "Terkoding"
+        assert by_sep1[sep_eklaim]["status_monitoring"] == "terkirim"
+        assert by_sep1[sep_eklaim]["status_monitoring_sumber"] == "E-Klaim"
+        assert by_sep1[sep_vclaim]["status_monitoring"] == "terkirim"
+        assert by_sep1[sep_vclaim]["status_monitoring_sumber"] == "V-Claim"
+        assert by_sep1[sep_vclaim]["nama_pasien"] == "BUDI SANTOSO, TN"
+        assert by_sep1[sep_vclaim]["no_kartu"] == "0000122693962"
+        assert by_sep1[sep_vclaim]["poli_tujuan"] == "Poli Penyakit Dalam"
+        assert by_sep1[sep_vclaim]["sumber_import"] == "simgos+vclaim"
+
+        # 6. Status filters return exact subsets while keeping summary intact
+        for st_val, expected_sep in [
+            ("terkirim", {sep_eklaim, sep_vclaim}),
+            ("terkoding", {sep_koding}),
+            ("belum_terkoding", {sep_belum}),
+        ]:
+            r_f = client.get(
+                f"/vclaim/visits?periode={per}&status_monitoring={st_val}",
+                headers=headers,
+            )
+            assert r_f.status_code == 200, r_f.text
+            bf = r_f.json()
+            assert {it["no_sep"] for it in bf["items"]} == expected_sep
+            assert bf["total"] == len(expected_sep)
+            assert bf["summary"]["total"] == 4
+
+        # 7. Re-uploading SIMGOS Kunjungan must preserve _from_vclaim Terkirim status on sep_vclaim
+        up_re = client.post(
+            "/uploads",
+            data={"periode": per, "source_system": "auto", "auto_process": "true"},
+            files={"files": ("1797557457_reupload.xls", simgos_bytes, "application/vnd.ms-excel")},
+            headers=headers,
+        )
+        assert up_re.status_code == 200, up_re.text
+        res2 = client.get(f"/vclaim/visits?periode={per}&search={sep_vclaim}", headers=headers)
+        assert res2.status_code == 200, res2.text
+        assert res2.json()["items"][0]["status_monitoring"] == "terkirim"
+    finally:
+        db = SessionLocal()
+        try:
+            for model in (
+                ValidationResult,
+                DocumentMatch,
+                VclaimVisit,
+                MedicalRecordCheck,
+                EklaimClaim,
+                UploadBatch,
+            ):
+                db.query(model).filter(model.periode == per).delete(synchronize_session=False)
+            db.commit()
+        finally:
+            db.close()
+
+
+def test_icd10_leadterm_im_guard_and_2poli_isolation():
+    from app.services.ai_coder import _resolve_icd10_from_leadterm
+    from app.services.coding_helper import (
+        apply_dorsopathy_site_code,
+        split_dental_fdi_notation,
+        suggest_icd10_for_text,
+    )
+    from app.services.icd10 import get_icd10_service
+    from app.services.icd_dictionary import suggest_from_icd_refs
+
+    # Adversarial IM & Standard dictionary containing the exact colliding IM titles
+    # that previously hijacked ITB syndrome, Joint stiffness, MGD, SPD, OA shoulder, AR Moderate, and fractures.
+    adversarial_refs = [
+        {"kode": "Q87.05", "deskripsi": "Robin's syndrome", "is_im": True},
+        {"kode": "K07.64", "deskripsi": "Stiffness of TM joint, not elsewhere classified", "is_im": True},
+        {"kode": "K07.60", "deskripsi": "TM joint-pain-dysfunction [Costen's] syndrome", "is_im": True},
+        {"kode": "N50.7", "deskripsi": "Ejaculatory dysfunction", "is_im": True},
+        {"kode": "E66.21", "deskripsi": "Sleep related hypoxemia disorder", "is_im": True},
+        {"kode": "S02.64", "deskripsi": "Fracture of ramus", "is_im": True},
+        {"kode": "Q68.85", "deskripsi": "Congenital dislocation of shoulder", "is_im": True},
+        {"kode": "H90.00", "deskripsi": "Conductive hearing loss, bilateral, moderate-severe", "is_im": True},
+        {"kode": "K00.46", "deskripsi": "Turner's tooth", "is_im": True},
+        {"kode": "M76.3", "deskripsi": "Iliotibial band syndrome", "is_im": False},
+        {"kode": "M25.6", "deskripsi": "Stiffness of joint, not elsewhere classified", "is_im": False},
+        {"kode": "H02.8", "deskripsi": "Other specified disorders of eyelid", "is_im": False},
+        {"kode": "F88", "deskripsi": "Other disorders of psychological development", "is_im": False},
+        {"kode": "S32.00", "deskripsi": "Fracture of lumbar vertebra, compression type", "is_im": True},
+        {"kode": "S22.00", "deskripsi": "Fracture of thoracic vertebra, compression type", "is_im": True},
+    ]
+
+    # 1. Single generic lead terms must never match arbitrary IM entries
+    for generic_word in ("Syndrome", "Dysfunction", "Disorder", "Fracture", "Stiffness", "Spasm", "Pain"):
+        assert suggest_from_icd_refs(generic_word, adversarial_refs, limit=3) == []
+
+    # 2. Local rules + IM override guard must never cross-chapter hijack into K07.64/Q87.05/N50.7/E66.21/Q68.85/H90.00
+    assert suggest_icd10_for_text("ITB syndrome Sinistra", extra_refs=adversarial_refs)[0]["kode"] == "M76.3"
+    assert suggest_icd10_for_text("Joint stiffness Knee", extra_refs=adversarial_refs)[0]["kode"] == "M25.6"
+    assert suggest_icd10_for_text("joint stiffness", extra_refs=adversarial_refs)[0]["kode"] == "M25.6"
+    assert suggest_icd10_for_text("oDS meibomian gland dysfunction", extra_refs=adversarial_refs)[0]["kode"] == "H02.8"
+    assert suggest_icd10_for_text("Sensory processing Disorder", extra_refs=adversarial_refs)[0]["kode"] == "F88"
+    assert suggest_icd10_for_text("OA shoulder", extra_refs=adversarial_refs)[0]["kode"] == "M19.9"
+    assert suggest_icd10_for_text("HEMIPARESIS DEXTRA", extra_refs=adversarial_refs)[0]["kode"] == "G81.9"
+    assert suggest_icd10_for_text("Myalgia rhomboid", extra_refs=adversarial_refs)[0]["kode"] == "M79.1"
+    assert suggest_icd10_for_text("pes anserines tenditis Sin", extra_refs=adversarial_refs)[0]["kode"] == "M76.8"
+
+    # 3. WHO Vol.3 search_index must respect lead_term and never jump into unstated traumatic/unrelated branches
+    svc = get_icd10_service()
+    assert svc.search_index("Spondylolisthesis", ["lumbar"])[0]["kode"] == "M43.1"
+    assert svc.search_index("Hemiparesis", ["right"])[0]["kode"] == "G81.9"
+    assert svc.search_index("Hemiparesis", ["left"])[0]["kode"] == "G81.9"
+    assert svc.search_index("Myalgia", ["rhomboid"])[0]["kode"] == "M79.1"
+    assert svc.search_index("Spasm", ["muscle"])[0]["kode"] == "R25.2"
+    assert svc.search_index("Syndrome", ["iliotibial", "band", "left"])[0]["kode"] == "M76.3"
+
+    # 4. _resolve_icd10_from_leadterm resolves all reported cases + compression fractures accurately
+    assert _resolve_icd10_from_leadterm(
+        "ITB syndrome Sinistra", "Syndrome", ["iliotibial", "band", "left"], "Iliotibial band syndrome, left",
+        icd10_refs=adversarial_refs,
+    )[0] == "M76.3"
+    assert _resolve_icd10_from_leadterm(
+        "Joint stiffness Knee", "Stiffness", ["joint", "knee"], "Stiffness of knee joint",
+        icd10_refs=adversarial_refs,
+    )[0] == "M25.6"
+    assert _resolve_icd10_from_leadterm(
+        "oDS meibomian gland dysfunction", "Dysfunction", ["meibomian", "gland"], "Meibomian gland dysfunction",
+        icd10_refs=adversarial_refs,
+    )[0] == "H02.8"
+    assert _resolve_icd10_from_leadterm(
+        "Sensory processing Disorder", "Disorder", ["sensory", "processing"], "Sensory processing disorder",
+        icd10_refs=adversarial_refs,
+    )[0] == "F88"
+    assert _resolve_icd10_from_leadterm(
+        "SPONDYLOLISTESIS LUMBAL", "Spondylolisthesis", ["lumbar"], "Lumbar spondylolisthesis",
+        icd10_refs=adversarial_refs, ai_kode="M43.16",
+    )[0] == "M43.16"
+    assert _resolve_icd10_from_leadterm(
+        "fraktur kompresi lumbal", "Fracture", ["compression", "lumbar", "spine"], "Compression fracture of lumbar spine",
+        icd10_refs=adversarial_refs, ai_kode="S32.00",
+    )[0] == "S32.00"
+    assert _resolve_icd10_from_leadterm(
+        "Post ORIF R Forearm", "Fracture", ["forearm", "right"], "Fracture of right forearm, status post ORIF",
+        icd10_refs=adversarial_refs, ai_kode="S52.9",
+    )[0] == "S52.9"
+    assert _resolve_icd10_from_leadterm(
+        "AR Moderate", "Regurgitation", ["aortic", "moderate"], "Moderate aortic regurgitation",
+        icd10_refs=adversarial_refs, ai_kode="I35.1",
+    )[0] == "I35.1"
+
+    # 5. Multi-poli guards: LBP (M54.5) must never absorb Cervical region (2) from another poli,
+    #    body weight "BB 36 kg" must never be misread as dental FDI tooth 36, and eye prefix "oDS" must not split.
+    from app.services.coding_helper import split_merged_diagnosa
+
+    assert apply_dorsopathy_site_code("M54.5", "LBP Cervical radikulopati") is None
+    assert apply_dorsopathy_site_code("M54.5", "LBP lumbal")[0] == "M54.56"
+    _, fdi_from_vitals = split_dental_fdi_notation("BB 36 kg, TB 120 cm, TD 110/70")
+    assert fdi_from_vitals == []
+    _, fdi_from_dental = split_dental_fdi_notation("KG26 Impaksi 38")
+    assert fdi_from_dental == ["26", "38"]
+    assert split_merged_diagnosa("oDS meibomian gland dysfunction") == "ODS meibomian gland dysfunction"
+    assert suggest_icd10_for_text("ggn Fine motor", extra_refs=adversarial_refs)[0]["kode"] == "F82"
+
+
+def test_anti_merge_diagnosa_split_and_2poli_preservation(client: TestClient):
+    """Ensure glued/space-separated/multi-code diagnoses split cleanly, PH+CHF never falsely becomes I11.0,
+    and 2-poli Konsul SEPs never drop their second clinic's diagnosis."""
+    from app.database import SessionLocal
+    from app.models import MedicalRecordCheck
+    from app.services.ai_coder import (
+        _post_split_merged_icd10_items,
+        validate_upload_batch_with_who,
+    )
+    from app.services.coding_helper import build_koding_entry, split_merged_diagnosa
+    from app.services.icd10 import get_icd10_service
+
+    # 1. Glued, space-separated, and explicit multi-code split patterns
+    assert split_merged_diagnosa("GBRESPD") == "GBRE ; SPD"
+    assert split_merged_diagnosa("GBESPD") == "GBE ; SPD"
+    assert (
+        split_merged_diagnosa("Cervical radikulopatign fungsi tangan kanan")
+        == "Cervical radikulopati ; gn fungsi tangan kanan"
+    )
+    assert (
+        split_merged_diagnosa("cervicalgia Shoulder pain dektrapolineuropati; LBP; HT")
+        == "cervicalgia ; Shoulder pain dektra ; polineuropati ; LBP ; HT"
+    )
+    assert (
+        split_merged_diagnosa("MTPS upperback DxMyogenic LBP")
+        == "MTPS upperback Dx ; Myogenic LBP"
+    )
+    assert split_merged_diagnosa("DxMyogenic LBP") == "Myogenic LBP"
+    assert split_merged_diagnosa("dektrapolineuropati") == "polineuropati"
+    assert split_merged_diagnosa("TONGUE TIE GG OROMOTORFEEDING PROBLEM") == "TONGUE TIE ; GG OROMOTOR ; FEEDING PROBLEM"
+    assert split_merged_diagnosa("dermatitisgangguan artikulasi") == "dermatitis ; gangguan artikulasi"
+    assert split_merged_diagnosa("asma persisten beratdispepsia") == "asma persisten berat ; dispepsia"
+    assert split_merged_diagnosa("pneumoniaobs cough e.c alergi") == "pneumonia ; obs cough e.c alergi"
+    assert (
+        split_merged_diagnosa("MIGRAIN TYPE HEADACHE HYPERCHOLESTEROLEMIA")
+        == "MIGRAIN TYPE HEADACHE ; HYPERCHOLESTEROLEMIA"
+    )
+    assert split_merged_diagnosa("epilepsi gangguan mental organik") == "epilepsi ; gangguan mental organik"
+    assert split_merged_diagnosa("LBP Osteoporosis; RA") == "LBP ; Osteoporosis ; RA"
+    assert split_merged_diagnosa("LBP skoliosis") == "LBP ; skoliosis"
+    assert split_merged_diagnosa("LBP dispepsia") == "LBP ; dispepsia"
+    assert split_merged_diagnosa("Tantrum obs ADHD") == "Tantrum ; obs ADHD"
+    assert (
+        split_merged_diagnosa("LBP; Fr. kompresi Lumbal L1,2,3 dan 5Osteoporosis")
+        == "LBP ; Fr. kompresi Lumbal L1,2,3 dan 5 ; Osteoporosis"
+    )
+    assert split_merged_diagnosa("SNHEPILEPSI; HIPERTENSI") == "SNH ; EPILEPSI ; HIPERTENSI"
+    assert (
+        split_merged_diagnosa("I50.0 (Gagal Jantung), I10, E87.6 (Hipokalemia)")
+        == "I50.0 (Gagal Jantung) ; I10 ; E87.6 (Hipokalemia)"
+    )
+    # Must preserve single diagnoses & dagger-asterisk phrases
+    assert split_merged_diagnosa("PRURITUS, OBS ESO OAT") == "PRURITUS, OBS ESO OAT"
+    assert split_merged_diagnosa("LBP radikulopati") == "LBP radikulopati"
+    assert split_merged_diagnosa("Polineuropati DM") == "Polineuropati DM"
+    assert split_merged_diagnosa("Hearing loss, unspecified") == "Hearing loss, unspecified"
+
+    # 2. _post_split_merged_icd10_items must expand comma-joined multi-code outputs into separate items
+    expanded = _post_split_merged_icd10_items(
+        [{"nama": "LBP dispepsia", "kode": "M54.5, K30", "deskripsi": ""}],
+        is_rehab_or_pediatric=False,
+    )
+    assert [(it["nama"], it["kode"]) for it in expanded] == [("LBP", "M54.5"), ("dispepsia", "K30")]
+
+    # 3. WHO Vol.1 check_combination_rules must NOT combine CHF (I50.0) + Pulmonary Hypertension (I27.0) into I11.0
+    who_svc = get_icd10_service()
+    chf_ph_res = who_svc.suggest_batch([
+        {"diagnosis_text": "Gagal Jantung Kongestif (CHF)", "code": "I50.0"},
+        {"diagnosis_text": "Hipertensi Pulmonal Berat (PH severe)", "code": "I27.0"},
+    ])
+    assert not any(cb.get("kode_gabungan", "").startswith("I11") for cb in chf_ph_res.get("saran_kode_gabungan") or [])
+
+    # 4. End-to-end validate_upload_batch_with_who on merged rows, false I11.0 combo, and 2-poli Konsul ASD/atipikal
+    db = SessionLocal()
+    test_seps = [
+        "0290R0271226V99801",
+        "0290R0271226V99802",
+        "0290R0271226V99803",
+        "0290R0271226V99804",
+    ]
+    try:
+        db.query(MedicalRecordCheck).filter(MedicalRecordCheck.no_sep.in_(test_seps)).delete(synchronize_session=False)
+        db.commit()
+
+        mr_spd = MedicalRecordCheck(
+            facility_id=1,
+            periode="2026-12",
+            no_sep="0290R0271226V99801",
+            nama_pasien="UJI GBRESPD",
+            status="Lengkap",
+            extracted_metadata={
+                "poli_pdf": "Instalasi Rehab Medik",
+                "pengkajian_medis": {"poli": "Instalasi Rehab Medik", "diagnosis_a": "GBRESPD"},
+                "koding_override": {
+                    "diagnosa_rows": [
+                        {"poli": "Instalasi Rehab Medik", "diagnosa": "GBRESPD", "icd10": "F80.2", "sumber": "ai"},
+                    ],
+                    "tindakan_rows": [],
+                },
+            },
+        )
+        mr_radik = MedicalRecordCheck(
+            facility_id=1,
+            periode="2026-12",
+            no_sep="0290R0271226V99802",
+            nama_pasien="UJI RADIKULOPATI GLUED",
+            status="Lengkap",
+            extracted_metadata={
+                "poli_pdf": "Instalasi Rehab Medik",
+                "pengkajian_medis": {
+                    "poli": "Instalasi Rehab Medik",
+                    "diagnosis_a": "Cervical radikulopatign fungsi tangan kanan; Fr. kompresi Lumbal L1,2,3 dan 5Osteoporosis",
+                },
+                "koding_override": {
+                    "diagnosa_rows": [
+                        {"poli": "Instalasi Rehab Medik", "diagnosa": "Cervical radikulopatign fungsi tangan kanan", "icd10": "M54.12", "sumber": "ai"},
+                        {"poli": "Instalasi Rehab Medik", "diagnosa": "Fr. kompresi Lumbal L1,2,3 dan 5 Osteoporosis", "icd10": "M80.9", "sumber": "ai"},
+                    ],
+                    "tindakan_rows": [],
+                },
+            },
+        )
+        mr_ph = MedicalRecordCheck(
+            facility_id=1,
+            periode="2026-12",
+            no_sep="0290R0271226V99803",
+            nama_pasien="UJI CHF PH",
+            status="Lengkap",
+            extracted_metadata={
+                "poli_pdf": "Poli Paru",
+                "pengkajian_medis": {"poli": "Poli Paru", "diagnosis_a": "CHF; PH severe"},
+                "koding_override": {
+                    "diagnosa_rows": [
+                        {
+                            "poli": "Poli Paru",
+                            "diagnosa": "Gagal Jantung Kongestif (CHF) ; Hipertensi Pulmonal Berat (PH severe)",
+                            "icd10": "I11.0",
+                            "sumber": "ai",
+                            "icd10_replaced_by_db": True,
+                        },
+                        {
+                            "poli": "Poli Paru",
+                            "diagnosa": "J46 (Status asthmaticus)",
+                            "icd10": "J46, J45.9",
+                            "sumber": "ai",
+                        },
+                    ],
+                    "tindakan_rows": [],
+                },
+            },
+        )
+        mr_2poli = MedicalRecordCheck(
+            facility_id=1,
+            periode="2026-12",
+            no_sep="0290R0271226V99804",
+            nama_pasien="UJI 2 POLI ASD",
+            status="Lengkap",
+            extracted_metadata={
+                "poli_pdf": "Instalasi Rehab Medik",
+                "pengkajian_medis_list": [
+                    {"poli": "Instalasi Rehab Medik", "diagnosis_a": "ASD"},
+                    {"poli": "Poli Jiwa", "diagnosis_a": "gangguan autisme atipikal"},
+                ],
+                "koding_override": {
+                    "diagnosa_rows": [
+                        {"poli": "Instalasi Rehab Medik", "diagnosa": "ASD", "icd10": "F84.0", "sumber": "ai"},
+                        {"poli": "Poli Jiwa", "diagnosa": "gangguan autisme atipikal", "icd10": "F84.1", "sumber": "ai"},
+                    ],
+                    "tindakan_rows": [],
+                },
+            },
+        )
+        db.add_all([mr_spd, mr_radik, mr_ph, mr_2poli])
+        db.commit()
+
+        validate_upload_batch_with_who(
+            db,
+            facility_id=1,
+            upload_batch_id=None,
+            records_override=[mr_spd, mr_radik, mr_ph, mr_2poli],
+        )
+        db.commit()
+
+        e_spd = build_koding_entry(mr_spd, include_db_saran=False)
+        assert [(d["diagnosa"], d["icd10"]) for d in e_spd["diagnosa_rows"]] == [
+            ("GBRE", "F80.2"),
+            ("SPD", "F88"),
+        ]
+
+        e_radik = build_koding_entry(mr_radik, include_db_saran=False)
+        assert [(d["diagnosa"], d["icd10"]) for d in e_radik["diagnosa_rows"]] == [
+            ("Cervical radikulopati", "M54.12"),
+            ("gn fungsi tangan kanan", "R29.8"),
+            ("Fr. kompresi Lumbal L1,2,3 dan 5", "S32.00"),
+            ("Osteoporosis", "M81.9"),
+        ]
+
+        e_ph = build_koding_entry(mr_ph, include_db_saran=False)
+        assert [(d["diagnosa"], d["icd10"]) for d in e_ph["diagnosa_rows"]] == [
+            ("Gagal Jantung Kongestif (CHF)", "I50.0"),
+            ("Hipertensi Pulmonal Berat (PH severe)", "I27.0"),
+            ("J46 (Status asthmaticus)", "J46"),
+        ]
+
+        e_2poli = build_koding_entry(mr_2poli, include_db_saran=False)
+        assert [(d["poli"], d["diagnosa"], d["icd10"]) for d in e_2poli["diagnosa_rows"]] == [
+            ("Instalasi Rehab Medik", "ASD", "F84.0"),
+            ("Poli Jiwa", "gangguan autisme atipikal", "F84.1"),
+        ]
+    finally:
+        db.query(MedicalRecordCheck).filter(MedicalRecordCheck.no_sep.in_(test_seps)).delete(synchronize_session=False)
+        db.commit()
+        db.close()
+
+
+
 
 
 

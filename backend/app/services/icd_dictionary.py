@@ -328,11 +328,44 @@ def save_icd_references(
     }
 
 
+_SHORT_CLINICAL_TOKENS = {
+    "tm", "oa", "ar", "tb", "dm", "ht", "be", "ph", "hf", "id", "ds",
+    "ca", "gi", "gu", "iv", "mi", "pe", "ra", "ms", "cp", "hd", "ok",
+}
+
+_REF_STOPWORDS = {
+    "and", "the", "with", "without", "unspecified", "other", "not",
+    "elsewhere", "classified", "nec", "nos", "dan", "dengan", "tanpa",
+    "of", "in", "to", "for", "due", "on", "at", "by", "or",
+}
+
+_GENERIC_SINGLE_REF_TOKENS = {
+    "syndrome", "disorder", "disorders", "dysfunction", "disease", "diseases",
+    "pain", "fracture", "stiffness", "spasm", "infection", "inflammation",
+    "impairment", "delay", "tooth", "teeth", "injury", "lesion", "mass",
+    "tumor", "tumour", "weakness", "atrophy", "deficiency", "abnormal",
+    "abnormality", "condition", "chronic", "acute", "mild", "moderate",
+    "severe", "left", "right", "bilateral", "shoulder", "knee", "hip",
+    "spine", "lumbar", "cervical", "thoracic", "joint", "muscle", "gland",
+    "syndrome", "finding", "findings", "symptom", "symptoms",
+}
+
+_QUALIFIER_MISMATCH_TOKENS = {
+    "tm", "temporomandibular", "congenital", "epidemic", "anal", "ejaculatory",
+    "hypoxemia", "hypoxaemia", "robin", "turner", "moebius", "alagille",
+    "neonatal", "newborn", "maternal", "pregnancy", "puerperium", "ramus",
+    "mandible", "mandibular", "traumatic", "hearing", "deafness", "prepuce",
+    "gingival", "scrotal", "penile", "vulva", "vaginal", "sexual", "erectile",
+    "male", "female", "syphilitic", "tuberculous", "psychogenic", "hysterical",
+    "hereditary", "familial", "bornholm", "costen",
+}
+
+
 def _tokenize(text: str) -> List[str]:
     return [
         t
         for t in re.findall(r"[a-z0-9]+", (text or "").lower())
-        if len(t) >= 3 and t not in {"and", "the", "with", "without", "unspecified", "other", "dan", "dengan", "tanpa"}
+        if (len(t) >= 3 or t in _SHORT_CLINICAL_TOKENS) and t not in _REF_STOPWORDS
     ]
 
 
@@ -347,6 +380,9 @@ def suggest_from_icd_refs(
     q_tokens = set(_tokenize(q_clean))
     if not q_tokens:
         return []
+    # Never let a single generic clinical word match an arbitrary dictionary title
+    if len(q_tokens) == 1 and next(iter(q_tokens)) in _GENERIC_SINGLE_REF_TOKENS:
+        return []
 
     scored: List[Tuple[float, Dict[str, Any]]] = []
     for ref in extra_refs:
@@ -355,22 +391,47 @@ def suggest_from_icd_refs(
         if not desc_low:
             continue
         if q_clean == desc_low:
-            score = 100.0 + (5.0 if ref.get("is_im") else 0.0)
-            scored.append((score, ref))
-            continue
-        if len(q_clean) >= 5 and q_clean in desc_low:
-            score = 50.0 + len(q_clean) / max(len(desc_low), 1) + (5.0 if ref.get("is_im") else 0.0)
+            score = 100.0 + (1.0 if ref.get("is_im") else 0.0)
             scored.append((score, ref))
             continue
         ref_tokens = set(_tokenize(desc_low))
         if not ref_tokens:
             continue
+        # Block matches where target title specifies a major clinical qualifier not present in query
+        # (e.g. "Joint stiffness Knee" must NEVER match "Stiffness of TM joint",
+        #  "Myalgia" must NEVER match "Epidemic myalgia", "OA shoulder" must NEVER match "Congenital dislocation of shoulder")
+        extra_ref_tokens = ref_tokens - q_tokens
+        mismatched_quals = extra_ref_tokens & _QUALIFIER_MISMATCH_TOKENS
+        if mismatched_quals:
+            # Allow "maternal"/"pregnancy" when query already names obstetric/uterine anatomy (e.g. "uterine scar post surgery")
+            if mismatched_quals <= {"maternal", "pregnancy", "puerperium"} and (
+                q_tokens & {"uterine", "uterus", "obstetric", "postpartum", "gravida", "gestational", "placenta", "fetal", "fetus", "caesarean", "cesarean", "sectio", "sc"}
+            ):
+                pass
+            else:
+                continue
+
+        if len(q_clean) >= 5 and q_clean in desc_low:
+            precision_sub = len(q_tokens & ref_tokens) / max(len(ref_tokens), 1)
+            if precision_sub >= 0.40:
+                score = 50.0 + 10.0 * precision_sub + len(q_clean) / max(len(desc_low), 1) + (0.5 if ref.get("is_im") else 0.0)
+                scored.append((score, ref))
+            continue
+
         overlap = q_tokens & ref_tokens
         if not overlap:
             continue
-        ratio = len(overlap) / len(q_tokens)
-        if ratio >= 0.5 and (len(overlap) >= 2 or len(q_tokens) == 1):
-            score = ratio * 10.0 + len(overlap) + (3.5 if ref.get("is_im") else 0.0)
+        recall = len(overlap) / len(q_tokens)
+        precision = len(overlap) / len(ref_tokens)
+        f1 = (2.0 * recall * precision) / max(recall + precision, 1e-9)
+        min_prec = 0.40 if len(overlap) >= 3 else 0.45
+        if (
+            recall >= 0.5
+            and precision >= min_prec
+            and f1 >= 0.52
+            and (len(overlap) >= 2 or (len(q_tokens) == 1 and precision >= 0.65))
+        ):
+            score = f1 * 12.0 + recall * 3.0 + len(overlap) * 0.5 + (0.35 if ref.get("is_im") else 0.0)
             scored.append((score, ref))
 
     scored.sort(key=lambda x: x[0], reverse=True)

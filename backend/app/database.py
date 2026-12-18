@@ -74,6 +74,7 @@ def ensure_schema_columns(target_engine=engine) -> None:
             "CREATE INDEX IF NOT EXISTS ix_eklaim_fac_sep ON eklaim_claim (facility_id, no_sep)",
             "CREATE INDEX IF NOT EXISTS ix_vclaim_fac_per ON vclaim_visit (facility_id, periode)",
             "CREATE INDEX IF NOT EXISTS ix_vclaim_fac_sep ON vclaim_visit (facility_id, no_sep)",
+            "CREATE INDEX IF NOT EXISTS ix_vclaim_fac_tgl ON vclaim_visit (facility_id, tgl_sep)",
             "CREATE INDEX IF NOT EXISTS ix_valres_fac_kat_per ON validation_result (facility_id, kategori, periode)",
             "CREATE INDEX IF NOT EXISTS ix_valres_fac_sep ON validation_result (facility_id, no_sep)",
             "CREATE INDEX IF NOT EXISTS ix_docmatch_fac_per ON document_match (facility_id, periode)",

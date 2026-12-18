@@ -11,6 +11,8 @@ import { Card } from "@/components/ui/Primitives";
 interface PreviewMappingRes {
   batch_id: number;
   filename: string;
+  source_format?: "simgos" | "vclaim" | string;
+  default_jenis_pelayanan?: string;
   columns: string[];
   canonical_fields: string[];
   detected_mapping: Record<string, string>;
@@ -141,11 +143,11 @@ export default function VclaimImportPage() {
     <div className="space-y-6">
       <div>
         <h1 className="text-xl font-bold text-slate-900 sm:text-2xl">
-          Import V-Claim (Excel / CSV)
+          Import Kunjungan SIMGOS / V-Claim (Excel / CSV)
         </h1>
         <p className="mt-1 text-sm text-slate-600">
-          Unggah file ekspor Data V-Claim Kunjungan (.xls / .xlsx / .csv), periksa pemetaan kolom
-          otomatis, dan lakukan koreksi manual sebelum impor final.
+          Unggah file ekspor Laporan Kunjungan SIMGOS maupun Data V-Claim (.xls / .xlsx / .csv),
+          periksa pemetaan kolom otomatis, lalu konfirmasi impor final.
         </p>
       </div>
 
@@ -172,7 +174,7 @@ export default function VclaimImportPage() {
                 htmlFor="vclaim-import-file"
                 className="block text-xs font-semibold uppercase text-slate-700"
               >
-                File Data V-Claim (.xls / .xlsx / .csv)
+                File Kunjungan SIMGOS / V-Claim (.xls / .xlsx / .csv)
               </label>
               <input
                 id="vclaim-import-file"
@@ -265,6 +267,16 @@ export default function VclaimImportPage() {
               {loading ? "Mengimpor..." : "Konfirmasi & Impor Data Kunjungan"}
             </button>
           </div>
+
+          {preview.source_format === "simgos" && (
+            <div className="rounded-lg border border-bpjs-100 bg-bpjs-50 px-3.5 py-2.5 text-xs text-bpjs-900">
+              <strong>Format Kunjungan SIMGOS terdeteksi otomatis.</strong> Baris judul laporan
+              dan baris kosong dilewati secara otomatis.
+              {preview.default_jenis_pelayanan
+                ? ` Layanan bawaan diambil dari judul laporan: ${preview.default_jenis_pelayanan}.`
+                : ""}
+            </div>
+          )}
 
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {preview.canonical_fields.map((field) => {

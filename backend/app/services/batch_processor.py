@@ -1129,6 +1129,100 @@ def process_upload_batch(
             db.commit()
 
             if visits:
+                incoming_seps = [v["no_sep"] for v in visits if v.get("no_sep")]
+                existing_by_sep: Dict[str, VclaimVisit] = {}
+                for i in range(0, len(incoming_seps), 500):
+                    chunk = incoming_seps[i : i + 500]
+                    for row_old in (
+                        db.query(VclaimVisit)
+                        .filter(
+                            VclaimVisit.facility_id == batch.facility_id,
+                            VclaimVisit.no_sep.in_(chunk),
+                        )
+                        .all()
+                    ):
+                        existing_by_sep[row_old.no_sep] = row_old
+                        db.expunge(row_old)
+
+                merged_visits: List[Dict[str, Any]] = []
+                for v in visits:
+                    old = existing_by_sep.get(v["no_sep"])
+                    if old is None:
+                        merged_visits.append(v)
+                        continue
+                    old_raw = old.raw_data if isinstance(old.raw_data, dict) else {}
+                    new_raw = v.get("raw_data") if isinstance(v.get("raw_data"), dict) else {}
+                    old_sumber = str(old_raw.get("_sumber_import") or "")
+                    new_sumber = str(new_raw.get("_sumber_import") or "")
+                    old_from_vclaim = bool(old_raw.get("_from_vclaim")) or (
+                        old_sumber != "simgos" and "NOSEP" in old_raw
+                    )
+                    new_from_vclaim = bool(new_raw.get("_from_vclaim"))
+                    old_was_simgos = old_sumber in {"simgos", "simgos+vclaim"}
+                    new_is_simgos = new_sumber == "simgos"
+
+                    mv = dict(v)
+                    if not new_is_simgos and old_was_simgos:
+                        # Native V-Claim uploaded after SIMGOS: keep unmasked SIMGOS fields
+                        # and mark SEP as matched with V-Claim (_from_vclaim = True).
+                        for fld in ("nama_pasien", "no_kartu"):
+                            nv = (mv.get(fld) or "").strip()
+                            ov = (getattr(old, fld, "") or "").strip()
+                            if (not nv or "*" in nv) and ov and "*" not in ov:
+                                mv[fld] = ov
+                        for fld in (
+                            "no_rm",
+                            "poli_tujuan",
+                            "dpjp",
+                            "tgl_sep",
+                            "tgl_pulang",
+                            "jenis_pelayanan",
+                            "kelas_rawat",
+                            "diagnosa_awal",
+                            "faskes_perujuk",
+                            "status_pulang",
+                            "tgl_meninggal",
+                            "pcare_kode_faskes",
+                            "pcare_diagnosa",
+                        ):
+                            if not (mv.get(fld) or "").strip() and (getattr(old, fld, "") or "").strip():
+                                mv[fld] = getattr(old, fld)
+                        for fld in ("biaya_diajukan", "biaya_disetujui"):
+                            if float(mv.get(fld) or 0.0) <= 0.0 and float(getattr(old, fld, 0.0) or 0.0) > 0.0:
+                                mv[fld] = float(getattr(old, fld))
+                        mv["raw_data"] = {
+                            **old_raw,
+                            **new_raw,
+                            "_sumber_import": "simgos+vclaim",
+                            "_from_vclaim": True,
+                        }
+                    elif new_is_simgos and old_from_vclaim:
+                        # SIMGOS uploaded after native V-Claim: use rich SIMGOS data while
+                        # preserving the V-Claim terkirim marker and any extra V-Claim fields.
+                        for fld in (
+                            "status_pulang",
+                            "tgl_meninggal",
+                            "faskes_perujuk",
+                            "kelas_rawat",
+                            "pcare_kode_faskes",
+                            "pcare_diagnosa",
+                        ):
+                            if not (mv.get(fld) or "").strip() and (getattr(old, fld, "") or "").strip():
+                                mv[fld] = getattr(old, fld)
+                        mv["raw_data"] = {
+                            **old_raw,
+                            **new_raw,
+                            "_sumber_import": "simgos+vclaim",
+                            "_from_vclaim": True,
+                        }
+                    elif old_from_vclaim and not new_from_vclaim:
+                        mv["raw_data"] = {
+                            **new_raw,
+                            "_sumber_import": "simgos+vclaim" if new_is_simgos else (new_sumber or "vclaim"),
+                            "_from_vclaim": True,
+                        }
+                    merged_visits.append(mv)
+
                 _delete_rows_safely(
                     db,
                     VclaimVisit,
@@ -1138,9 +1232,9 @@ def process_upload_batch(
                     db,
                     VclaimVisit,
                     batch.facility_id,
-                    [v["no_sep"] for v in visits],
+                    [v["no_sep"] for v in merged_visits],
                 )
-                for v in visits:
+                for v in merged_visits:
                     db.add(
                         VclaimVisit(
                             facility_id=batch.facility_id,

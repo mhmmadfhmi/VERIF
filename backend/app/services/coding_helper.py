@@ -7,7 +7,7 @@ from app.services.icd_dictionary import suggest_from_icd_refs
 
 # Kamus pemetaan istilah klinis Indonesia / singkatan RS ke ICD-10
 ICD10_RULES: List[Tuple[List[str], str, str]] = [
-    (["sopt", "sindrom obstruksi pasca tb", "sequele of tb", "sequelae of tb", "sequela tb", "pasca tb", "post tb", "bekas tb"], "B90.9", "Sequelae of respiratory and unspecified tuberculosis"),
+    (["sopt", "sindrom obstruksi pasca tb", "sequele of tb", "sequelle of tb", "sequelae of tb", "sequela tb", "sequelle tb", "pasca tb", "post tb", "bekas tb"], "B90.9", "Sequelae of respiratory and unspecified tuberculosis"),
     (["susp tb", "suspek tb", "suspect tb", "observasi tb", "obs tb", "susp. tb"], "Z03.0", "Observation for suspected tuberculosis"),
     (["susp", "suspek", "suspect", "observasi", "obs"], "Z03.8", "Observation for other suspected diseases and conditions"),
     # Poli Gigi & Mulut (termasuk terjemahan setelah pemisahan elemen gigi FDI 2 digit)
@@ -17,10 +17,11 @@ ICD10_RULES: List[Tuple[List[str], str, str]] = [
     (["nekrosis pulpa", "necrosis of pulp", "gangren pulpa", "np", "gp"], "K04.1", "Necrosis of pulp"),
     (["gangren radiks", "gangren radix", "sisa akar gigi", "sisa akar", "retained dental root", "gr"], "K08.3", "Retained dental root"),
     (["karies gigi", "dental caries", "caries of tooth", "kg"], "K02.9", "Dental caries, unspecified"),
-    (["gigi impaksi", "impaksi gigi", "impaksi", "impacted tooth", "impacted teeth"], "K01.19", "Impacted tooth, unspecified"),
+    (["gigi impaksi", "impaksi gigi", "impaksi", "impacted tooth", "impacted teeth"], "K01.1", "Impacted teeth"),
     (["bph", "benign prostatic", "hiperplasia prostat"], "N40", "Benign prostatic hyperplasia"),
-    (["gbe", "gangguan bicara ekspresif", "gangguan bahasa ekspresif"], "F80.1", "Expressive language disorder"),
-    (["gbre", "gangguan bahasa reseptif", "gangguan bicara dan bahasa reseptif"], "F80.2", "Receptive language disorder"),
+    (["gbe", "gangguan bicara ekspresif", "gangguan bahasa ekspresif", "gangguan berbahasa ekspresif", "gangguan berbahasa expresif", "gangguan bahasa expresif", "gangguan bicara expresif", "expressive language disorder"], "F80.1", "Expressive language disorder"),
+    (["gbre", "gangguan bahasa reseptif", "gangguan berbahasa reseptif", "gangguan bicara dan bahasa reseptif"], "F80.2", "Receptive language disorder"),
+    (["gangguan emosi", "emotional disorder", "childhood emotional disorder"], "F93.9", "Childhood emotional disorder, unspecified"),
     (["gdd", "global developmental delay", "global developmental delayed"], "F88", "Other disorders of psychological development"),
     (["ggn fine motor", "gangguan fine motor", "ganggaun fine motor", "fine motor delay", "fine motor impairment", "fine motor disorder", "gangguan motorik halus"], "F82", "Specific developmental disorder of motor function"),
     (["sensory processing disorder", "sensory integration disorder", "gangguan integrasi sensori", "spd"], "F88", "Other disorders of psychological development"),
@@ -57,10 +58,10 @@ ICD10_RULES: List[Tuple[List[str], str, str]] = [
     (["snhl unilateral", "sensorineural hearing loss, unilateral"], "H90.4", "Sensorineural hearing loss, unilateral with unrestricted hearing on the contralateral side"),
     (["snhl", "sensorineural hearing loss", "tuli sensorineural"], "H90.5", "Sensorineural hearing loss, unspecified"),
     (["bppv", "benign paroxysmal positional vertigo", "benign paroxysmal vertigo"], "H81.1", "Benign paroxysmal vertigo"),
-    (["lbp", "low back pain", "nyeri punggung bawah"], "M54.5", "Low back pain"),
-    (["hnp mielopati", "hnp with myelopathy"], "M51.0", "Lumbar and other intervertebral disc disorders with myelopathy"),
-    (["hnp radikulopati", "hnp with radiculopathy"], "M51.1", "Lumbar and other intervertebral disc disorders with radiculopathy"),
+    (["hnp mielopati", "hnp with myelopathy"], "M51.0† G99.2*", "Lumbar and other intervertebral disc disorders with myelopathy (G99.2*)"),
+    (["hnp radikulopati", "hnp with radiculopathy"], "M51.1† G55.1*", "Lumbar and other intervertebral disc disorders with radiculopathy (G55.1*)"),
     (["hnp", "hernia nucleus pulposus", "herniated disc"], "M51.2", "Other specified intervertebral disc displacement"),
+    (["lbp", "low back pain", "nyeri punggung bawah"], "M54.5", "Low back pain"),
     (["stt", "soft tissue tumor", "tumor jaringan lunak"], "D21.9", "Connective and other soft tissue, unspecified"),
     (["dispepsia", "dyspepsia", "maagh", "nyeri ulu hati"], "K30", "Functional dyspepsia"),
     (["hhd", "hypertensive heart disease", "penyakit jantung hipertensi"], "I11.9", "Hypertensive heart disease"),
@@ -186,7 +187,7 @@ ICD10_RULES: List[Tuple[List[str], str, str]] = [
     (["hipertiroid", "tirotoksikosis"], "E05.9", "Thyrotoxicosis, unspecified"),
     (["dhf syok", "dhf dengan syok", "dhf shock", "dss", "dengue shock syndrome"], "A91.0", "Dengue hemorrhagic fever, with shock"),
     (["dhf tanpa syok", "dhf without shock", "dbd tanpa syok"], "A91.1", "Dengue hemorrhagic fever, without shock"),
-    (["dhf", "dengue", "dbd", "demam berdarah"], "A91.9", "Dengue hemorrhagic fever, unspecified"),
+    (["dhf", "dengue", "dbd", "demam berdarah"], "A91", "Dengue haemorrhagic fever"),
     (["apendisitis", "appendicitis", "usus buntu"], "K35.8", "Other and unspecified acute appendicitis"),
     (["ckd", "gagal ginjal kronis", "chronic kidney"], "N18.9", "Chronic kidney disease"),
     (["aki", "gagal ginjal akut"], "N17.9", "Acute kidney failure"),
@@ -244,7 +245,8 @@ ICD9_RULES: List[Tuple[List[str], str, str]] = [
     (["foto thorax", "rontgen thorax", "rontgen dada", "thorak ap"], "87.44", "Routine chest x-ray"),
     (["panoramic"], "87.12", "Other dental x-ray"),
     (["vertebrae lumbalis", "vertebrae"], "87.24", "Other lumbosacral x-ray"),
-    (["x-ray cr/dr - genu", "x-ray cr/dr - humerus"], "88.2", "Skeletal x-ray of extremities and pelvis"),
+    (["x-ray cr/dr - genu", "foto genu", "rontgen genu"], "88.27", "Skeletal x-ray of thigh, knee, and lower leg"),
+    (["x-ray cr/dr - humerus", "foto humerus", "rontgen humerus"], "88.21", "Skeletal x-ray of shoulder and upper arm"),
     (["ct scan kepala"], "87.03", "Computerized axial tomography of head"),
     (["ct stonogram"], "87.71", "Computerized axial tomography of kidney"),
     (["msct scan"], "88.38", "Other computerized axial tomography"),
@@ -453,11 +455,17 @@ def split_dental_fdi_notation(text: str) -> Tuple[str, List[str]]:
 
 
 def resolve_dental_impaksi_code(diag_text: str, clinical_context: str = "") -> Optional[Tuple[str, str]]:
-    """Map dental impaction + FDI tooth number or anatomy to IM K01.10-K01.18, or K01.19 unspecified."""
-    combined = f"{diag_text} {clinical_context}".strip()
-    cleaned, fdi_list = split_dental_fdi_notation(combined)
+    """Map dental impaction + FDI tooth number or anatomy written in Diagnosa to IM K01.10-K01.18.
+
+    Strictly follows doctor's written diagnosis only (never guesses tooth position from S/O/P
+    and never forces IM K01.19 when no tooth anatomy is written — keeps WHO standard K01.1).
+    """
+    src_diag = (diag_text or "").strip()
+    if not src_diag:
+        return None
+    cleaned, fdi_list = split_dental_fdi_notation(src_diag)
     low = cleaned.lower()
-    if re.search(r"\b(?:cerumen|serumen|ear|telinga|feces|fecal|faecal)\b", (diag_text or "").lower()):
+    if re.search(r"\b(?:cerumen|serumen|ear|telinga|feces|fecal|faecal)\b", low):
         return None
     if not re.search(r"\b(?:impaksi|impacted\s+t(?:ooth|eeth)|gigi\s+impaksi)\b", low):
         return None
@@ -500,7 +508,7 @@ def resolve_dental_impaksi_code(diag_text: str, clinical_context: str = "") -> O
             return "K01.14", "Impacted teeth, Maxillary premolar"
         if is_mand_txt:
             return "K01.15", "Impacted teeth, Mandibular premolar"
-    return "K01.19", "Impacted tooth, unspecified"
+    return None
 
 
 def normalize_clinical_diagnosis_text(
@@ -1212,69 +1220,151 @@ def _icd9_description_from_code(code: str) -> str:
     return ""
 
 
+def _is_non_rehab_specialty_procedure(tindakan_text: str) -> bool:
+    """Return True when a procedure row explicitly belongs to a non-Rehab specialty (Mata/THT/Gigi/Imaging)."""
+    low = (tindakan_text or "").lower()
+    if not low:
+        return False
+    if "(rehab medik)" in low or "(kfr)" in low or "(fisioterapi)" in low:
+        return False
+    if any(
+        tag in low
+        for tag in (
+            "(mata)",
+            "(tht)",
+            "(gigi)",
+            "(obgyn)",
+            "(radiologi)",
+            "(laboratorium)",
+            "(jantung)",
+            "(bedah)",
+        )
+    ):
+        return True
+    return bool(
+        re.search(
+            r"\b(?:epilasi|slit\s*lamp|tonometr[iy]|refraksi|funduskopi|ekstraksi\s+serumen|"
+            r"irigasi\s+serumen|audiometr[iy]|t[iy]mpanometr[iy]|spirometr[iy]|ekg|ecg|"
+            r"ekokardiografi|echocardiograph|usg|ultrasonografi|rontgen|x[\-\s]?ray|ct[\-\s]?scan|msct|mri)\b",
+            low,
+        )
+    )
+
+
+def _score_explicit_icd9_match(tindakan_text: str, code: str) -> int:
+    """Score clinical compatibility between a Rehab procedure row and a doctor-written ICD-9 code.
+
+    Returns a negative value (-100) for clinically incompatible pairs (e.g. assigning Diathermy 93.34
+    or Behavior therapy 94.33 onto an Assessment row or an Ophthalmology procedure).
+    """
+    low = (tindakan_text or "").lower()
+    c = (code or "").strip().upper()
+    if not low or not c:
+        return -100
+
+    is_rehab_code = c == "94.33" or c.startswith(("93.0", "93.1", "93.2", "93.3", "93.7", "93.8"))
+    if is_rehab_code and _is_non_rehab_specialty_procedure(low):
+        return -100
+
+    is_cardio_ergo = any(k in low for k in ("ergo cycle", "ergocycle", "kardiorespirasi", "cardiorespirat"))
+    is_assess = (
+        any(k in low for k in ("assesment", "assessment", "asesmen", "evaluasi", "uji fungsi"))
+        and not is_cardio_ergo
+    )
+    is_therapy = any(
+        k in low
+        for k in (
+            "latihan", "terapi", "tatalaksana", "tata laksana", "training",
+            "diathermy", "stimul", "massage", "traksi", "swd", "mwd", "irr",
+            "superlizer", "infrared", "tens", "okupasi", "sensasi integrasi", "sensori integrasi",
+            "ergo cycle", "ergocycle",
+        )
+    )
+    is_assess_code = c in {"89.01", "89.03", "89.05"} or c.startswith("93.0")
+    is_therapy_code = c == "94.33" or c.startswith(("93.1", "93.2", "93.3", "93.7", "93.8"))
+
+    # Hard guard: never assign a Rehab therapy code (94.33 / 93.34 / 93.39 / 93.75 / 93.83)
+    # onto a pure Assessment/Evaluation row!
+    if is_assess and not is_therapy and is_therapy_code:
+        return -100
+
+    score = 0
+    if is_cardio_ergo and c in {"93.36", "89.41", "89.44"}:
+        score += 12
+    desc_low = _icd9_description_from_code(c).lower()
+    if is_assess_code:
+        if is_assess:
+            score += 10
+        elif is_therapy:
+            score -= 4
+    if is_therapy_code:
+        if is_therapy:
+            score += 3
+        elif is_assess:
+            score -= 10
+    if is_assess and ("interview" in desc_low or "evaluation" in desc_low or "examination" in desc_low):
+        score += 3
+
+    if "ultrasound" in low and c == "93.34":
+        score += 12
+    elif "ultrasound" in low and c == "93.35":
+        score += 8
+
+    if any(k in low for k in ("swd", "mwd", "diathermy")):
+        if c == "93.34":
+            score += 11
+        elif c == "93.35":
+            score += 11
+    if any(k in low for k in ("irr", "superlizer", "infrared")):
+        if c == "93.35":
+            score += 12
+        elif c == "93.34":
+            score += 9
+
+    if ("stimul" in low or "tens" in low) and c in {"93.39", "93.38"}:
+        score += 12
+    if "traksi" in low and c.startswith("93.2"):
+        score += 12
+    if any(k in low for k in ("terapi perilaku", "perilaku", "meniru")) and c == "94.33":
+        score += 12
+    if any(k in low for k in ("memori", "kognisi")) and is_therapy and c == "94.33":
+        score += 8
+    if any(k in low for k in ("okupasi", "sensasi integrasi", "sensori integrasi", "motorik halus", "adl")) and c == "93.83":
+        score += 12
+    if any(k in low for k in ("wicara", "bahasa", "bicara", "menelan")) and not is_assess and c.startswith("93.7"):
+        score += 12
+    if "massage" in low and c == "93.39":
+        score += 8
+    return score
+
+
 def _pick_best_explicit_icd9_for_row(
     tindakan_text: str,
     pool: List[str],
     fallback_idx: int,
     used_codes: Optional[set] = None,
 ) -> str:
-    """Select the best matching doctor-written ICD-9 code for a procedure row."""
+    """Select the best clinically compatible doctor-written ICD-9 code for a procedure row."""
     if not pool:
         return ""
-    if len(pool) == 1:
-        return pool[0]
-    low = (tindakan_text or "").lower()
-    is_assess = any(k in low for k in ("assesment", "assessment", "asesmen", "evaluasi", "uji fungsi"))
-    is_therapy = any(
-        k in low
-        for k in (
-            "latihan", "terapi", "tatalaksana", "tata laksana", "training",
-            "diathermy", "stimul", "massage", "traksi", "swd", "mwd", "irr",
-            "superlizer", "infrared", "fleksibilitas", "koordinasi",
-        )
-    )
-
     best_code = ""
-    best_score = -1
+    best_score = -100
     for code in pool:
-        score = 0
-        desc_low = _icd9_description_from_code(code).lower()
-        if code in {"89.01", "89.03", "89.05"} or code.startswith("93.0"):
-            if is_assess:
-                score += 4
-            elif is_therapy:
-                score -= 2
-        if code in {"94.33"} or code.startswith(("93.1", "93.2", "93.3", "93.7", "93.8")):
-            if is_therapy:
-                score += 3
-            elif is_assess:
-                score -= 1
-        if is_assess and ("interview" in desc_low or "evaluation" in desc_low or "examination" in desc_low):
-            score += 2
-        if "ultrasound" in low and code == "93.34":
-            score += 6
-        elif "ultrasound" in low and code == "93.35":
-            score += 5
-        if any(k in low for k in ("swd", "mwd", "irr", "superlizer", "infrared")) and code == "93.35":
-            score += 6
-        if ("stimul" in low or "tens" in low) and code in {"93.39", "93.38"}:
-            score += 6
-        if "traksi" in low and code.startswith("93.2"):
-            score += 6
-        if ("wicara" in low or "bahasa" in low or "bicara" in low) and code.startswith("93.7"):
-            score += 5
+        sc = _score_explicit_icd9_match(tindakan_text, code)
+        if sc <= -100:
+            continue
         if used_codes and code not in used_codes:
-            score += 1
-        if score > best_score:
-            best_score = score
+            sc += 2
+        if sc > best_score:
+            best_score = sc
             best_code = code
     if best_code and best_score > 0:
         return best_code
-    if used_codes:
-        unused = [c for c in pool if c not in used_codes]
-        if unused:
-            return unused[0]
-    return pool[fallback_idx] if fallback_idx < len(pool) else pool[-1]
+    if len(pool) == 1 and _score_explicit_icd9_match(tindakan_text, pool[0]) > -100:
+        return pool[0]
+    if _is_non_rehab_specialty_procedure(tindakan_text):
+        return ""
+    return ""
 
 
 def _tindakan_key(val: str) -> str:
@@ -1801,7 +1891,7 @@ def apply_tb_sitb_rule(
             and not was_downgraded_tb
             and _ACTIVE_TB_DIAG_RE.search(diag_l)
             and not re.match(r"^\s*(?:susp(?:ek|ect)?\.?|obs(?:ervasi)?\.?)\b", diag_l)
-            and not re.search(r"\b(?:sopt|sequel(?:a|ae|e)?|bekas\s+tb|pasca\s+tb|post\s+tb|riwayat\s+tb)\b", diag_l)
+            and not re.search(r"\b(?:sopt|sequell?(?:a|ae|e)?|bekas\s+tb|pasca\s+tb|post\s+tb|riwayat\s+tb)\b", diag_l)
         )
 
         if not (is_active_tb or was_downgraded_tb or is_confirmed_tb_z030):
@@ -1904,57 +1994,60 @@ def apply_clinical_im_decision_rules(
     if "," in raw or "†" in (code_str or "") or "*" in (code_str or "") or "+" in (code_str or ""):
         return None
 
-    combined_raw = f"{diag_text or ''} {clinical_context or ''}".strip()
-    combined_low = normalize_clinical_diagnosis_text(combined_raw, include_dental_expand=True).lower()
+    # Strictly inspect ONLY the doctor's written diagnosis text (diag_low) for sites, depth, severity, and IM triggers.
+    # Never search S/O/P clinical_context to invent anatomical sites or IM codes not written by the doctor!
+    diag_only_low = diag_low
 
-    # Dental Impaksi split in IM (Pemicu B & C): K01.1 -> K01.10-K01.18 (with FDI/anatomy) or K01.19 (unspecified)
+    # Dental Impaksi IM (K01.10-K01.18) ONLY when explicit tooth/FDI is written in Diagnosa; otherwise keep WHO K01.1
     if (
         raw.startswith("K01.1")
         or (
-            re.search(r"\b(?:impaksi|impacted\s+t(?:ooth|eeth)|gigi\s+impaksi)\b", diag_low)
-            and not re.search(r"\b(?:cerumen|serumen|ear|telinga|feces|fecal|faecal)\b", diag_low)
+            re.search(r"\b(?:impaksi|impacted\s+t(?:ooth|eeth)|gigi\s+impaksi)\b", diag_only_low)
+            and not re.search(r"\b(?:cerumen|serumen|ear|telinga|feces|fecal|faecal)\b", diag_only_low)
         )
     ):
-        imp_hit = resolve_dental_impaksi_code(diag_text or "", clinical_context=clinical_context)
+        imp_hit = resolve_dental_impaksi_code(diag_text or "")
         if imp_hit and imp_hit[0] != raw:
             return imp_hit[0], imp_hit[1], True
 
-    # Dental caries depth in clinical evidence (Pemicu A on KG/K02.9)
+    # Dental caries depth ONLY when explicitly written in Diagnosa
     if raw in {"K02", "K02.9"}:
-        if re.search(r"\b(?:email|enamel|kme)\b", combined_low):
+        if re.search(r"\b(?:email|enamel|kme)\b", diag_only_low):
             return "K02.0", "Caries limited to enamel", False
-        if re.search(r"\b(?:dentin|dentine|kmd)\b", combined_low):
+        if re.search(r"\b(?:dentin|dentine|kmd)\b", diag_only_low):
             return "K02.1", "Caries of dentine", False
-        if re.search(r"\b(?:sementum|cementum)\b", combined_low):
+        if re.search(r"\b(?:sementum|cementum)\b", diag_only_low):
             return "K02.2", "Caries of cementum", False
 
-    # DHF IM split (Pemicu A/B/C): A91 -> A91.0 (shock), A91.1 (without shock), A91.9 (unspecified)
-    if raw in {"A91", "A91.9"} or re.search(r"\b(?:dhf|dengue\s+h(?:a)?emorrhagic|dbd)\b", diag_low):
-        if re.search(r"\b(?:tanpa|without|tidak|bukan|non)\s*[-]?\s*(?:syok|shock)\b", combined_low):
-            return "A91.1", "Dengue hemorrhagic fever, without shock", True
-        if re.search(r"\b(?:syok|shock|dss|renjatan)\b", combined_low):
-            return "A91.0", "Dengue hemorrhagic fever, with shock", True
-        if raw == "A91":
-            return "A91.9", "Dengue hemorrhagic fever, unspecified", True
+    # DHF IM split ONLY when shock / without shock is explicitly written in Diagnosa; otherwise keep WHO standard A91
+    if raw in {"A91", "A91.9"} or re.search(r"\b(?:dhf|dengue\s+h(?:a)?emorrhagic|dbd)\b", diag_only_low):
+        if re.search(r"\b(?:tanpa|without|tidak|bukan|non)\s*[-]?\s*(?:syok|shock)\b", diag_only_low):
+            if raw != "A91.1":
+                return "A91.1", "Dengue hemorrhagic fever, without shock", True
+            return None
+        if re.search(r"\b(?:syok|shock|dss|renjatan)\b", diag_only_low):
+            if raw != "A91.0":
+                return "A91.0", "Dengue hemorrhagic fever, with shock", True
+            return None
+        return None
 
-    # Bronkiektasis / BE (Rule 2 Pemicu A/B vs Rule 3 Standard fallback):
-    # Has J47.0 (stable IM) and J47.1 (exacerbation IM), NO IM unspecified -> keep J47 Standard if neither stated
+    # Bronkiektasis / BE: IM J47.0/J47.1 ONLY when eksaserbasi/stabil is written in Diagnosa; else WHO standard J47
     _neg_eks_pat = r"(?<!tanpa )(?<!tidak )(?<!without )(?<!bukan )"
     if raw in {"J47", "J47.0", "J47.1"}:
-        if re.search(rf"{_neg_eks_pat}\b(?:eksaserbasi|exacerbation|akut|acute)\b", combined_low):
+        if re.search(rf"{_neg_eks_pat}\b(?:eksaserbasi|exacerbation|akut|acute)\b", diag_only_low):
             if raw != "J47.1":
                 return "J47.1", "Bronchiectasis with exacerbation", True
-        elif re.search(r"\b(?:stabil|stable|terkontrol)\b", combined_low):
+        elif re.search(r"\b(?:stabil|stable|terkontrol)\b", diag_only_low):
             if raw != "J47.0":
                 return "J47.0", "Stable bronchiectasis", True
 
-    # PPOK / COPD: ACOS (J44.90 IM), acute exacerbation (J44.1), acute lower resp infection (J44.0)
+    # PPOK / COPD: ACOS (J44.90 IM), acute exacerbation (J44.1), acute lower resp infection (J44.0) ONLY from Diagnosa
     if raw in {"J44", "J44.9"}:
-        if re.search(r"\b(?:acos|asthma[\s-]+copd\s+overlap|overlap\s+asma)\b", combined_low):
+        if re.search(r"\b(?:acos|asthma[\s-]+copd\s+overlap|overlap\s+asma)\b", diag_only_low):
             return "J44.90", "Asthma COPD overlap syndrome (ACOS)", True
-        if re.search(rf"{_neg_eks_pat}\b(?:eksaserbasi|exacerbation|akut|ae)\b", combined_low):
+        if re.search(rf"{_neg_eks_pat}\b(?:eksaserbasi|exacerbation|akut|ae)\b", diag_only_low):
             return "J44.1", "Chronic obstructive pulmonary disease with acute exacerbation, unspecified", False
-        if re.search(r"\b(?:pneumonia|infeksi\s+saluran\s+napas\s+bawah|lower\s+respiratory\s+infection)\b", combined_low):
+        if re.search(r"\b(?:pneumonia|infeksi\s+saluran\s+napas\s+bawah|lower\s+respiratory\s+infection)\b", diag_only_low):
             return "J44.0", "Chronic obstructive pulmonary disease with acute lower respiratory infection", False
 
     # TB (A15-A19) uses WHO ICD-10 Standard codes (selectable in INA-CBGs), not IM subcodes.
@@ -1965,53 +2058,83 @@ def apply_clinical_im_decision_rules(
 
     # HNP myelopathy / radiculopathy (M51.0† G99.2* / M51.1† G55.1*): only when explicit in Diagnosa
     if raw in {"M51", "M51.0", "M51.1", "M51.2", "M51.9"}:
-        if re.search(r"\b(?:mielopati|myelopathy)\b", diag_low):
+        if re.search(r"\b(?:mielopati|myelopathy)\b", diag_only_low):
             return "M51.0† G99.2*", "Lumbar and other intervertebral disc disorders with myelopathy", False
         if _has_positive_hnp_radiculopathy(diag_text or ""):
             return "M51.1† G55.1*", "Lumbar and other intervertebral disc disorders with radiculopathy", False
 
-    # H90.* hearing loss IM splits (mild/ringan, mod-sev/sedang/berat, profound/sangat berat)
-    h90_hit = _resolve_h90_im_subcode(combined_low, raw)
+    # H90.* hearing loss IM splits ONLY when severity (mild/ringan/sedang/berat/profound) is written in Diagnosa
+    h90_base = raw
+    if h90_base == "H90.2":
+        if re.search(r"\bbilateral\b", diag_only_low):
+            h90_base = "H90.0"
+        elif re.search(r"\bunilateral\b", diag_only_low):
+            h90_base = "H90.1"
+    elif h90_base == "H90.5":
+        if re.search(r"\bbilateral\b", diag_only_low):
+            h90_base = "H90.3"
+        elif re.search(r"\bunilateral\b", diag_only_low):
+            h90_base = "H90.4"
+    h90_hit = _resolve_h90_im_subcode(diag_only_low, h90_base)
     if h90_hit and h90_hit[0] != raw:
         return h90_hit[0], h90_hit[1], True
+    if h90_base != raw:
+        h90_titles = {
+            "H90.0": "Conductive hearing loss, bilateral",
+            "H90.1": "Conductive hearing loss, unilateral with unrestricted hearing on the contralateral side",
+            "H90.3": "Sensorineural hearing loss, bilateral",
+            "H90.4": "Sensorineural hearing loss, unilateral with unrestricted hearing on the contralateral side",
+        }
+        return h90_base, h90_titles.get(h90_base, ""), False
 
-    # STT (D21.9) site resolution from clinical context
+    # STT (D21.9) site resolution ONLY when anatomical site is explicitly written in Diagnosa (never from S/O/P)
     if raw == "D21.9":
-        stt_site = _resolve_stt_region_code(combined_low)
+        stt_site = _resolve_stt_region_code(diag_only_low)
         if stt_site:
             return stt_site[0], stt_site[1], False
 
     # Pediatric / Tumbuh Kembang ASD (Autism Spectrum Disorder -> F84.0 unless cardiac/VSD/echo)
-    if is_pediatric_or_rehab and re.search(r"\basd\b", diag_low) and not re.search(
+    if is_pediatric_or_rehab and re.search(r"\basd\b", diag_only_low) and not re.search(
         r"\b(?:vsd|ph|pfo|echo|ekokardiografi|atrial\s+septal|defek\s+septum|jantung|kardiolog)\b",
-        combined_low,
+        diag_only_low,
     ):
         if raw != "F84.0" and not re.match(r"^Z03", raw):
             return "F84.0", "Childhood autism (Autism Spectrum Disorder)", False
 
     # Pediatric / Rehab Medik ID = Intellectual Disability (F71.1)
     if is_pediatric_or_rehab and (
-        re.fullmatch(r"id", diag_low.strip())
+        re.fullmatch(r"id", diag_only_low.strip())
         or re.search(
             r"\b(?:intellectual\s+disability|mental\s+retardation|retardasi\s+mental|disabilitas\s+intelektual)\b",
-            diag_low,
+            diag_only_low,
         )
     ):
         if not re.match(r"^F7[0-9](?:\.[0-9])?$", raw) or raw in {"F79", "F79.9"}:
             return "F71.1", "Significant impairment of behaviour requiring attention or", False
 
-    # Compression fracture of lumbar / thoracic vertebra (IM S32.00 / S22.00)
-    if raw in {"S32", "S32.0", "S32.09"} and re.search(r"\b(?:kompresi|compressi(?:on)?)\b", combined_low):
+    # Compression fracture of lumbar / thoracic vertebra (IM S32.00 / S22.00) ONLY when 'kompresi' is written in Diagnosa
+    if raw in {"S32", "S32.0", "S32.09"} and re.search(r"\b(?:kompresi|compressi(?:on)?)\b", diag_only_low):
         return "S32.00", "Fracture of lumbar vertebra, compression type", True
-    if raw in {"S22", "S22.0", "S22.09"} and re.search(r"\b(?:kompresi|compressi(?:on)?)\b", combined_low):
+    if raw in {"S22", "S22.0", "S22.09"} and re.search(r"\b(?:kompresi|compressi(?:on)?)\b", diag_only_low):
         return "S22.00", "Fracture of thoracic vertebra, compression type", True
 
-    # Pemicu C: unspecified IM rule fallback
-    unspec_im = apply_icd10_im_unspecified_rule(raw, diag_text, ref_index=ref_index)
-    if unspec_im and unspec_im[0] != raw:
-        return unspec_im[0], unspec_im[1], True
-
     return None
+
+
+def is_nonorganic_or_drug_insomnia(text: str) -> bool:
+    """Return True when Insomnia is explicitly nonorganic/primary/psychogenic or drug/medication-induced (F51.0)."""
+    low = re.sub(r"\s+", " ", (text or "").strip().lower())
+    if not low or not re.search(r"\b(?:insomnia|hyposomnia|sleeplessness)\b", low):
+        return False
+    return bool(
+        re.search(
+            r"\b(?:non[\s-]*organi[ck]|primer|primary|psikogenik|psychogenic|emosional|emotional)\b"
+            r"|\b(?:obat[\s-]*obatan|e\.?\s*c\.?\s*obat|akibat\s+obat|karena\s+obat|disebabkan\s+obat|"
+            r"efek\s+(?:samping\s+)?obat|eso\s+obat|drug[\s-]*induced|medication[\s-]*induced|"
+            r"due\s+to\s+(?:drug|drugs|medication|medicine|substance))\b",
+            low,
+        )
+    )
 
 
 def _suggest_icd10_single_segment(
@@ -2104,7 +2227,62 @@ def _suggest_icd10_single_segment(
 
     # 2. Dictionary clinical term matching (local Indonesian rules)
     low = seg_dental_clean.lower()
+    is_leading_susp = bool(re.match(r"^\s*(?:susp(?:ek|ect)?\.?|obs(?:ervasi)?\.?)\b", low))
+    is_hnp_suspected = is_leading_susp or bool(
+        re.search(
+            r"\b(?:susp(?:ek|ect)?\.?|obs(?:ervasi)?\.?)\s+(?:[^\s;,()]+\s+){0,2}(?:hnp|hernia)\b",
+            low,
+        )
+    )
+
+    # Prioritize etiologic HNP + radiculopathy/myelopathy even when words are non-contiguous
+    # (e.g. "LBP radikulopati e.c HNP Lumbal" -> M51.1† G55.1*, "LBP e.c. HNP LUMBAL" -> M51.2),
+    # but NEVER override confirmed LBP when HNP is merely suspected ("Low back pain e.c. suspek HNP").
+    if not is_hnp_suspected and re.search(r"\b(?:hnp|hernia\s+nucleus\s+pulposus|herniated\s+disc)\b", low):
+        if re.search(r"\b(?:mielopati|myelopathy)\b", low):
+            hnp_code, hnp_desc = (
+                "M51.0† G99.2*",
+                "Lumbar and other intervertebral disc disorders with myelopathy (G99.2*)",
+            )
+        elif _has_positive_hnp_radiculopathy(low):
+            hnp_code, hnp_desc = (
+                "M51.1† G55.1*",
+                "Lumbar and other intervertebral disc disorders with radiculopathy (G55.1*)",
+            )
+        else:
+            hnp_code, hnp_desc = (
+                "M51.2",
+                "Other specified intervertebral disc displacement",
+            )
+        if hnp_code not in seen_codes:
+            seen_codes.add(hnp_code)
+            found.append({
+                "kode": hnp_code,
+                "deskripsi": ref_by_code.get(hnp_code.split("†")[0], hnp_desc),
+                "sumber": "kamus_ai",
+                "is_im": bool(_lookup_bundled_im_code(hnp_code.split("†")[0])),
+            })
+
+    # Insomnia rule (WHO Vol.3 default G47.0; F51.0 only when explicitly nonorganic/primary/psychogenic or drug-induced)
+    if not is_leading_susp and re.search(r"\binsomnia\b", low):
+        if is_nonorganic_or_drug_insomnia(low):
+            ins_code, ins_desc = "F51.0", "Nonorganic insomnia"
+        else:
+            ins_code, ins_desc = "G47.0", "Disorders of initiating and maintaining sleep [insomnias]"
+        if ins_code not in seen_codes:
+            seen_codes.add(ins_code)
+            found.append({
+                "kode": ins_code,
+                "deskripsi": ref_by_code.get(ins_code, ins_desc),
+                "sumber": "kamus_ai",
+                "is_im": bool(_lookup_bundled_im_code(ins_code)),
+            })
+
     for keywords, code, desc in ICD10_RULES:
+        if code in {"Z03.0", "Z03.8"} and not is_leading_susp:
+            continue
+        if code.startswith("M51") and is_hnp_suspected:
+            continue
         if any(re.search(rf"\b{re.escape(kw)}\b", low) if len(kw) <= 4 else kw in low for kw in keywords):
             # Avoid appending generic standalone fallbacks when a more specific dagger/asterisk combination already matched
             if code == "E11.9" and any(c.startswith(("E10", "E11", "E12", "E13", "E14")) for c in seen_codes):
@@ -2115,9 +2293,15 @@ def _suggest_icd10_single_segment(
                 continue
             if code == "H26.9" and any("H28" in c for c in seen_codes):
                 continue
+            if code == "G62.9" and any("G63" in c or c.startswith(("E10.4", "E11.4", "E14.4")) for c in seen_codes):
+                continue
             if code in {"N18.9", "D64.9"} and any("†" in c or "*" in c for c in seen_codes):
                 continue
             if code == "M19.9" and any(c.startswith("M17") for c in seen_codes):
+                continue
+            if code == "M54.5" and any(c.startswith("M51") for c in seen_codes):
+                continue
+            if code.startswith("M51") and any(c.startswith("M51") for c in seen_codes):
                 continue
             if code == "M25.6" and re.search(r"\b(?:tmj|temporomandibular|tm\s+joint)\b", low):
                 continue
@@ -2133,6 +2317,8 @@ def _suggest_icd10_single_segment(
                     "sumber": "kamus_ai",
                     "is_im": bool(_lookup_bundled_im_code(code)),
                 })
+                if is_leading_susp and code in {"Z03.0", "Z03.8"}:
+                    break
 
     # 2a. Context-safe standalone hospital abbreviations ('DS' = Down Syndrome, 'PH' = Pulmonary Hypertension)
     if low.strip() == "ds" and "Q90.9" not in seen_codes:
@@ -2155,31 +2341,6 @@ def _suggest_icd10_single_segment(
             "sumber": "kamus_ai",
             "is_im": bool(_lookup_bundled_im_code("I27.0")),
         })
-
-    # 2b. Prioritize ICD-10 IM overrides ONLY within the same 3-char category already matched
-    # (exclude TB A15-A19 since TB uses WHO Standard codes in INA-CBGs; never jump to an unrelated chapter like K07.64 or Q68.85)
-    if extra_refs and found and not any(
-        str(f.get("kode") or "").upper().startswith(("A15", "A16", "A17", "A18", "A19"))
-        for f in found
-    ):
-        found_cats = {
-            re.sub(r"[†*+]", "", str(f.get("kode") or "").strip().upper()).split(".")[0]
-            for f in found
-            if f.get("kode")
-        }
-        im_only_refs = [
-            r for r in extra_refs
-            if r.get("is_im")
-            and str(r.get("kode") or "").strip().upper().split(".")[0] in found_cats
-            and not str(r.get("kode") or "").upper().startswith(("A15", "A16", "A17", "A18", "A19"))
-        ]
-        if im_only_refs:
-            for ref_hit in suggest_from_icd_refs(seg_for_lookup, im_only_refs, limit=1):
-                if ref_hit["kode"] not in seen_codes:
-                    # Replace generic standard code if same-category IM extension matches specifically
-                    found = [ref_hit]
-                    seen_codes = {ref_hit["kode"]}
-                    break
 
     # 3. Fallback to imported PDF/CSV/JSON ICD-10 dictionary when no match yet for this segment
     if not found and extra_refs:
@@ -2215,14 +2376,13 @@ def _suggest_icd10_single_segment(
         except Exception:
             pass
 
-    # 5. Apply IM Decision Rules (Pemicu A-D + Standard fallback) & WHO dorsopathy site code (M40-M49, M53-M54)
+    # 5. Apply strict diagnosis-only IM rules & WHO dorsopathy site code (ONLY when site/IM trigger is written in seg)
     im_idx = build_icd10_ref_index(extra_refs) if extra_refs else None
-    clinical_for_segment = f"{clinical_context} {' '.join(fdi_teeth)}".strip()
     for item in found:
         im_rule_hit = apply_clinical_im_decision_rules(
             item.get("kode") or "",
             seg,
-            clinical_context=clinical_for_segment,
+            clinical_context="",
             ref_index=im_idx,
         )
         if im_rule_hit:
@@ -2230,9 +2390,7 @@ def _suggest_icd10_single_segment(
             if im_rule_hit[1]:
                 item["deskripsi"] = im_rule_hit[1]
             item["is_im"] = bool(im_rule_hit[2] or _lookup_bundled_im_code(im_rule_hit[0]))
-        site_hit = apply_dorsopathy_site_code(item.get("kode") or "", seg) or apply_dorsopathy_site_code(
-            item.get("kode") or "", f"{seg} {clinical_context}"
-        )
+        site_hit = apply_dorsopathy_site_code(item.get("kode") or "", seg)
         if site_hit:
             item["kode"] = site_hit[0]
             if item.get("deskripsi") and site_hit[1] not in item["deskripsi"]:
@@ -2386,11 +2544,14 @@ def _apply_oa_genu_and_site_rules(
     diagnosa_rows: List[Dict[str, Any]],
     meta: Dict[str, Any],
 ) -> List[Dict[str, Any]]:
-    """Enforce OA Genu -> M17.0 and resolve bare OA site from Keluhan & Anamnesis (S)."""
+    """Enforce OA Genu -> M17.0 ONLY when site is explicitly written in Diagnosa.
+
+    Never search S/O/P (Keluhan & Anamnesis) to guess an unstated joint site — bare 'OA'
+    without site stays M19.9 (Arthrosis, unspecified) so the doctor's diagnosis is never altered.
+    """
     if not diagnosa_rows:
         return diagnosa_rows
 
-    so_text = _extract_clinical_so_text(meta)
     site_re = re.compile(
         r"\b(?:genu|lutut|knee|hip|panggul|koksa|bahu|shoulder|tangan|jari|wrist|manus|"
         r"lumbal|cervical|vertebra|spine|pinggang|punggung|ankle|pergelangan|siku|elbow)\b"
@@ -2398,7 +2559,14 @@ def _apply_oa_genu_and_site_rules(
     updated: List[Dict[str, Any]] = []
     for row in diagnosa_rows:
         r = dict(row)
+        if r.get("sumber") == "manual":
+            updated.append(r)
+            continue
         diag_l = (r.get("diagnosa") or "").lower()
+        # Never overwrite an unsplit multi-diagnosis row (e.g. "GDD ; OA ; LBP") with a single OA code
+        if ";" in diag_l:
+            updated.append(r)
+            continue
         if any(
             kw in diag_l
             for kw in ("oa genu", "osteoarthritis genu", "osteoartritis genu", "gonarthrosis", "oa lutut", "oa knee")
@@ -2407,31 +2575,9 @@ def _apply_oa_genu_and_site_rules(
             r["deskripsi_icd10"] = "Primary gonarthrosis, bilateral"
             r["sumber"] = "Aturan OA Genu (M17.0)"
         elif re.search(r"\b(?:oa|osteoarthritis|osteoartritis)\b", diag_l) and not site_re.search(diag_l):
-            if re.search(r"\b(?:lutut|genu|knee)\b", so_text):
-                r["icd10"] = "M17.0"
-                r["deskripsi_icd10"] = "Primary gonarthrosis, bilateral"
-                r["sumber"] = "Aturan OA (Anamnesis S: Lutut/Genu)"
-            elif re.search(r"\b(?:panggul|hip|koksa)\b", so_text):
-                is_bilat = bool(re.search(r"\b(?:bilateral|kedua|kanan.*kiri|kiri.*kanan|dextra.*sinistra)\b", so_text))
-                r["icd10"] = "M16.0" if is_bilat else "M16.9"
-                r["deskripsi_icd10"] = "Primary coxarthrosis, bilateral" if is_bilat else "Coxarthrosis, unspecified"
-                r["sumber"] = "Aturan OA (Anamnesis S: Panggul/Hip)"
-            elif re.search(r"\b(?:bahu|shoulder)\b", so_text):
-                r["icd10"] = "M19.0"
-                r["deskripsi_icd10"] = "Primary arthrosis of other joints"
-                r["sumber"] = "Aturan OA (Anamnesis S: Bahu/Shoulder)"
-            elif re.search(r"\b(?:tangan|jari|wrist|manus|carpometacarpal)\b", so_text):
-                r["icd10"] = "M18.9"
-                r["deskripsi_icd10"] = "Arthrosis of first carpometacarpal joint, unspecified"
-                r["sumber"] = "Aturan OA (Anamnesis S: Tangan/Jari)"
-            elif re.search(r"\b(?:pinggang|punggung|lumbal|cervical|vertebra|spine)\b", so_text):
-                r["icd10"] = "M47.8"
-                r["deskripsi_icd10"] = "Other spondylosis"
-                r["sumber"] = "Aturan OA (Anamnesis S: Vertebra/Lumbal)"
-            else:
-                r["icd10"] = "M19.9"
-                r["deskripsi_icd10"] = "Arthrosis, unspecified"
-                r["sumber"] = "Aturan OA (Lokasi Tidak Spesifik)"
+            r["icd10"] = "M19.9"
+            r["deskripsi_icd10"] = "Arthrosis, unspecified"
+            r["sumber"] = "Aturan OA (Lokasi Tidak Spesifik)"
         updated.append(r)
     return updated
 
@@ -2675,15 +2821,27 @@ def build_koding_entry(
 
     # Build diagnosis rows (up to 2 sheets when consultation / 2 pengkajian sheets exist)
     if len(pm_list) >= 2:
+        seen_sheet_diag_blobs = set()
         for idx, sheet in enumerate(pm_list[:2]):
             poli = _clean_poli(sheet.get("poli") or meta.get("poli_pdf") or f"Poliklinik {idx + 1}")
             diag_txt = _clean_diagnosa(sheet.get("diagnosis_a") or "")
             if not ignore_sep_as_final and not diag_txt and idx == 1 and meta.get("diagnosa_sep_pdf"):
                 diag_txt = _clean_diagnosa(meta.get("diagnosa_sep_pdf", ""))
+            norm_sheet_blob = re.sub(r"\s+", " ", diag_txt.strip().lower()) if diag_txt else ""
+            if idx >= 1 and ignore_sep_as_final and diagnosa_rows and (
+                not diag_txt or (norm_sheet_blob and norm_sheet_blob in seen_sheet_diag_blobs)
+            ):
+                tugas_tind = (sheet.get("tindakan") or "").strip()
+                for t_item in _split_tindakan_items(tugas_tind):
+                    _add_tindakan(poli, t_item)
+                continue
             if not diag_txt:
                 diag_txt = _clean_diagnosa(
                     meta.get("diagnosa_pengkajian_pdf") or ("-" if ignore_sep_as_final else meta.get("diagnosa_sep_pdf")) or "-"
                 )
+                norm_sheet_blob = re.sub(r"\s+", " ", diag_txt.strip().lower()) if diag_txt else ""
+            if norm_sheet_blob and norm_sheet_blob != "-":
+                seen_sheet_diag_blobs.add(norm_sheet_blob)
             fallback_sep = "" if ignore_sep_as_final else (meta.get("diagnosa_sep_pdf", "") if idx == 1 else "")
             _append_diag_segments(poli, diag_txt, fallback_text=fallback_sep)
             tugas_tind = (sheet.get("tindakan") or "").strip()
@@ -2896,21 +3054,60 @@ def build_koding_entry(
                 or "-"
             )
             existing_count = len(tindakan_rows)
+
+            # Global greedy best-match assignment: pair each doctor-written Rehab ICD-9 code
+            # with the clinically most compatible Rehab procedure row (never slap Diathermy 93.34
+            # or Behavior therapy 94.33 onto an Assessment row or a Mata/THT/Gigi procedure).
+            candidate_pairs: List[Tuple[int, int, str]] = []
+            for r_idx, row in enumerate(tindakan_rows):
+                t_txt = row.get("tindakan") or ""
+                for code in non_consult_codes:
+                    sc = _score_explicit_icd9_match(t_txt, code)
+                    if sc > 0:
+                        candidate_pairs.append((sc, r_idx, code))
+            candidate_pairs.sort(key=lambda x: (-x[0], x[1]))
+
+            assigned_by_row: Dict[int, str] = {}
             used_explicit_codes: set = set()
-            for idx, row in enumerate(tindakan_rows):
-                code = _pick_best_explicit_icd9_for_row(
-                    row.get("tindakan") or "",
-                    non_consult_codes,
-                    idx,
-                    used_codes=used_explicit_codes,
-                )
-                if code:
-                    used_explicit_codes.add(code)
-                row["icd9"] = code
-                row["deskripsi_icd9"] = (
-                    _icd9_description_from_code(code) or row.get("deskripsi_icd9") or ""
-                )
-                row["sumber"] = "teks_dokter"
+            for sc, r_idx, code in candidate_pairs:
+                if r_idx in assigned_by_row or code in used_explicit_codes:
+                    continue
+                assigned_by_row[r_idx] = code
+                used_explicit_codes.add(code)
+
+            # Second pass: if a Rehab doctor code still wasn't paired with score > 0, allow neutral
+            # non-conflicting Rehab rows (score == 0), still strictly blocking incompatible rows (-100).
+            remaining_codes = [c for c in non_consult_codes if c not in used_explicit_codes]
+            for code in remaining_codes:
+                for r_idx, row in enumerate(tindakan_rows):
+                    if r_idx in assigned_by_row:
+                        continue
+                    t_txt = row.get("tindakan") or ""
+                    if _score_explicit_icd9_match(t_txt, code) >= 0:
+                        assigned_by_row[r_idx] = code
+                        used_explicit_codes.add(code)
+                        break
+
+            kept_tindakan_rows: List[Dict[str, Any]] = []
+            for r_idx, row in enumerate(tindakan_rows):
+                t_txt = row.get("tindakan") or ""
+                if r_idx in assigned_by_row:
+                    code = assigned_by_row[r_idx]
+                    row["icd9"] = code
+                    row["deskripsi_icd9"] = (
+                        _icd9_description_from_code(code) or row.get("deskripsi_icd9") or ""
+                    )
+                    row["sumber"] = "teks_dokter"
+                    kept_tindakan_rows.append(row)
+                elif _is_non_rehab_specialty_procedure(t_txt):
+                    # Preserve non-Rehab specialty procedure ONLY if it already has a valid non-Rehab code
+                    cur_c9 = str(row.get("icd9") or "").strip().upper()
+                    if cur_c9 and not (cur_c9 == "94.33" or cur_c9.startswith("93.")):
+                        kept_tindakan_rows.append(row)
+                elif not assigned_by_row and not non_consult_codes:
+                    kept_tindakan_rows.append(row)
+            tindakan_rows = kept_tindakan_rows
+
             for code in explicit_codes:
                 if existing_count > 0 and code == "89.07" and is_konsultasi_dokter_text(raw_tind_blob):
                     continue
@@ -3069,13 +3266,19 @@ def build_koding_entry(
             if not norm_c:
                 out.append(row)
                 continue
-            if is_konsul_sep:
-                p_norm = re.sub(
-                    r"^(?:poli(?:klinik)?|instalasi)\s+",
-                    "",
-                    str(row.get("poli") or "").strip().lower(),
-                ).strip()
-                k: Any = (p_norm, norm_c)
+            p_norm = re.sub(
+                r"^(?:poli(?:klinik)?|instalasi)\s+",
+                "",
+                str(row.get("poli") or "").strip().lower(),
+            ).strip()
+            if code_field == "icd10":
+                # Never silently drop a distinct diagnosis typed by the doctor just because
+                # two different diagnoses share the same ICD-10 code (e.g. GDD + SPD -> F88).
+                # Only deduplicate exact repeated (poli, diagnosa, code) rows.
+                d_norm = re.sub(r"\s+", " ", str(row.get("diagnosa") or "").strip().lower())
+                k: Any = (p_norm, d_norm, norm_c) if is_konsul_sep else (d_norm, norm_c)
+            elif is_konsul_sep:
+                k = (p_norm, norm_c)
             else:
                 k = norm_c
             if k in seen_keys:
@@ -3899,18 +4102,32 @@ def reconcile_icd10_with_db(
         )
         eff_code = im_hit_bare[0].upper() if im_hit_bare else raw_code
         eff_desc = (im_hit_bare[1] if im_hit_bare and im_hit_bare[1] else ai_desc_clean)
-        im_det = _lookup_bundled_im_code(eff_code)
+        bundled_det: Optional[Dict[str, Any]] = None
+        if eff_code:
+            base_eff = re.sub(r"[†+*]+$", "", eff_code.split()[0].strip().upper())
+            try:
+                from app.services.icd10 import get_icd10_service
+
+                v_b = get_icd10_service().validate_code(base_eff)
+                if v_b and v_b.get("status") == "VALID":
+                    bundled_det = {
+                        "kode": v_b.get("kode") or base_eff,
+                        "deskripsi": v_b.get("judul") or "",
+                        "is_im": bool(v_b.get("is_im")),
+                    }
+            except Exception:
+                bundled_det = _lookup_bundled_im_code(eff_code)
         replaced_im = bool(raw_code and eff_code != raw_code)
         return {
             "kode": eff_code,
-            "deskripsi": (im_det["deskripsi"] if im_det and im_det.get("deskripsi") else eff_desc),
+            "deskripsi": (bundled_det["deskripsi"] if bundled_det and bundled_det.get("deskripsi") else eff_desc),
             "ai_awal": raw_code if replaced_im else "",
             "replaced": replaced_im,
-            "valid": True if im_det else None,
-            "status": "exact" if im_det else None,
-            "db_kode": im_det["kode"] if im_det else "",
-            "db_deskripsi": im_det["deskripsi"] if im_det else "",
-            "is_im": bool(im_det),
+            "valid": True if bundled_det else None,
+            "status": "exact" if bundled_det else None,
+            "db_kode": bundled_det["kode"] if bundled_det else "",
+            "db_deskripsi": bundled_det["deskripsi"] if bundled_det else "",
+            "is_im": bool(bundled_det and bundled_det.get("is_im")),
             "saran_kode": "",
             "saran_deskripsi": "",
         }

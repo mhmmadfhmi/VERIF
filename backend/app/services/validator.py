@@ -2526,9 +2526,13 @@ def run_all_validations(
                         },
                     )
 
-    # Check V-Claim visits without E-Klaim
+    # Check V-Claim visits without E-Klaim (skip pure SIMGOS Kunjungan rows that are not yet in V-Claim;
+    # those are monitored on /vclaim/visits as Belum Terkoding / Terkoding / Terkirim).
     if "indikasi-pending" in allowed_cats and rule_on("PND-002"):
         for v in visits:
+            raw_v = v.raw_data if isinstance(v.raw_data, dict) else {}
+            if raw_v.get("_sumber_import") == "simgos" and not raw_v.get("_from_vclaim"):
+                continue
             if v.no_sep not in claim_by_sep and (v.no_sep or "").strip().upper() not in claim_by_sep_norm:
                 _add_finding(
                     findings, facility_id, v.periode, "indikasi-pending", rule_sev("PND-002", "sedang"),

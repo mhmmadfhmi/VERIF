@@ -143,7 +143,7 @@ export default function VclaimVisitsPage() {
         if (jenisPelayanan !== "all") qs.set("jenis_pelayanan", jenisPelayanan);
         if (statusMonitoring !== "all") qs.set("status_monitoring", statusMonitoring);
         if (appliedSearch) qs.set("search", appliedSearch);
-        qs.set("limit", "2000");
+        qs.set("limit", "5000");
         return apiFetch<VclaimVisitsResponse>(`/vclaim/visits?${qs.toString()}`);
       },
     });

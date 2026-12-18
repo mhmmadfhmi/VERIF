@@ -66,7 +66,13 @@ class ICD10Repository:
             return own_s or (f"[Kategori {parent_code}]\n{par_s}" if par_s else "")
 
         children = self.conn.execute(
-            "SELECT kode, judul, dagger, asterisk, halaman_pdf FROM code WHERE parent = ? ORDER BY kode",
+            """
+            SELECT kode, judul, dagger, asterisk, halaman_pdf,
+                   CASE WHEN catatan LIKE '%Indonesian Modification (IM)%' THEN 1 ELSE 0 END AS is_im
+            FROM code
+            WHERE parent = ?
+            ORDER BY kode
+            """,
             (row["kode"],),
         ).fetchall()
 
@@ -147,7 +153,7 @@ class ICD10Repository:
                      WHEN UPPER(kode) LIKE ? THEN 1
                      WHEN LOWER(judul) LIKE ? THEN 2
                      ELSE 3 END,
-                is_im DESC,
+                is_im ASC,
                 LENGTH(judul) ASC,
                 kode
             LIMIT ?

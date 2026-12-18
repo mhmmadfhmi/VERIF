@@ -106,11 +106,11 @@ ABBREVIATION_MAP = [
     (r"\btanpa\b", "without"),
     (r"\bkomplikasi\b", "complications"),
     (r"\bsopt\b", "sequelae tuberculosis"),
-    (r"\bsequele\s+of\s+tb\b", "sequelae tuberculosis"),
-    (r"\bsusp\.?\s*tb\b", "observation suspected tuberculosis"),
-    (r"\bobser[vw]asi\s+tb\b", "observation suspected tuberculosis"),
-    (r"\bsusp(?:ek|ect)?\b", "observation suspected"),
-    (r"\bobser[vw]asi\b", "observation suspected"),
+    (r"\bsequell?(?:a|ae|e)\s+(?:of\s+)?tb\b", "sequelae tuberculosis"),
+    (r"^\s*susp\.?\s*tb\b", "observation suspected tuberculosis"),
+    (r"^\s*obser[vw]asi\s+tb\b", "observation suspected tuberculosis"),
+    (r"^\s*susp(?:ek|ect)?\b", "observation suspected"),
+    (r"^\s*obser[vw]asi\b", "observation suspected"),
     (r"\bhiv\b", "human immunodeficiency virus disease"),
     (r"\bdown'?s?\s+syndrome\b", "down syndrome"),
     (r"\bsindrom\s+down\b", "down syndrome"),
@@ -272,16 +272,17 @@ class ICD10Service:
             }
 
         children = detail.get("children", [])
-        if len(norm) == 3 and children:
+        std_children = [c for c in children if not c.get("is_im")]
+        if len(norm) == 3 and std_children:
             return {
                 "kode": detail["kode"],
                 "judul": detail["judul"],
                 "status": "KURANG_SPESIFIK",
                 "valid": False,
-                "alasan": f"Kode kategori {detail['kode']} memiliki {len(children)} subkategori 4-karakter yang lebih spesifik.",
+                "alasan": f"Kode kategori {detail['kode']} memiliki {len(std_children)} subkategori 4-karakter yang lebih spesifik.",
                 "subkode_tersedia": [
                     {"kode": c["kode"], "judul": c["judul"], "halaman_pdf": c["halaman_pdf"]}
-                    for c in children
+                    for c in std_children
                 ],
                 "halaman_pdf": detail["halaman_pdf"],
             }
@@ -512,7 +513,7 @@ class ICD10Service:
             "congenital", "traumatic", "epidemic", "temporomandibular", "anal",
             "ejaculatory", "hypoxemia", "hypoxaemia", "syphilitic", "tuberculous",
             "postprocedural", "psychogenic", "hysterical", "hysteria", "hereditary",
-            "familial", "bornholm", "costen",
+            "familial", "bornholm", "costen", "nonorganic",
         )
 
         for mid in main_ids:
@@ -867,8 +868,19 @@ class ICD10Service:
 
         # Fallback via clinical/Indonesian abbreviation & dental FDI dictionary when Vol 3 has no strong hit
         rule_low = (cleaned_dental or norm_teks).lower()
+        is_leading_susp = bool(re.match(r"^\s*(?:susp(?:ek|ect)?\.?|obs(?:ervasi)?\.?)\b", rule_low))
+        is_hnp_susp = is_leading_susp or bool(
+            re.search(
+                r"\b(?:susp(?:ek|ect)?\.?|obs(?:ervasi)?\.?)\s+(?:[^\s;,()]+\s+){0,2}(?:hnp|hernia)\b",
+                rule_low,
+            )
+        )
         if not verified_candidates or float(verified_candidates[0].get("skor") or 0.0) < 0.75:
             for keywords, rule_code, _desc in ICD10_RULES:
+                if rule_code in {"Z03.0", "Z03.8"} and not is_leading_susp:
+                    continue
+                if rule_code.startswith("M51") and is_hnp_susp:
+                    continue
                 if any(
                     (re.search(rf"\b{re.escape(kw)}\b", rule_low) if len(kw) <= 4 else kw in rule_low)
                     for kw in keywords
@@ -912,29 +924,13 @@ class ICD10Service:
                 "halaman_pdf": None,
             }
 
-        # Unspecified rule (Standar vs IM): if ICD-10 IM defines an unspecified expansion for the category/code
-        # (e.g. A91 -> A91.9, B86 -> B86.9, B37.0 -> B37.09), prioritize it; otherwise use standard .9 when available.
-        im_unspec_map = self.repo.get_im_unspecified_map() if hasattr(self.repo, "get_im_unspecified_map") else {}
-        top0 = verified_candidates[0]
-        if top0["kode"] in im_unspec_map and not top0.get("is_im"):
-            im_item = im_unspec_map[top0["kode"]]
-            promoted_im = {
-                "kode": im_item["kode"],
-                "judul": im_item["judul"],
-                "skor": round(min(0.99, top0["skor"] + 0.05), 2),
-                "status_vol1": "VALID",
-                "jalur_index": f"{top0['jalur_index']} (perluasan unspecified ICD-10 IM)",
-                "paired_asterisk": "",
-                "is_im": True,
-                "catatan": im_item.get("catatan", ""),
-                "halaman_vol1_pdf": im_item.get("halaman_pdf"),
-                "halaman_index_pdf": top0.get("halaman_index_pdf"),
-            }
-            verified_candidates = [promoted_im] + [c for c in verified_candidates if c["kode"] != im_item["kode"]]
-        elif verified_candidates[0]["status_vol1"] == "KURANG_SPESIFIK":
+        # Strict WHO Volume 3 -> Volume 1 rule: do NOT auto-promote standard WHO codes into ICD-10 IM
+        # unspecified extensions. Only expand genuine WHO 3-char non-leaf categories (KURANG_SPESIFIK)
+        # to their standard WHO .9 subcategory when available.
+        if verified_candidates[0]["status_vol1"] == "KURANG_SPESIFIK":
             cat3_code = verified_candidates[0]["kode"]
             sub9 = self.validate_code(f"{cat3_code}.9")
-            if sub9["status"] == "VALID":
+            if sub9["status"] == "VALID" and not sub9.get("is_im"):
                 top = verified_candidates[0]
                 promoted = {
                     "kode": sub9["kode"],
@@ -943,7 +939,7 @@ class ICD10Service:
                     "status_vol1": "VALID",
                     "jalur_index": f"{top['jalur_index']} (karakter ke-4 .9 untuk kondisi tidak spesifik)",
                     "paired_asterisk": sub9.get("paired_code", ""),
-                    "is_im": bool(sub9.get("is_im")),
+                    "is_im": False,
                     "catatan": sub9.get("catatan", ""),
                     "halaman_vol1_pdf": sub9.get("halaman_pdf"),
                     "halaman_index_pdf": top.get("halaman_index_pdf"),

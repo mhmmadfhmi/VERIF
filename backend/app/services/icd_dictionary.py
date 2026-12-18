@@ -357,7 +357,7 @@ _QUALIFIER_MISMATCH_TOKENS = {
     "mandible", "mandibular", "traumatic", "hearing", "deafness", "prepuce",
     "gingival", "scrotal", "penile", "vulva", "vaginal", "sexual", "erectile",
     "male", "female", "syphilitic", "tuberculous", "psychogenic", "hysterical",
-    "hereditary", "familial", "bornholm", "costen",
+    "hereditary", "familial", "bornholm", "costen", "nonorganic",
 }
 
 
@@ -384,6 +384,8 @@ def suggest_from_icd_refs(
     if len(q_tokens) == 1 and next(iter(q_tokens)) in _GENERIC_SINGLE_REF_TOKENS:
         return []
 
+    raw_q_words = {w for w in re.findall(r"[a-z0-9]+", q_clean) if w not in _REF_STOPWORDS}
+
     scored: List[Tuple[float, Dict[str, Any]]] = []
     for ref in extra_refs:
         desc = (ref.get("deskripsi") or "").strip()
@@ -391,7 +393,7 @@ def suggest_from_icd_refs(
         if not desc_low:
             continue
         if q_clean == desc_low:
-            score = 100.0 + (1.0 if ref.get("is_im") else 0.0)
+            score = 100.0 + (0.0 if ref.get("is_im") else 0.5)
             scored.append((score, ref))
             continue
         ref_tokens = set(_tokenize(desc_low))
@@ -411,10 +413,21 @@ def suggest_from_icd_refs(
             else:
                 continue
 
+        # Single-word clinical query (e.g. "Syncope", "Fever", "Eczema", "Keloid", "Ulcer", "Abscess", "Insomnia"):
+        # NEVER match a multi-word title that injects an unstated anatomical site, etiology, or qualifier
+        # (like "Heat syncope", "Q fever", "Eczema herpeticum", "Acne keloid", "Corneal ulcer", "Buccal abscess").
+        # Only allow exact clinical titles once generic stopwords ("unspecified", "other", "nos") are ignored.
+        if len(raw_q_words) == 1:
+            raw_ref_words = {
+                w for w in re.findall(r"[a-z0-9]+", desc_low) if w not in _REF_STOPWORDS
+            }
+            if raw_ref_words != raw_q_words:
+                continue
+
         if len(q_clean) >= 5 and q_clean in desc_low:
             precision_sub = len(q_tokens & ref_tokens) / max(len(ref_tokens), 1)
             if precision_sub >= 0.40:
-                score = 50.0 + 10.0 * precision_sub + len(q_clean) / max(len(desc_low), 1) + (0.5 if ref.get("is_im") else 0.0)
+                score = 50.0 + 10.0 * precision_sub + len(q_clean) / max(len(desc_low), 1) + (0.0 if ref.get("is_im") else 0.25)
                 scored.append((score, ref))
             continue
 
@@ -431,7 +444,7 @@ def suggest_from_icd_refs(
             and f1 >= 0.52
             and (len(overlap) >= 2 or (len(q_tokens) == 1 and precision >= 0.65))
         ):
-            score = f1 * 12.0 + recall * 3.0 + len(overlap) * 0.5 + (0.35 if ref.get("is_im") else 0.0)
+            score = f1 * 12.0 + recall * 3.0 + len(overlap) * 0.5 + (0.0 if ref.get("is_im") else 0.15)
             scored.append((score, ref))
 
     scored.sort(key=lambda x: x[0], reverse=True)

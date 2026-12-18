@@ -2659,7 +2659,7 @@ def test_koding_limit_20_cm_im_and_ai_doctor_dedup(client: TestClient, monkeypat
     from app.services import ai_coder
     from app.services.icd_dictionary import _is_im_entry, suggest_from_icd_refs
 
-    # 1. ICD-10 CM+IM and ICD-9 CM+IM detection & IM prioritization
+    # 1. ICD-10 CM+IM and ICD-9 CM+IM detection & standard-first tie-breaking (do not casually pick IM over standard)
     assert _is_im_entry("89.07.1", "Konsultasi Khusus Dokter (ICD-9-CM-IM)") is True
     assert _is_im_entry("KG18", "Tindakan Gigi Khusus") is True
     hits = suggest_from_icd_refs(
@@ -2670,8 +2670,8 @@ def test_koding_limit_20_cm_im_and_ai_doctor_dedup(client: TestClient, monkeypat
         ],
         limit=1,
     )
-    assert hits[0]["kode"] == "90.59.1"
-    assert hits[0]["is_im"] is True
+    assert hits[0]["kode"] == "90.59"
+    assert hits[0]["is_im"] is False
 
     # 2. Seed 23 records in 2026-03 and verify GET /koding returns at most 20 SEP per page
     tok = _login(client, "admin", "admin123")
@@ -3810,7 +3810,7 @@ def test_oa_genu_bare_oa_and_uji_fungsi_same_sep():
     assert entry_genu["diagnosa_rows"][0]["icd10"] == "M17.0"
     assert entry_genu["uji_fungsi_sama_sep"] is True
 
-    # 2. Bare OA -> check Keluhan & Anamnesis (S)
+    # 2. Bare OA without site in Diagnosa -> must stay M19.9 (NEVER guess site from Keluhan & Anamnesis S)
     mr_oa_bare = SimpleNamespace(
         id=102,
         periode="2026-12",
@@ -3829,7 +3829,7 @@ def test_oa_genu_bare_oa_and_uji_fungsi_same_sep():
         },
     )
     entry_bare = build_koding_entry(mr_oa_bare)
-    assert entry_bare["diagnosa_rows"][0]["icd10"] == "M17.0"
+    assert entry_bare["diagnosa_rows"][0]["icd10"] == "M19.9"
     assert entry_bare["uji_fungsi_sama_sep"] is True
 
 
@@ -4519,24 +4519,31 @@ def test_icd10_im_priority_unspecified_and_validation(client: TestClient, monkey
     b359 = s10.lookup_code("B35.9")
     assert b359 is not None and b359.get("is_im") is False
 
-    # 1. Standard unspecified preserved when no IM unspecified exists; IM unspecified exception enforced
+    # 1. Strict WHO ICD-10 2010 standard preserved (do NOT casually auto-promote to IM unspecified);
+    #    IM only applies when doctor explicitly writes IM trigger (e.g. DHF syok -> A91.0)
     dhf = suggest_icd10_for_text("Dengue haemorrhagic fever")
-    assert dhf and dhf[0]["kode"] == "A91.9"
-    assert dhf[0].get("is_im") is True
+    assert dhf and dhf[0]["kode"] == "A91"
+    assert dhf[0].get("is_im") is False
+    dhf_syok = suggest_icd10_for_text("DHF syok")
+    assert dhf_syok and dhf_syok[0]["kode"] == "A91.0"
+    assert dhf_syok[0].get("is_im") is True
     scab = suggest_icd10_for_text("Scabies")
-    assert scab and scab[0]["kode"] == "B86.9"
-    assert scab[0].get("is_im") is True
+    assert scab and scab[0]["kode"] == "B86"
+    assert scab[0].get("is_im") is False
     cand = suggest_icd10_for_text("Candidal stomatitis")
-    assert cand and cand[0]["kode"] == "B37.09"
-    assert cand[0].get("is_im") is True
+    assert cand and cand[0]["kode"] == "B37.0"
+    assert cand[0].get("is_im") is False
     derm = suggest_icd10_for_text("Dermatophytosis")
     assert derm and derm[0]["kode"] == "B35.9"
     assert derm[0].get("is_im") is False
 
     rec_a91 = reconcile_icd10_with_db("A91", "Dengue haemorrhagic fever", "Dengue", [])
-    assert rec_a91["kode"] == "A91.9"
-    assert rec_a91["valid"] is True
-    assert rec_a91["is_im"] is True
+    assert rec_a91["kode"] == "A91"
+    assert rec_a91["is_im"] is False
+    rec_a910 = reconcile_icd10_with_db("A91", "DHF syok", "Dengue shock", [])
+    assert rec_a910["kode"] == "A91.0"
+    assert rec_a910["valid"] is True
+    assert rec_a910["is_im"] is True
 
     # 2. Auto-Koding AI ICD-10 + Valid DB + Uji Kaidah Kasus
     tok = _login(client, "admin", "admin123")
@@ -4586,9 +4593,9 @@ def test_icd10_im_priority_unspecified_and_validation(client: TestClient, monkey
     assert k_res.status_code == 200, k_res.text
     entry = k_res.json()["items"][0]
     drow = entry["diagnosa_rows"][0]
-    assert drow["icd10"] == "A91.9"
+    assert drow["icd10"] == "A91"
     assert drow["icd10_valid_db"] is True
-    assert drow["icd10_db_is_im"] is True
+    assert drow["icd10_db_is_im"] is False
     assert entry["kaidah_kasus_icd10"] is not None
     assert entry["kaidah_kasus_icd10"]["status_kasus"] == "VALID"
 
@@ -4723,7 +4730,7 @@ def test_cross_clinic_abbreviations_dental_fdi_and_im_decision_rules(client: Tes
         ("KMP24", "K04.0"),
         ("IP12", "K04.0"),
         ("Impaksi 38", "K01.17"),
-        ("Gigi Impaksi", "K01.19"),
+        ("Gigi Impaksi", "K01.1"),
         ("SNH", "I63.9"),
         ("ICH", "I61.9"),
         ("HNP", "M51.2"),
@@ -4737,7 +4744,7 @@ def test_cross_clinic_abbreviations_dental_fdi_and_im_decision_rules(client: Tes
         ("BE eksaserbasi", "J47.1"),
         ("ISK", "N39.0"),
         ("GEA", "A09.9"),
-        ("DHF", "A91.9"),
+        ("DHF", "A91"),
         ("DHF syok", "A91.0"),
         ("GDD", "F88"),
         ("GBE", "F80.1"),
@@ -4791,27 +4798,30 @@ def test_cross_clinic_abbreviations_dental_fdi_and_im_decision_rules(client: Tes
             self.catatan = ""
             self.extracted_metadata = rec["extracted_metadata"]
 
-    # Case A: BE + eksaserbasi in O/Penunjang -> J47.1 IM (ignores SEP J18.9 and ICD Dokter Z99.9)
+    # Case A: Bare 'BE' must stay WHO standard J47 (NEVER guess eksaserbasi IM J47.1 from O/Penunjang!)
     entry_paru = build_koding_entry(_StubMR(by_sep["0290R0271226V009888"]))
-    assert entry_paru["diagnosa_rows"][0]["icd10"] == "J47.1"
-    assert entry_paru["diagnosa_rows"][0].get("icd10_db_is_im") is True
+    assert entry_paru["diagnosa_rows"][0]["icd10"] == "J47"
+    assert not entry_paru["diagnosa_rows"][0].get("icd10_db_is_im")
 
-    # Case B: KG26 -> K02.9 Standard, Impaksi + elemen 48 in O/Penunjang -> K01.17 IM
+    # Case B: KG26 -> K02.9 Standard, bare 'Impaksi' -> WHO K01.1 (NEVER guess tooth 48 from O/Penunjang!)
     entry_gigi = build_koding_entry(_StubMR(by_sep["0290R0271226V009889"]))
     gigi_diag_txt = " ; ".join(r["diagnosa"] for r in entry_gigi["diagnosa_rows"])
     gigi_codes_txt = ", ".join(r["icd10"] for r in entry_gigi["diagnosa_rows"])
     assert "KG26" in gigi_diag_txt and "Impaksi" in gigi_diag_txt
-    assert "K02.9" in gigi_codes_txt and "K01.17" in gigi_codes_txt
-    assert any(r.get("icd10_db_is_im") is True for r in entry_gigi["diagnosa_rows"])
+    assert "K02.9" in gigi_codes_txt and "K01.1" in gigi_codes_txt
+    assert not any(r.get("icd10_db_is_im") is True for r in entry_gigi["diagnosa_rows"])
 
     # Case C: Empty Excel Diagnosa column must NOT fall back to Diagnosa Awal SEP (J18.9) or ICD 10 Dokter (I10)
     entry_empty = build_koding_entry(_StubMR(by_sep["0290R0271226V009890"]))
     assert entry_empty["diagnosa_rows"][0]["icd10"] == ""
 
-    # Case D: H90.0 + 'CHL ringan bilateral' in O -> H90.01 (IM)
-    h90_res = suggest_icd10_for_text("CHL bilateral", clinical_context="ADS dbnaudio : CHL ringan bilateral")
-    assert h90_res and h90_res[0]["kode"] == "H90.01"
-    assert h90_res[0].get("is_im") is True
+    # Case D: Bare 'CHL bilateral' stays H90.0 (never reads 'ringan' from O); explicit 'CHL ringan bilateral' -> H90.01 IM
+    h90_bare = suggest_icd10_for_text("CHL bilateral", clinical_context="ADS dbnaudio : CHL ringan bilateral")
+    assert h90_bare and h90_bare[0]["kode"] == "H90.0"
+    assert not h90_bare[0].get("is_im")
+    h90_explicit = suggest_icd10_for_text("CHL ringan bilateral")
+    assert h90_explicit and h90_explicit[0]["kode"] == "H90.01"
+    assert h90_explicit[0].get("is_im") is True
 
     # Case E: TB stays on WHO Standard (no IM promotion) since TB standard codes are selectable in INA-CBGs
     tb_res = suggest_icd10_for_text("TB paru relaps BTA positif", clinical_context="TCM MTB detected")
@@ -4838,7 +4848,7 @@ def test_cross_clinic_abbreviations_dental_fdi_and_im_decision_rules(client: Tes
 
     srch_imp = client.get("/koding/icd-dictionary/search?q=Impaksi&sistem=ICD10", headers=headers)
     assert srch_imp.status_code == 200, srch_imp.text
-    assert any(it["kode"] == "K01.19" and it.get("is_im") is True for it in (srch_imp.json().get("items") or []))
+    assert any(it["kode"] == "K01.1" and it.get("is_im") is False for it in (srch_imp.json().get("items") or []))
 
     monkeypatch.setattr(settings, "AI_API_KEY", "sk-test-key")
     monkeypatch.setattr(settings, "AI_MODEL", "deepseek-flash")
@@ -4886,14 +4896,15 @@ def test_cross_clinic_abbreviations_dental_fdi_and_im_decision_rules(client: Tes
         headers=headers,
     )
     assert ai_res.status_code == 200, ai_res.text
-    assert sent_items and "stabil" in (sent_items[0].get("bukti_klinis") or "").lower()
+    # Strict doctor-diagnosis fidelity: AI must NOT receive S/O/P bukti_klinis
+    assert sent_items and not sent_items[0].get("bukti_klinis")
 
     k_res = client.get("/koding?search=0290R0271126V000977", headers=headers)
     assert k_res.status_code == 200, k_res.text
     drow = k_res.json()["items"][0]["diagnosa_rows"][0]
-    assert drow["icd10"] == "J47.0"
+    assert drow["icd10"] == "J47"
     assert drow["icd10_valid_db"] is True
-    assert drow["icd10_db_is_im"] is True
+    assert drow["icd10_db_is_im"] is False
 
     # 4. Uji Kaidah Kasus recognizes 5-char IM dental & respiratory codes
     v_res = client.post(
@@ -8157,6 +8168,419 @@ def test_anti_merge_diagnosa_split_and_2poli_preservation(client: TestClient):
         db.query(MedicalRecordCheck).filter(MedicalRecordCheck.no_sep.in_(test_seps)).delete(synchronize_session=False)
         db.commit()
         db.close()
+
+
+def test_fix_lbp_hnp_priority_rehab_icd9_pairing_and_collision_guards(client: TestClient):
+    from types import SimpleNamespace
+    from app.services.ai_coder import _is_cross_chapter_collision_code, _resolve_icd10_from_leadterm
+    from app.services.coding_helper import build_koding_entry, suggest_icd10_for_text
+
+    # 1. Etiologic HNP must override symptom LBP (never M54.5 / M54.56)
+    h1 = suggest_icd10_for_text("LBP radikulopati e.c HNP Lumbal")
+    assert h1 and h1[0]["kode"] == "M51.1† G55.1*", h1
+    h2 = suggest_icd10_for_text("LBP e.c. HNP LUMBAL")
+    assert h2 and h2[0]["kode"] == "M51.2", h2
+
+    # 2. Term collision & spelling fixes: Gangguan Emosi -> F93.9, expresif -> F80.1, bare gigi 46 -> K08.9
+    h_emo = suggest_icd10_for_text("Gangguan Emosi")
+    assert h_emo and h_emo[0]["kode"] == "F93.9", h_emo
+    h_exp = suggest_icd10_for_text("gangguan berbahasa expresif")
+    assert h_exp and h_exp[0]["kode"] == "F80.1", h_exp
+    r_tooth = _resolve_icd10_from_leadterm("gigi 46", "Tooth", ["46"], "Tooth 46")
+    assert r_tooth and r_tooth[0] == "K08.9", r_tooth
+
+    assert _is_cross_chapter_collision_code("Gangguan Emosi", "F84.3") is True
+    assert _is_cross_chapter_collision_code("gangguan berbahasa expresif", "F80.2") is True
+    assert _is_cross_chapter_collision_code("gigi 46", "K02.9") is True
+    assert _is_cross_chapter_collision_code("LBP e.c. HNP LUMBAL", "M54.56") is True
+    assert _is_cross_chapter_collision_code("LBP radikulopati e.c HNP Lumbal", "M51.2") is True
+
+    # 3. Rehab ICD-9 global greedy pairing: never slap Diathermy (93.34) onto Eye or Assessment rows
+    mr_eye_rehab = SimpleNamespace(
+        id=99001,
+        periode="2026-12",
+        no_sep="TEST-EYE-REHAB-1",
+        no_rm="RM1",
+        nama_pasien="P1",
+        extracted_metadata={
+            "source_type": "excel_gabungan",
+            "poli_pdf": "Instalasi Rehab Medik",
+            "pengkajian_medis_list": [
+                {
+                    "poli": "Instalasi Rehab Medik",
+                    "diagnosis_a": "Trigger finger bilateral",
+                    "tindakan": (
+                        "(89.07); (93.34); (93.39); epilasi, slit lamp, tonometry, refraksi; "
+                        "Konsul Dokter Rawat Jalan Dengan Rujukan (Spesialis); "
+                        "Ultrasound Diathermy (Rehab Medik); "
+                        "Rawat Jalan - Electrical Stimulation (Rehab Medik); "
+                        "Assesment sensibilitas (Rehab Medik)"
+                    ),
+                    "icd9_dokter": "(89.07); (93.34); (93.39)",
+                },
+                {
+                    "poli": "Poli Mata",
+                    "diagnosis_a": "mata kanan trikiasis",
+                    "tindakan": "",
+                    "icd9_dokter": "(89.07); (93.34); (93.39)",
+                },
+            ],
+        },
+    )
+    e_eye = build_koding_entry(mr_eye_rehab, include_db_saran=False)
+    t_map_eye = {t["tindakan"]: t["icd9"] for t in e_eye["tindakan_rows"]}
+    assert t_map_eye.get("Ultrasound Diathermy (Rehab Medik)") == "93.34", t_map_eye
+    assert t_map_eye.get("Rawat Jalan - Electrical Stimulation (Rehab Medik)") == "93.39", t_map_eye
+    assert not any("epilasi" in k.lower() and v == "93.34" for k, v in t_map_eye.items()), t_map_eye
+    assert not any("assesment" in k.lower() and v in {"93.34", "93.39"} for k, v in t_map_eye.items()), t_map_eye
+
+    # 4. SWD + Electrical Stimulation + Assessment with (93.39); (93.34); (89.07)
+    mr_swd = SimpleNamespace(
+        id=99002,
+        periode="2026-12",
+        no_sep="TEST-SWD-1",
+        no_rm="RM2",
+        nama_pasien="P2",
+        extracted_metadata={
+            "source_type": "excel_gabungan",
+            "poli_pdf": "Instalasi Rehab Medik",
+            "pengkajian_medis_list": [
+                {
+                    "poli": "Instalasi Rehab Medik",
+                    "diagnosis_a": "HNP Lumbal",
+                    "tindakan": (
+                        "(93.39); (93.34); (89.07); Konsul Dokter Rawat Jalan Dengan Rujukan (Spesialis); "
+                        "Rawat Jalan - SWD/Superlizer/IRR/MWD (Rehab Medik); "
+                        "Rawat Jalan - Electrical Stimulation (Rehab Medik); "
+                        "Assesment sensibilitas (Rehab Medik)"
+                    ),
+                    "icd9_dokter": "(93.39); (93.34); (89.07)",
+                },
+                {
+                    "poli": "Poli Penyakit Dalam",
+                    "diagnosis_a": "",
+                    "tindakan": "",
+                    "icd9_dokter": "(93.39); (93.34); (89.07)",
+                },
+            ],
+            "diagnosa_pengkajian_pdf": "HNP Lumbal",
+        },
+    )
+    e_swd = build_koding_entry(mr_swd, include_db_saran=False)
+    t_map_swd = {t["tindakan"]: t["icd9"] for t in e_swd["tindakan_rows"]}
+    assert t_map_swd.get("Rawat Jalan - SWD/Superlizer/IRR/MWD (Rehab Medik)") == "93.34", t_map_swd
+    assert t_map_swd.get("Rawat Jalan - Electrical Stimulation (Rehab Medik)") == "93.39", t_map_swd
+    assert not any("assesment" in k.lower() for k in t_map_swd), t_map_swd
+    # Sheet 2 had empty diagnosis_a -> must NOT duplicate Sheet 0's HNP Lumbal!
+    assert len(e_swd["diagnosa_rows"]) == 1, e_swd["diagnosa_rows"]
+
+    # 5. (94.33); (89.07) must pair 94.33 to TERAPI PERILAKU, never Assesment fungsi komunikasi
+    mr_beh = SimpleNamespace(
+        id=99003,
+        periode="2026-12",
+        no_sep="TEST-BEH-1",
+        no_rm="RM3",
+        nama_pasien="P3",
+        extracted_metadata={
+            "source_type": "excel_gabungan",
+            "poli_pdf": "Instalasi Rehab Medik",
+            "pengkajian_medis_list": [
+                {
+                    "poli": "Instalasi Rehab Medik",
+                    "diagnosis_a": "GBE; Gangguan Emosi",
+                    "tindakan": (
+                        "(94.33); (89.07); Assesment fungsi komunikasi (Rehab Medik); "
+                        "Konsul Dokter Rawat Jalan Dengan Rujukan (Spesialis); "
+                        "TERAPI PERILAKU Tata laksana latihan ketrampilan meniru (Rehab Medik)"
+                    ),
+                    "icd9_dokter": "(94.33); (89.07)",
+                },
+                {
+                    "poli": "Poli Anak",
+                    "diagnosis_a": "GBE; Gangguan Emosi",
+                    "tindakan": "",
+                    "icd9_dokter": "(94.33); (89.07)",
+                },
+            ],
+        },
+    )
+    e_beh = build_koding_entry(mr_beh, include_db_saran=False)
+    assert [(t["tindakan"], t["icd9"]) for t in e_beh["tindakan_rows"]] == [
+        ("TERAPI PERILAKU Tata laksana latihan ketrampilan meniru (Rehab Medik)", "94.33")
+    ], e_beh["tindakan_rows"]
+    # Identical repeated diagnoses from Poli Anak must be deduplicated cleanly
+    assert [(d["diagnosa"], d["icd10"]) for d in e_beh["diagnosa_rows"]] == [
+        ("GBE", "F80.1"),
+        ("Gangguan Emosi", "F93.9"),
+    ], e_beh["diagnosa_rows"]
+
+
+def test_deep_audit_bugfixes_diabetic_polyneuropathy_midsusp_leaf_icd9_simgos_pnd002(client: TestClient):
+    from app.database import SessionLocal
+    from app.models import ValidationResult, VclaimVisit
+    from app.services.ai_coder import (
+        _is_cross_chapter_collision_code,
+        _needs_row_upgrade,
+        _resolve_icd9_from_leadterm,
+        _resolve_susp_or_sopt_override,
+    )
+    from app.services.coding_helper import (
+        _score_explicit_icd9_match,
+        suggest_icd10_for_text,
+        suggest_icd9_for_text,
+    )
+    from app.services.icd9 import get_icd9_service
+    from app.services.validator import run_all_validations
+
+    # 1. Diabetic polyneuropathy must return ONLY E11.4† G63.2* (never append redundant G62.9)
+    h_dpn = suggest_icd10_for_text("Polineuropati DM")
+    assert [x["kode"] for x in h_dpn] == ["E11.4† G63.2*"], h_dpn
+    h_dpn2 = suggest_icd10_for_text("DIABETIC POLINEUROPATI")
+    assert [x["kode"] for x in h_dpn2] == ["E11.4† G63.2*"], h_dpn2
+    assert _needs_row_upgrade("Polineuropati DM", "E11.4† G63.2*, G62.9", "ICD10", False) is True
+
+    # 2. Mid-string 'suspek'/'susp' must NOT hijack confirmed diagnosis to Z03.8 or confirmed HNP
+    h_lbp_susp = suggest_icd10_for_text("Low back pain e.c. suspek HNP lumbal")
+    assert [x["kode"] for x in h_lbp_susp] == ["M54.56"], h_lbp_susp
+    assert _is_cross_chapter_collision_code("Low back pain e.c. suspek HNP lumbal", "M54.56") is False
+    h_rhin = suggest_icd10_for_text("Rhinitis susp alergika")
+    assert not any(x["kode"] == "Z03.8" for x in h_rhin), h_rhin
+    # Leading susp HNP must return ONLY Z03.8 (never append M51.2)
+    h_lead_susp = suggest_icd10_for_text("susp HNP lumbal")
+    assert [x["kode"] for x in h_lead_susp] == ["Z03.8"], h_lead_susp
+
+    # 3. 'SEQUELLE OF TB' (double L typo) must resolve to B90.9 (not A15.0 or Z03.0)
+    h_seq = suggest_icd10_for_text("SEQUELLE OF TB")
+    assert [x["kode"] for x in h_seq] == ["B90.9"], h_seq
+    assert _resolve_susp_or_sopt_override("SEQUELLE OF TB", "Z03.0") == (
+        "B90.9",
+        "Sequelae of respiratory and unspecified tuberculosis",
+    )
+
+    # 4. ICD9_RULES & _resolve_icd9_from_leadterm must emit valid 4-digit leaf codes (never 88.2 / 86.9)
+    svc9 = get_icd9_service()
+    h_genu = suggest_icd9_for_text("Pemeriksaan X-Ray CR/DR - Genu AP & lateral (Radiologi)")
+    assert h_genu and h_genu[0]["kode"] == "88.27", h_genu
+    assert svc9.validate_code(h_genu[0]["kode"])["valid"] is True
+    h_hum = suggest_icd9_for_text("Pemeriksaan X-Ray CR/DR - Humerus AP")
+    assert h_hum and h_hum[0]["kode"] == "88.21", h_hum
+    assert svc9.validate_code(h_hum[0]["kode"])["valid"] is True
+    r_skin = _resolve_icd9_from_leadterm("Tindakan bedah minor", "Operation", ["skin"], "Operations on skin")
+    if r_skin:
+        assert svc9.validate_code(r_skin[0])["valid"] is True, r_skin
+
+    # 5. Ergo cycle cardiac retraining (93.36) must be compatible with Uji fungsi kardiorespirasi
+    sc_ergo = _score_explicit_icd9_match(
+        "Rawat Jalan - Uji fungsi kardiorespirasi sedang ( dengan ergo cycle) (Rehab Medik)",
+        "93.36",
+    )
+    assert sc_ergo > 0, sc_ergo
+
+    # 6. _needs_row_upgrade must detect US-CM ICD-10 hallucinations and invalid/non-leaf ICD-9 codes
+    assert _needs_row_upgrade("gangguan pola jalan", "R26.9", "ICD10", False) is True
+    assert _needs_row_upgrade("Disfagia", "R13.1", "ICD10", False) is True
+    assert _needs_row_upgrade("Asma persisten sedang", "J45.40", "ICD10", False) is True
+    assert _needs_row_upgrade("Tindakan bedah minor", "86.9", "ICD9", False) is True
+    assert _needs_row_upgrade("Latihan fungsi memori", "93.86", "ICD9", False) is True
+
+    # 6b. Insomnia default -> G47.0; F51.0 only when explicitly nonorganic/primary/psychogenic or drug-induced
+    from app.services.icd_dictionary import suggest_from_icd_refs
+    assert suggest_from_icd_refs(
+        "Insomnia", [{"kode": "F51.0", "deskripsi": "Nonorganic insomnia", "is_im": False}]
+    ) == []
+    assert [x["kode"] for x in suggest_icd10_for_text("Insomnia")] == ["G47.0"]
+    assert [x["kode"] for x in suggest_icd10_for_text("Insomnia nonorganik")] == ["F51.0"]
+    assert [x["kode"] for x in suggest_icd10_for_text("Insomnia psikogenik")] == ["F51.0"]
+    assert [x["kode"] for x in suggest_icd10_for_text("Insomnia e.c. obat-obatan")] == ["F51.0"]
+    assert [x["kode"] for x in suggest_icd10_for_text("Insomnia akibat obat")] == ["F51.0"]
+    assert [x["kode"] for x in suggest_icd10_for_text("Drug-induced insomnia")] == ["F51.0"]
+    assert [x["kode"] for x in suggest_icd10_for_text("susp Insomnia")] == ["Z03.8"]
+    assert _is_cross_chapter_collision_code("Insomnia", "F51.0") is True
+    assert _is_cross_chapter_collision_code("Insomnia e.c. obat-obatan", "F51.0") is False
+    assert _is_cross_chapter_collision_code("Insomnia e.c. obat-obatan", "G47.0") is True
+
+    # 6c. Single-word queries in suggest_from_icd_refs must NEVER hijack unrelated 2-word specific titles
+    fake_refs = [
+        {"kode": "T67.1", "deskripsi": "Heat syncope", "is_im": False},
+        {"kode": "A78", "deskripsi": "Q fever", "is_im": False},
+        {"kode": "R50.9", "deskripsi": "Fever, unspecified", "is_im": False},
+        {"kode": "B00.0", "deskripsi": "Eczema herpeticum", "is_im": False},
+        {"kode": "L73.0", "deskripsi": "Acne keloid", "is_im": False},
+        {"kode": "G61.1", "deskripsi": "Serum neuropathy", "is_im": False},
+        {"kode": "G50.0", "deskripsi": "Trigeminal neuralgia", "is_im": False},
+        {"kode": "H16.0", "deskripsi": "Corneal ulcer", "is_im": False},
+        {"kode": "K12.20", "deskripsi": "Buccal abscess", "is_im": False},
+        {"kode": "K41", "deskripsi": "Femoral hernia", "is_im": False},
+    ]
+    for single_q in ("Syncope", "Eczema", "Keloid", "Neuropathy", "Neuralgia", "Ulcer", "Abscess", "Hernia"):
+        assert suggest_from_icd_refs(single_q, fake_refs) == [], f"{single_q} should not match 2-word trap"
+    fever_hit = suggest_from_icd_refs("Fever", fake_refs)
+    assert fever_hit and fever_hit[0]["kode"] == "R50.9", fever_hit
+    q_fever_hit = suggest_from_icd_refs("Q fever", fake_refs)
+    assert q_fever_hit and q_fever_hit[0]["kode"] == "A78", q_fever_hit
+    assert _is_cross_chapter_collision_code("Gangguan Feeding", "F98.2") is True
+    assert _is_cross_chapter_collision_code("HNP LUMBAL", "G56.0") is True
+    assert _is_cross_chapter_collision_code("dermatitis alergi", "L28.0") is True
+
+    # 7. PND-002 must skip pure SIMGOS Kunjungan rows (_from_vclaim=False) while keeping native V-Claim rows
+    db = SessionLocal()
+    test_per = "2099-07"
+    sep_simgos = "0290R0270799V999001"
+    sep_vclaim = "0290R0270799V999002"
+    try:
+        db.add(
+            VclaimVisit(
+                facility_id=1,
+                periode=test_per,
+                no_sep=sep_simgos,
+                nama_pasien="PASIEN SIMGOS ONLY",
+                tgl_sep="2099-07-10",
+                jenis_pelayanan="Rawat Jalan",
+                status_klaim="Belum Grouping",
+                raw_data={"_sumber_import": "simgos", "_from_vclaim": False},
+            )
+        )
+        db.add(
+            VclaimVisit(
+                facility_id=1,
+                periode=test_per,
+                no_sep=sep_vclaim,
+                nama_pasien="PASIEN VCLAIM NATIVE",
+                tgl_sep="2099-07-10",
+                jenis_pelayanan="Rawat Jalan",
+                status_klaim="Siap Kirim",
+                raw_data={"_sumber_import": "vclaim", "_from_vclaim": True, "NOSEP": sep_vclaim},
+            )
+        )
+        db.commit()
+
+        run_all_validations(db, facility_id=1, periode=test_per, categories=["indikasi-pending"])
+        pnd2_seps = {
+            r.no_sep
+            for r in db.query(ValidationResult)
+            .filter(
+                ValidationResult.facility_id == 1,
+                ValidationResult.periode == test_per,
+                ValidationResult.kode_aturan == "PND-002",
+            )
+            .all()
+        }
+        assert sep_simgos not in pnd2_seps, f"Pure SIMGOS visit should not trigger PND-002: {pnd2_seps}"
+        assert sep_vclaim in pnd2_seps, f"Native V-Claim visit without E-Klaim must trigger PND-002: {pnd2_seps}"
+    finally:
+        db.query(ValidationResult).filter(ValidationResult.periode == test_per).delete(synchronize_session=False)
+        db.query(VclaimVisit).filter(VclaimVisit.no_sep.in_([sep_simgos, sep_vclaim])).delete(synchronize_session=False)
+        db.commit()
+        db.close()
+
+
+def test_strict_5_principles_doctor_text_vol3_no_site_guessing_strict_im(client: TestClient):
+    from types import SimpleNamespace
+    from app.services.ai_coder import _resolve_icd10_from_leadterm
+    from app.services.coding_helper import build_koding_entry, suggest_icd10_for_text
+    from app.services.icd10 import get_icd10_service
+
+    s10 = get_icd10_service()
+
+    # Principle 1: Distinct doctor-written diagnoses are NEVER dropped even when sharing a code (e.g. GDD + SPD -> F88),
+    # and unsplit multi-diagnosis rows containing OA must NEVER wipe out the other diagnoses!
+    mr_exact = SimpleNamespace(
+        id=99101,
+        periode="2026-12",
+        no_sep="TEST-5P-1",
+        no_rm="RM5P1",
+        nama_pasien="Pasien 5 Prinsip",
+        catatan="",
+        extracted_metadata={
+            "source_type": "excel_gabungan",
+            "poli_pdf": "Instalasi Rehab Medik",
+            "pengkajian_medis": {
+                "poli": "Instalasi Rehab Medik",
+                "diagnosis_a": "GDD ; SPD ; OA ; STT ; LBP",
+                "subyektif_s": "Nyeri lutut bilateral dan pinggang lumbal, benjolan regio colli",
+                "obyektif_o": "Regio genu bilateral bengkak, massa regio leher/colli, nyeri lumbal L4-L5",
+                "tindakan": "",
+            },
+            "koding_override": {
+                "diagnosa_rows": [
+                    {"poli": "Instalasi Rehab Medik", "diagnosa": "GDD", "icd10": "F88", "sumber": "ai"},
+                    {"poli": "Instalasi Rehab Medik", "diagnosa": "SPD", "icd10": "F88", "sumber": "ai"},
+                    {"poli": "Instalasi Rehab Medik", "diagnosa": "OA", "icd10": "M19.9", "sumber": "ai"},
+                    {"poli": "Instalasi Rehab Medik", "diagnosa": "STT", "icd10": "D21.9", "sumber": "ai"},
+                    {"poli": "Instalasi Rehab Medik", "diagnosa": "LBP", "icd10": "M54.5", "sumber": "ai"},
+                ],
+                "tindakan_rows": [],
+            },
+        },
+    )
+    entry = build_koding_entry(mr_exact, include_db_saran=False)
+    # All 5 distinct doctor-written diagnoses must remain intact (neither added nor removed)
+    # Principle 4: Unstated sites in OA, STT, LBP must NEVER be guessed from S/O/P!
+    assert [(d["diagnosa"], d["icd10"]) for d in entry["diagnosa_rows"]] == [
+        ("GDD", "F88"),
+        ("SPD", "F88"),
+        ("OA", "M19.9"),
+        ("STT", "D21.9"),
+        ("LBP", "M54.5"),
+    ], entry["diagnosa_rows"]
+
+    # Also verify unsplit single-sheet multi-diagnosis with OA keeps all codes without wiping to M19.9
+    mr_unsplit = SimpleNamespace(
+        id=99102,
+        periode="2026-12",
+        no_sep="TEST-5P-2",
+        no_rm="RM5P2",
+        nama_pasien="Pasien 5 Prinsip Unsplit",
+        catatan="",
+        extracted_metadata={
+            "source_type": "excel_gabungan",
+            "poli_pdf": "Instalasi Rehab Medik",
+            "pengkajian_medis": {
+                "poli": "Instalasi Rehab Medik",
+                "diagnosis_a": "GDD ; OA ; STT ; LBP",
+                "subyektif_s": "Nyeri lutut dan pinggang lumbal, benjolan regio colli",
+                "obyektif_o": "Regio genu bengkak, massa colli, nyeri lumbal",
+                "tindakan": "",
+            },
+        },
+    )
+    entry_unsplit = build_koding_entry(mr_unsplit, include_db_saran=False)
+    assert entry_unsplit["diagnosa_rows"][0]["icd10"] == "F88, M19.9, D21.9, M54.5", entry_unsplit["diagnosa_rows"]
+
+    # Principle 4 (positive): When location IS explicitly written in Diagnosa, code the exact site
+    assert suggest_icd10_for_text("OA Genu")[0]["kode"] == "M17.0"
+    assert suggest_icd10_for_text("STT colli")[0]["kode"] == "D21.0"
+    assert suggest_icd10_for_text("LBP lumbal")[0]["kode"] == "M54.56"
+    assert suggest_icd10_for_text("Impaksi 38")[0]["kode"] == "K01.17"
+
+    # Principle 3 & 5: WHO Volume 3 standard leaf codes (A91, B86, J47, N40) are VALID (not KURANG_SPESIFIK),
+    # and AI guessing an IM code casually must fall back to WHO Volume 3 standard code!
+    for std_code in ("A91", "B86", "J47", "N40"):
+        v = s10.validate_code(std_code)
+        assert v["status"] == "VALID" and v["valid"] is True, f"{std_code} -> {v}"
+
+    # Genuine 3-char non-leaf WHO categories (having standard WHO children) remain KURANG_SPESIFIK
+    assert s10.validate_code("I11")["status"] == "KURANG_SPESIFIK"
+    assert s10.validate_code("K40")["status"] == "KURANG_SPESIFIK"
+
+    # Principle 3: WHO Vol.3 takes priority over AI guessed ai_kode
+    res_vol3 = _resolve_icd10_from_leadterm(
+        "Scabies", "Scabies", [], "Scabies", ai_kode="B86.9"
+    )
+    assert res_vol3 and res_vol3[0] == "B86", res_vol3
+
+    res_imp = _resolve_icd10_from_leadterm(
+        "Gigi Impaksi", "Impacted", ["tooth"], "Impacted tooth", ai_kode="K01.19"
+    )
+    assert res_imp and res_imp[0] == "K01.1", res_imp
+
+    # Explicit IM written in Diagnosa still resolves accurately to IM
+    assert suggest_icd10_for_text("BE eksaserbasi")[0]["kode"] == "J47.1"
+    assert suggest_icd10_for_text("BE stabil")[0]["kode"] == "J47.0"
+    assert suggest_icd10_for_text("DHF syok")[0]["kode"] == "A91.0"
+    assert suggest_icd10_for_text("ACOS")[0]["kode"] == "J44.90"
+    assert suggest_icd10_for_text("Fraktur kompresi lumbal")[0]["kode"] == "S32.00"
+
 
 
 

@@ -1037,8 +1037,24 @@ class ICD10Service:
 
         codes_present = {entry.get("kode_otomatis") for entry in results if entry.get("kode_otomatis")}
         has_ht = any(c == "I10" for c in codes_present)
-        has_hf = any(c.startswith("I50") for c in codes_present)
-        has_rf = any(c.startswith(("N18", "N19")) for c in codes_present)
+        has_hf = any(c.startswith("I50") or c == "I11.0" for c in codes_present)
+        has_rf = any(c.startswith(("N18", "N19", "I12")) for c in codes_present)
+        is_ckd_stage5 = any(
+            (entry.get("kode_otomatis") or "").upper() == "N18.5"
+            or (
+                (
+                    (entry.get("kode_otomatis") or "").startswith(("N18", "N19", "I12", "I13"))
+                    or bool(re.search(r"\b(?:ckd|pgk|renal|ginjal)\b", row_text_blob(entry)))
+                )
+                and bool(
+                    re.search(
+                        r"\b(?:stage|st\.?|std|grade|gr)\s*5\b|\bg5\b|\besrd\b|\bon\s+hd\b|\bhemodial[iy]s",
+                        row_text_blob(entry),
+                    )
+                )
+            )
+            for entry in results
+        )
 
         # 1. Dynamic Vol 1 Excludes "(due to | with) <condition> (<code_ref>)" triggers.
         for entry in results:
@@ -1069,6 +1085,8 @@ class ICD10Service:
                     matched = all(tok in blob for tok in phrase_tokens)
                     if not matched and "renal" in phrase_tokens and other_code.startswith(("N18", "N19", "I12")):
                         matched = True
+                    if matched and "renal" in phrase_tokens and other_code.startswith("N17"):
+                        matched = False
                     # Guard: WHO 'due to hypertension (I11/I12/I13)' refers to systemic hypertension (I10-I15),
                     # never pulmonary (I27.*), portal (K76.6), intracranial (G93.2), or ocular (H40.0) hypertension.
                     if matched and target_base in {"I11", "I11.0", "I12", "I13"} and "hypertension" in phrase_tokens:
@@ -1080,7 +1098,7 @@ class ICD10Service:
                     resolved_target = target_base
                     if target_base == "I13":
                         if has_hf and has_rf:
-                            resolved_target = "I13.2"
+                            resolved_target = "I13.2" if is_ckd_stage5 else "I13.0"
                         elif has_hf:
                             resolved_target = "I13.0"
                         elif has_rf:
@@ -1129,14 +1147,23 @@ class ICD10Service:
                         }
                     )
 
-        if (has_ht and has_hf and has_rf) or (
-            any(c.startswith("I11") for c in codes_present) and any(c.startswith("I12") for c in codes_present)
+        has_i13 = any(c.startswith("I13") for c in codes_present)
+        if (
+            (has_hf and has_rf)
+            or (any(c.startswith("I11") for c in codes_present) and any(c.startswith("I12") for c in codes_present))
+            or (has_i13 and any(c == "I10" or c.startswith(("I11", "I12", "I50", "N18", "N19")) for c in codes_present))
         ):
-            i13_detail = self.repo.lookup_code("I13.2") or self.repo.lookup_code("I13")
-            if i13_detail:
-                involved = sorted(
-                    [c for c in codes_present if c == "I10" or c.startswith(("I11", "I12", "I50", "N18", "N19"))]
-                )
+            target_i13 = "I13.2" if is_ckd_stage5 else "I13.0"
+            i13_detail = self.repo.lookup_code(target_i13) or self.repo.lookup_code("I13")
+            involved = sorted(
+                [
+                    c for c in codes_present
+                    if c == "I10"
+                    or c.startswith(("I11", "I12", "I13", "I50", "N18", "N19"))
+                    or ((has_hf or has_i13) and (c == "J81" or c.startswith("J81.")))
+                ]
+            )
+            if i13_detail and len(involved) >= 2:
                 key = (tuple(involved), i13_detail["kode"])
                 if key not in seen_keys:
                     seen_keys.add(key)
@@ -1152,6 +1179,41 @@ class ICD10Service:
                             "halaman_pdf": i13_detail.get("halaman_pdf"),
                         }
                     )
+
+        # 2b. Vol 1 Includes on I11: HHD (I11.*) already includes HT (I10), and HHD + HF (I50.*) -> I11.0 (when no CKD/I13)
+        if not has_rf and not has_i13:
+            i11_codes = sorted(c for c in codes_present if c.startswith("I11"))
+            if i11_codes:
+                has_i11_0 = "I11.0" in i11_codes
+                if has_i11_0 or has_hf:
+                    target_i11 = "I11.0"
+                else:
+                    target_i11 = i11_codes[0]
+                i11_detail = self.repo.lookup_code(target_i11) or self.repo.lookup_code("I11")
+                involved_i11 = sorted(
+                    [
+                        c for c in codes_present
+                        if c == "I10"
+                        or c.startswith(("I11", "I50"))
+                        or ((has_i11_0 or has_hf) and (c == "J81" or c.startswith("J81.")))
+                    ]
+                )
+                if i11_detail and len(involved_i11) >= 2:
+                    key = (tuple(involved_i11), i11_detail["kode"])
+                    if key not in seen_keys:
+                        seen_keys.add(key)
+                        combos.append(
+                            {
+                                "kode_gabungan": i11_detail["kode"],
+                                "judul": i11_detail["judul"],
+                                "dari_kode": involved_i11,
+                                "sumber_aturan": (
+                                    f"Aturan Includes pada I11 (Vol.1 hal. {i11_detail.get('halaman_pdf') or '-'}): "
+                                    f"gabungkan hipertensi/gagal jantung hipertensif ({', '.join(involved_i11)}) menjadi {i11_detail['kode']}."
+                                ),
+                                "halaman_pdf": i11_detail.get("halaman_pdf"),
+                            }
+                        )
 
         # 3. Vol 1 Excludes: tuberculous pneumothorax (current disease) is included in A15-A16, not J93.-
         tb_codes = sorted(c for c in codes_present if c.startswith(("A15", "A16")))
@@ -1178,6 +1240,76 @@ class ICD10Service:
                                 "halaman_pdf": tb_detail.get("halaman_pdf"),
                             }
                         )
+
+        # 3b. Vol 1 Excludes on J81: pulmonary oedema with mention of heart disease NOS or heart failure -> I50.1 / I11.0 / I13.*
+        j81_codes = sorted(c for c in codes_present if c == "J81" or c.startswith("J81."))
+        if j81_codes:
+            i13_hf_codes = sorted(c for c in codes_present if c in {"I13.0", "I13.2"})
+            i11_0_codes = sorted(c for c in codes_present if c == "I11.0")
+            i50_hf_codes = sorted(c for c in codes_present if c in {"I50", "I50.0", "I50.9"})
+            j81_detail = self.repo.lookup_code("J81")
+            if i13_hf_codes:
+                tgt_code = "I13.2" if "I13.2" in i13_hf_codes else "I13.0"
+                tgt_detail = self.repo.lookup_code(tgt_code)
+                if tgt_detail:
+                    for src_c in i13_hf_codes:
+                        for j81_c in j81_codes:
+                            key = (tuple(sorted([src_c, j81_c])), tgt_detail["kode"])
+                            if key not in seen_keys:
+                                seen_keys.add(key)
+                                combos.append(
+                                    {
+                                        "kode_gabungan": tgt_detail["kode"],
+                                        "judul": tgt_detail["judul"],
+                                        "dari_kode": [src_c, j81_c],
+                                        "sumber_aturan": (
+                                            f"Aturan Excludes pada J81 (Vol.1 hal. {(j81_detail or {}).get('halaman_pdf') or '-'}): "
+                                            f"edem paru akibat gagal jantung sudah tercakup pada {tgt_detail['kode']}."
+                                        ),
+                                        "halaman_pdf": tgt_detail.get("halaman_pdf"),
+                                    }
+                                )
+            elif i11_0_codes:
+                i11_0_detail = self.repo.lookup_code("I11.0")
+                if i11_0_detail:
+                    for j81_c in j81_codes:
+                        key = (tuple(sorted(["I11.0", j81_c])), i11_0_detail["kode"])
+                        if key not in seen_keys:
+                            seen_keys.add(key)
+                            combos.append(
+                                {
+                                    "kode_gabungan": i11_0_detail["kode"],
+                                    "judul": i11_0_detail["judul"],
+                                    "dari_kode": ["I11.0", j81_c],
+                                    "sumber_aturan": (
+                                        f"Aturan Excludes pada J81 (Vol.1 hal. {(j81_detail or {}).get('halaman_pdf') or '-'}): "
+                                        f"edem paru akibat gagal jantung hipertensif sudah tercakup pada I11.0."
+                                    ),
+                                    "halaman_pdf": i11_0_detail.get("halaman_pdf"),
+                                }
+                            )
+            elif i50_hf_codes and not has_rf and not has_i13 and not any(c.startswith("I11") for c in codes_present):
+                i50_1_detail = self.repo.lookup_code("I50.1")
+                if i50_1_detail:
+                    for hf_c in i50_hf_codes:
+                        for j81_c in j81_codes:
+                            key = (tuple(sorted([hf_c, j81_c])), i50_1_detail["kode"])
+                            if key in seen_keys:
+                                continue
+                            seen_keys.add(key)
+                            combos.append(
+                                {
+                                    "kode_gabungan": i50_1_detail["kode"],
+                                    "judul": i50_1_detail["judul"],
+                                    "dari_kode": [hf_c, j81_c],
+                                    "sumber_aturan": (
+                                        f"Aturan Excludes pada J81 (Vol.1 hal. {(j81_detail or {}).get('halaman_pdf') or '-'}): "
+                                        f"'pulmonary oedema with mention of heart disease NOS or heart failure (I50.1)'. "
+                                        f"Gabungkan {hf_c} + {j81_c} menjadi {i50_1_detail['kode']}."
+                                    ),
+                                    "halaman_pdf": i50_1_detail.get("halaman_pdf"),
+                                }
+                            )
 
         # 4. BA Kesepakatan 2023 & PMK 26/2021 combination rules (KK-005)
         if enable_ba_rules:

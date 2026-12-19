@@ -980,11 +980,6 @@ export default function KodingPage() {
   const sevenDaysAgoIso = getLocalIsoDate(-6);
   const isTodayActive = tanggalAwal === todayIso && tanggalAkhir === todayIso;
   const isLast7DaysActive = tanggalAwal === sevenDaysAgoIso && tanggalAkhir === todayIso;
-  const isLatestDateActive = Boolean(
-    quickSummary?.latest_date &&
-      tanggalAwal === quickSummary.latest_date &&
-      tanggalAkhir === quickSummary.latest_date
-  );
 
   function goToPage(nextPage: number, scrollToTop = false) {
     setPage(nextPage);
@@ -2745,24 +2740,6 @@ export default function KodingPage() {
             <Calendar className="h-3 w-3" aria-hidden="true" />
             Hari Ini
           </button>
-          {quickSummary?.latest_date && quickSummary.latest_date !== todayIso && (
-            <button
-              type="button"
-              onClick={() =>
-                isLatestDateActive
-                  ? applyQuickDate("", "")
-                  : applyQuickDate(quickSummary.latest_date, quickSummary.latest_date)
-              }
-              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-                isLatestDateActive
-                  ? "border-bpjs-600 bg-bpjs-600 text-white shadow-sm"
-                  : "border-bpjs-500/40 bg-bpjs-50 text-bpjs-800 hover:bg-bpjs-100"
-              }`}
-            >
-              <Calendar className="h-3 w-3" aria-hidden="true" />
-              Tgl Terbaru ({quickSummary.latest_date})
-            </button>
-          )}
           <button
             type="button"
             onClick={() =>
@@ -2908,18 +2885,6 @@ export default function KodingPage() {
             <strong>Periode</strong> agar halaman tetap cepat dan ringan.
           </p>
           <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
-            {quickSummary?.latest_date && (
-              <button
-                type="button"
-                onClick={() =>
-                  applyQuickDate(quickSummary.latest_date, quickSummary.latest_date)
-                }
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-bpjs-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-bpjs-700"
-              >
-                <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
-                Tampilkan Tgl Terbaru ({quickSummary.latest_date})
-              </button>
-            )}
             <button
               type="button"
               onClick={() => applyQuickDate(todayIso, todayIso)}

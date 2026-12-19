@@ -30,14 +30,19 @@ from app.services.coding_helper import (
     extract_supporting_clinical_text,
     extract_tonometri_info,
     filter_mr_by_date_range,
+    has_spirometri_evidence,
     is_hf_chf_adhf_diagnosa,
     is_nonorganic_or_drug_insomnia,
+    is_numbering_noise_text,
+    is_ppok_diagnosa,
     is_pregnancy_context,
     is_rehab_context_text,
+    is_vital_signs_tindakan_text,
     normalize_clinical_diagnosis_text,
     reconcile_icd9_with_db,
     reconcile_icd10_with_db,
     resolve_age_specific_icd10_override,
+    split_neuro_ec_pair,
     resolve_mr_dates,
     resolve_patient_age_context,
     split_dental_fdi_notation,
@@ -451,6 +456,28 @@ def _is_cross_chapter_collision_code(teks: str, kode: str) -> bool:
         return True
     if cu == "L28.0" and re.search(r"\b(?:dermatitis\s+alergi|allergic\s+(?:contact\s+)?dermatitis)\b", tl):
         return True
+    if cu == "M72.1" and not re.search(r"\bknuckle\b", tl):
+        return True
+    if cu == "D47.1" and re.search(r"\b(?:ccs|coronary|koroner)\b", tl):
+        return True
+    if cu == "A06.4" and re.search(r"\bhepatitis\b", tl):
+        return True
+    if cu == "I31.3" and re.search(r"\bpleura\b", tl) and not re.search(r"\bpericard", tl):
+        return True
+    if cu == "I45.9" and re.search(r"\b(?:ms|mitral)\b", tl):
+        return True
+    if cu == "I49.0" and re.search(r"\b(?:af|afrvr|atrial)\b", tl) and not re.search(r"\bventricular\s+fibril", tl):
+        return True
+    if cu == "I49.2" and re.search(r"\b(?:pvc|vpc|ves|ventricular)\b", tl):
+        return True
+    if cu == "E27.8" and re.search(r"\b(?:renal|ginjal)\b", tl):
+        return True
+    if cu == "R50.9" and re.search(r"\b(?:tifoid|typhoid|typhus)\b", tl):
+        return True
+    if cu == "I87.8" and re.search(r"\bhepatop", tl):
+        return True
+    if cu == "I69.4" and re.search(r"\b(?:post\s+stroke|sequel[ae]+.*stroke|stroke\s+fase\s+kronik|post\s+snh)\b", tl) and not re.search(r"\b(?:ich|ivh|sah|hemorag|haemorrhag|perdarahan)\b", tl):
+        return True
     return False
 
 
@@ -624,9 +651,9 @@ def _resolve_patient_sitb(
 
 
 def _strip_icd9_doctor_note(teks: str) -> str:
-    """Strip trailing doctor/lab/radiology parentheticals so identical procedures share one AI cache key."""
+    """Strip trailing doctor/lab/radiology parentheticals (even with nested parens like Sp.JP(K)) so identical procedures share one AI cache key."""
     cleaned = re.sub(
-        r"\s*\(\s*(?:dr\.?|dokter|sp\.|subsp\.|laboratorium|radiologi)[^()]*\)\s*$",
+        r"\s*\(\s*(?:dr\.?|dokter|sp\.|subsp\.|laboratorium|radiologi).*\)\s*$",
         "",
         (teks or "").strip(),
         flags=re.IGNORECASE,
@@ -1436,7 +1463,8 @@ def _call_ai_batch(items: List[Dict[str, Any]], _retry: int = 0) -> Tuple[Dict[i
             "JANGAN PERNAH menggabungkan 2 kode berbeda dengan koma dalam 1 item (contoh salah: 'M54.5, K30') — setiap diagnosa berbeda WAJIB menjadi objek terpisah di 'items'. "
             "PERTAHANKAN penulisan asli tiap segmen dokter pada field 'nama' tanpa menambah/mengurangi kata. "
             "Pengecualian: kombinasi etiologi+manifestasi dagger-asterisk (mis. 'DM neuropati', 'DM retinopati', 'DM nefropati', 'Meningitis TB', "
-            "'Anemia pada CKD') tetap 1 item agar dicocokkan sebagai pasangan dagger-asterisk di kamus.\n"
+            "'Anemia pada CKD') tetap 1 item agar dicocokkan sebagai pasangan dagger-asterisk di kamus. "
+            "Sebaliknya, untuk defisit/gejala sisa neurologis dengan 'e.c.' penyebab (mis. 'Hemiparese sinistra e.c ICH', 'Hemiparese dextra ec SNH/stroke fase kronik', 'Disartria ec stroke fase kronik', 'GDD e.c CP Spastik'), WAJIB split menjadi 2 item terpisah dan kode keduanya (mis. G81.9 & I61.9/I69.1/I69.3, R47.1 & I69.3, F88 & G80.1).\n"
             "2. CARI LEAD TERM & ISTILAH BAKU VOLUME 3 (Tahap B): Untuk MASING-MASING segmen hasil split, terjemahkan singkatan, typo, dan istilah Indonesia "
             "(mengacu pada teks diagnosa tertulis & kolom 'poli' saja) menjadi istilah medis bahasa Inggris baku untuk Indeks Alfabetis WHO ICD-10 Vol. 3:\n"
             "   - 'lead_term': kata kunci kondisi/penyakit utama bahasa Inggris baku sesuai Volume 3 (mis. 'Polyp', 'Delay', 'Autism', 'Hypertension', 'Diabetes', 'Displacement', 'Caries', 'Observation', 'Sequelae', 'Infarction', 'Failure', 'Insomnia').\n"
@@ -1449,9 +1477,9 @@ def _call_ai_batch(items: List[Dict[str, Any]], _retry: int = 0) -> Tuple[Dict[i
             "GBRE = Receptive language disorder (F80.2); ADHD = Attention-deficit hyperactivity disorder (F90.0); ITB syndrome = Iliotibial band syndrome (M76.3); "
             "Joint stiffness (non-TMJ) = Stiffness of joint (M25.6); CPSP = I69.8/R52.2 (BUKAN K07.60/G89).\n"
             "- Mata: MGD / Meibomian gland dysfunction = Other specified disorders of eyelid (H02.8); Trikiasis = H02.0.\n"
-            "- Jantung: AR (Aortic regurgitation) = I35.1; MR = I34.0; TR = I36.1; HHD = I11.9.\n"
+            "- Jantung: AR (Aortic regurgitation) = I35.1; MR = I34.0; TR = I36.1; MS (Mitral Stenosis) = I05.0 (BUKAN I45.9); HHD = I11.9; CCS (Chronic Coronary Syndrome) = I25.1 (BUKAN D47.1); AFRVR / AF = I48 (BUKAN I49.0); PVC / VPC = I49.3 (BUKAN I49.2); RBBB = I45.1; LBBB = I44.7; DCM = I42.0; OMI = I25.2; PAD (Peripheral Arterial Disease) = I73.9 (BUKAN M72.1); ALO (Acute Lung Oedema / Edem Paru) = J81; Efusi pleura = J90 (BUKAN I31.3); Renal cyst = N28.1 (BUKAN E27.8); Congestive hepatopathy = K76.1 (BUKAN I87.8); Hepatitis B = B18.1 (BUKAN A06.4); Demam tifoid = A01.0 (BUKAN R50.9).\n"
             "- Umum/Dalam/Paru/Saraf/THT/Gigi: HT = I10; DM/DMT2 = E11.9; PPOK = J44.9 (J44.1 eksaserbasi, J44.90 HANYA jika ACOS tertulis); SOPT = B90.9; susp/obs TB di awal = Z03.0; "
-            "susp/obs lain di awal = Z03.8; BE = J47 (J47.0/J47.1 HANYA jika stabil/eksaserbasi tertulis); ISK = N39.0; SNH = I63.9; ICH = I61.9; Hemiparesis = G81.9; Myalgia = M79.1; "
+            "susp/obs lain di awal = Z03.8; BE = J47 (J47.0/J47.1 HANYA jika stabil/eksaserbasi tertulis); ISK = N39.0; SNH = I63.9; Post stroke / Sequele stroke / Post SNH = I69.3 (BUKAN I69.4, kecuali tertulis perdarahan/ICH/IVH/SAH); ICH = I61.9; Hemiparesis = G81.9; Myalgia = M79.1; "
             "Insomnia = G47.0 (F51.0 HANYA jika nonorganik/psikogenik atau akibat obat-obatan tertulis); "
             "HNP Lumbal = M51.2 (M51.1† G55.1* HANYA jika radikulopati tertulis di diagnosa); Spondylolistesis lumbal = M43.16; "
             "OA tanpa lokasi = M19.9 (JANGAN menebak lokasi); OA Genu = M17.0; LBP = M54.5; STT tanpa lokasi = D21.9; "
@@ -1766,6 +1794,7 @@ def validate_entry_with_who_case_rules(
     sitb_number: str = "",
     enforce_sitb: bool = False,
     clinical_context: str = "",
+    meta: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Run Uji Kaidah Kasus ICD-10 (highest-score lookup + age rules + SITB check + Vol.1 validation)."""
     diag_rows = entry.get("diagnosa_rows") or []
@@ -1783,6 +1812,54 @@ def validate_entry_with_who_case_rules(
     is_ped_non_preg = bool(
         age_ctx and (age_ctx.get("is_child_under15") or age_ctx.get("is_neonate")) and not is_pregnancy
     )
+    has_spiro_case = has_spirometri_evidence(
+        meta=meta,
+        clinical_context=clinical_context,
+        tindakan_rows=entry.get("tindakan_rows") or [],
+        sep_date_iso=str(entry.get("tgl_sep") or ""),
+    )
+    # Expand neurological 'X e.c. Y' (e.g. 'Hemiparese sinistra e.c ICH') into two coded rows so both are coded.
+    expanded_diag_rows: List[Dict[str, Any]] = []
+    expanded_any = False
+    for dr in diag_rows:
+        if not isinstance(dr, dict) or dr.get("sumber") == "manual":
+            expanded_diag_rows.append(dr)
+            continue
+        pair = split_neuro_ec_pair(str(dr.get("diagnosa") or ""))
+        if not pair:
+            expanded_diag_rows.append(dr)
+            continue
+        left_txt, right_txt = pair
+        expanded_any = True
+        for seg_txt in (left_txt, right_txt):
+            new_row = dict(dr)
+            new_row["diagnosa"] = seg_txt
+            new_row["icd10"] = ""
+            new_row["deskripsi_icd10"] = ""
+            sugg_seg = suggest_icd10_for_text(seg_txt, extra_refs=icd10_refs, use_ref_fallback=True)
+            if seg_txt == right_txt and re.search(r"\b(?:cerebral\s+infarction|snh|stroke|sequel\w*)\b", seg_txt, re.I) and not re.search(r"\b(?:akut|acute|ich|ivh|sah|hemorag|perdarahan)\b", seg_txt, re.I):
+                c_k, c_d = "I69.3", "Sequelae of cerebral infarction"
+            elif seg_txt == right_txt and re.search(r"\bich\b", seg_txt, re.I) and re.search(r"\b(?:kronik|chronic|sequel\w*|post)\b", seg_txt, re.I):
+                c_k, c_d = "I69.1", "Sequelae of intracerebral haemorrhage"
+            elif seg_txt == right_txt and re.search(r"\bich\b", seg_txt, re.I):
+                c_k, c_d = "I61.9", "Intracerebral haemorrhage, unspecified"
+            elif sugg_seg:
+                c_k = str(sugg_seg[0].get("kode") or "").strip().upper()
+                c_d = str(sugg_seg[0].get("deskripsi") or "").strip()
+            else:
+                c_k, c_d = "", ""
+            if c_k:
+                ref_seg = exact_map.get(c_k) if exact_map else None
+                final_d = (ref_seg or {}).get("deskripsi") or c_d
+                new_row["icd10"] = c_k
+                new_row["deskripsi_icd10"] = final_d
+                new_row["icd10_valid_db"] = (not exact_map) or (c_k in exact_map)
+                new_row["icd10_db_status"] = "exact" if new_row["icd10_valid_db"] else ""
+                new_row["icd10_db_kode"] = c_k
+                new_row["icd10_db_deskripsi"] = final_d
+            expanded_diag_rows.append(new_row)
+    if expanded_any:
+        diag_rows[:] = expanded_diag_rows
     case_items: List[Dict[str, str]] = []
     case_row_indices: List[int] = []
     for row_idx, dr in enumerate(diag_rows):
@@ -1820,12 +1897,28 @@ def validate_entry_with_who_case_rules(
                 raw_code = ""
                 dr["icd10"] = ""
 
-        # Enforce explicit facility rules for susp/observasi (Z03.0 / Z03.8), SOPT (B90.9), and Echo EF > 50 (Z03.5 for HF/CHF/ADHF)
+        # Enforce explicit facility rules for susp/observasi (Z03.0 / Z03.8), SOPT (B90.9), Echo EF > 50 (Z03.5), and PPOK without spiro (Z03.8)
         rule_override = _resolve_susp_or_sopt_override(diag_txt, first_tok or raw_code)
         if not rule_override and dr.get("sumber") != "manual" and clinical_context and is_hf_chf_adhf_diagnosa(diag_txt):
             ef_val_who = extract_echo_ef_value(clinical_context=clinical_context)
             if ef_val_who is not None and ef_val_who > 50.0:
                 rule_override = ("Z03.5", "Observation for other suspected cardiovascular diseases")
+        if not rule_override and dr.get("sumber") != "manual" and not has_spiro_case and is_ppok_diagnosa(diag_txt):
+            rule_override = ("Z03.8", "Observation for other suspected diseases and conditions")
+        if (
+            not rule_override
+            and dr.get("sumber") != "manual"
+            and (first_tok == "I69.4" or raw_code == "I69.4")
+            and not re.search(r"\b(?:ich|ivh|sah|hemorag|haemorrhag|perdarahan)\b", diag_txt, re.IGNORECASE)
+        ):
+            rule_override = ("I69.3", "Sequelae of cerebral infarction")
+        if (
+            not rule_override
+            and dr.get("sumber") != "manual"
+            and (first_tok == "R51" or raw_code == "R51")
+            and not re.search(r"\bfacial\s+pain\b", diag_txt, re.IGNORECASE)
+        ):
+            rule_override = ("R51.0", "Headache, unspecified")
         if rule_override and (not exact_map or rule_override[0] in exact_map):
             target_obs_code, default_obs_desc = rule_override
             prev_tok = first_tok or raw_code
@@ -2382,6 +2475,7 @@ def validate_upload_batch_with_who(
             sitb_number=sitb_num,
             enforce_sitb=True,
             clinical_context=extract_supporting_clinical_text(meta_existing),
+            meta=meta_existing,
         )
         tind_validated, _, _ = validate_doctor_icd9_rows(
             entry.get("tindakan_rows") or [],
@@ -2644,7 +2738,7 @@ def run_ai_batch_coding(
                     except Exception:
                         pass
 
-                if refs_pool:
+                if refs_pool and not loc_hits:
                     seg_refs = suggest_from_icd_refs(seg_norm, refs_pool, limit=2)
                     for rh in seg_refs:
                         k_rh = (rh.get("kode") or "").strip()
@@ -2663,7 +2757,7 @@ def run_ai_batch_coding(
                 if best_k:
                     seg_info["kandidat_vol1"] = f"{best_k} - {best_d}".strip(" -")
                 analisis_segmen.append(seg_info)
-            ref_hints = ref_hints[:12]
+            ref_hints = ref_hints[:5]
         elif sistem_str == "ICD9":
             ref_hints = suggest_from_icd_refs(teks_str, refs_pool, limit=2) if refs_pool else []
             try:
@@ -2809,7 +2903,9 @@ def run_ai_batch_coding(
 
         def _clinical_trigger_tag(diag_txt: str, clin_txt: str, row_poli: str = "") -> str:
             # Strict diagnosis-only fidelity: never infer site/severity/IM triggers from S/O/P.
-            # Keep only Echo EF > 50% verification marker for HF/CHF/ADHF.
+            # Keep only Echo EF > 50% (HF/CHF/ADHF) and Spirometri (PPOK/COPD) verification markers.
+            if is_ppok_diagnosa(diag_txt):
+                return "spiro" if has_spirometri_evidence(clinical_context=clin_txt, diag_text=diag_txt) else "nospiro"
             if not clin_txt:
                 return ""
             if is_hf_chf_adhf_diagnosa(diag_txt):
@@ -2848,6 +2944,10 @@ def run_ai_batch_coding(
                 if is_konsul_mr and existing_code and not is_merged and not is_collision and not is_konsul_fix:
                     continue
                 if not teks or teks == "-":
+                    continue
+                if sistem == "ICD10" and is_numbering_noise_text(teks):
+                    continue
+                if sistem == "ICD9" and is_vital_signs_tindakan_text(teks):
                     continue
                 # Rehab Medik & explicit doctor ICD-9 codes never use AI: validate directly against icd9.db.
                 # On mixed Rehab + non-Rehab SEPs (e.g. Rehab + Mata/THT), still allow AI ICD-9 for
@@ -2924,17 +3024,19 @@ def run_ai_batch_coding(
 
     uncached_list = list(unique_uncached.values())
     tokens_used = 0
-    # Batch complex merged diagnoses in groups of 4 and standard items in groups of AI_BATCH_SIZE,
-    # running chunks concurrently so collective coding completes in a few parallel round-trips.
+    # Batch complex merged diagnoses in groups of up to 8 and standard items in groups of up to 18
+    # (respecting smaller explicit AI_BATCH_SIZE overrides in tests), running chunks concurrently.
     chunks: List[List[Dict[str, Any]]] = []
     cur_complex: List[Dict[str, Any]] = []
     cur_normal: List[Dict[str, Any]] = []
-    max_batch = max(4, int(settings.AI_BATCH_SIZE or 12))
+    cfg_batch = max(4, int(settings.AI_BATCH_SIZE or 12))
+    complex_batch = 4 if cfg_batch <= 4 else min(8, cfg_batch)
+    max_batch = cfg_batch if cfg_batch <= 4 else min(18, cfg_batch + 6)
     for it in uncached_list:
         is_complex = _is_merged_or_unsplit_text(it["teks"], sistem=it["sistem"]) or len(it["teks"]) > 150
         if is_complex:
             cur_complex.append(it)
-            if len(cur_complex) >= 4:
+            if len(cur_complex) >= complex_batch:
                 chunks.append(cur_complex)
                 cur_complex = []
         else:
@@ -2976,9 +3078,9 @@ def run_ai_batch_coding(
                 failed_items.extend(ch)
             _emit_progress(1, total_chunks, f"Auto-Koding AI (1/{total_chunks} batch • {total_terms} istilah)...")
     else:
-        # Limit concurrent API requests to 3 to avoid rate-limit (429) drops on large uploads.
+        # Run up to 6 concurrent API requests for fast throughput without overwhelming upstream rate limits.
         done_chunks = 0
-        with ThreadPoolExecutor(max_workers=min(3, len(chunks))) as pool:
+        with ThreadPoolExecutor(max_workers=min(6, len(chunks))) as pool:
             fut_to_ch = {pool.submit(_call_ai_batch, ch): ch for ch in chunks}
             for fut in as_completed(fut_to_ch):
                 ch = fut_to_ch[fut]
@@ -3051,21 +3153,40 @@ def run_ai_batch_coding(
             f"Memulihkan {len(dedup_retry)} istilah AI yang terlewat...",
         )
         next_failed: List[Dict[str, Any]] = []
-        for i_r in range(0, len(dedup_retry), recovery_batch_size):
-            mini_ch = dedup_retry[i_r : i_r + recovery_batch_size]
-            try:
-                res_map_r, tok_r = _call_ai_batch(mini_ch)
-                chunk_results.append((mini_ch, res_map_r, tok_r))
-                for it in mini_ch:
-                    if not _accept_or_reject_hit(it, res_map_r.get(it["idx"])):
-                        next_failed.append(it)
-            except Exception as rec_exc:
-                chunk_errors.append(str(rec_exc))
-                next_failed.extend(mini_ch)
-                if classify_ai_error(rec_exc).get("code") in {"quota_exceeded", "auth_invalid", "unconfigured"}:
-                    fatal_auth_or_quota = True
-                    next_failed.extend(dedup_retry[i_r + recovery_batch_size :])
-                    break
+        mini_batches = [
+            dedup_retry[i_r : i_r + recovery_batch_size]
+            for i_r in range(0, len(dedup_retry), recovery_batch_size)
+        ]
+        if len(mini_batches) <= 1:
+            for mini_ch in mini_batches:
+                try:
+                    res_map_r, tok_r = _call_ai_batch(mini_ch)
+                    chunk_results.append((mini_ch, res_map_r, tok_r))
+                    for it in mini_ch:
+                        if not _accept_or_reject_hit(it, res_map_r.get(it["idx"])):
+                            next_failed.append(it)
+                except Exception as rec_exc:
+                    chunk_errors.append(str(rec_exc))
+                    next_failed.extend(mini_ch)
+                    if classify_ai_error(rec_exc).get("code") in {"quota_exceeded", "auth_invalid", "unconfigured"}:
+                        fatal_auth_or_quota = True
+                        break
+        else:
+            with ThreadPoolExecutor(max_workers=min(4, len(mini_batches))) as rec_pool:
+                fut_to_mini = {rec_pool.submit(_call_ai_batch, mc): mc for mc in mini_batches}
+                for fut in as_completed(fut_to_mini):
+                    mini_ch = fut_to_mini[fut]
+                    try:
+                        res_map_r, tok_r = fut.result()
+                        chunk_results.append((mini_ch, res_map_r, tok_r))
+                        for it in mini_ch:
+                            if not _accept_or_reject_hit(it, res_map_r.get(it["idx"])):
+                                next_failed.append(it)
+                    except Exception as rec_exc:
+                        chunk_errors.append(str(rec_exc))
+                        next_failed.extend(mini_ch)
+                        if classify_ai_error(rec_exc).get("code") in {"quota_exceeded", "auth_invalid", "unconfigured"}:
+                            fatal_auth_or_quota = True
         failed_items = next_failed
 
     if total_chunks > 0 or cache_hits > 0:
@@ -3076,11 +3197,27 @@ def run_ai_batch_coding(
         record_ai_runtime_event(facility_id, status="error", alert=err_alert, tokens_used=tokens_used)
         raise ValueError(f"{err_alert['title']}: {err_alert['message']} ({err_alert['detail']})")
 
-    remaining_failed_count = len({it["idx"] for it in failed_items if it["idx"] not in resolved_indices})
+    remaining_failed_indices = {it["idx"] for it in failed_items if it["idx"] not in resolved_indices}
+    remaining_failed_count = len(remaining_failed_indices)
+    failed_keys = {it["key"] for it in failed_items if it["idx"] in remaining_failed_indices}
+    mr_sep_by_id = {mr.id: (mr.no_sep or "") for mr in records}
+    failed_seps: List[str] = []
+    if failed_keys:
+        seen_fsep = set()
+        for req in pending_requests:
+            if req.get("term_key") in failed_keys:
+                sep_val = str(mr_sep_by_id.get(req.get("mr_id")) or "").strip()
+                if sep_val and sep_val not in seen_fsep:
+                    seen_fsep.add(sep_val)
+                    failed_seps.append(sep_val)
     ai_alert_obj: Optional[Dict[str, Any]] = None
     if remaining_failed_count > 0:
         first_err = chunk_errors[0] if chunk_errors else f"{remaining_failed_count} item tidak dikembalikan kode valid oleh AI"
         ai_alert_obj = classify_ai_error(first_err, failed_terms=remaining_failed_count)
+        if failed_seps:
+            ai_alert_obj["failed_seps"] = failed_seps[:20]
+            sep_preview = ", ".join(failed_seps[:8]) + (f" (+{len(failed_seps) - 8} lainnya)" if len(failed_seps) > 8 else "")
+            ai_alert_obj["message"] = f"{ai_alert_obj['message']} No. SEP: {sep_preview}"
         record_ai_runtime_event(
             facility_id,
             status=ai_alert_obj.get("severity", "warning"),
@@ -3285,6 +3422,7 @@ def run_ai_batch_coding(
                 sitb_number=sitb_num,
                 enforce_sitb=True,
                 clinical_context=mr_clinical_map.get(mr.id, ""),
+                meta=meta,
             )
         else:
             kaidah_summary = existing_override.get("kaidah_kasus_icd10")
@@ -3384,6 +3522,7 @@ def run_ai_batch_coding(
         "cache_hits": cache_hits,
         "tokens_used": tokens_used,
         "ai_failed_terms": remaining_failed_count,
+        "failed_seps": failed_seps[:20],
         "ai_warnings": chunk_errors[:5],
         "ai_alert": ai_alert_obj,
     }

@@ -52,10 +52,16 @@ class VclaimPreviewRequest(BaseModel):
     password: Optional[str] = None
 
 
+class VclaimDuplicateCheckRequest(BaseModel):
+    column_mapping: Optional[Dict[str, str]] = None
+    excel_password: Optional[str] = None
+
+
 class VclaimImportRequest(BaseModel):
     batch_id: int
     column_mapping: Optional[Dict[str, str]] = None
     excel_password: Optional[str] = None
+    duplicate_action: Optional[str] = "overwrite"
 
 
 class EklaimImportRequest(BaseModel):

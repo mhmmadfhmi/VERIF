@@ -8,6 +8,7 @@ import {
   Clock,
   Eye,
   FileCheck2,
+  Filter,
   RefreshCw,
   Search,
   Users,
@@ -59,6 +60,7 @@ interface VclaimVisitsSummary {
 interface VclaimVisitsResponse {
   total: number;
   summary: VclaimVisitsSummary;
+  available_polis?: string[];
   items: VclaimVisit[];
 }
 
@@ -111,6 +113,7 @@ export default function VclaimVisitsPage() {
   const [searchInput, setSearchInput] = useState("");
   const [appliedSearch, setAppliedSearch] = useState("");
   const [jenisPelayanan, setJenisPelayanan] = useState("all");
+  const [selectedPoli, setSelectedPoli] = useState("");
   const [statusMonitoring, setStatusMonitoring] = useState<MonitoringStatus>("all");
   const [tanggalAwal, setTanggalAwal] = useState("");
   const [tanggalAkhir, setTanggalAkhir] = useState("");
@@ -121,6 +124,7 @@ export default function VclaimVisitsPage() {
       tanggalAwal ||
       tanggalAkhir ||
       jenisPelayanan !== "all" ||
+      Boolean(selectedPoli) ||
       statusMonitoring !== "all"
   );
 
@@ -131,6 +135,7 @@ export default function VclaimVisitsPage() {
         tanggalAwal,
         tanggalAkhir,
         jenisPelayanan,
+        selectedPoli,
         statusMonitoring,
         appliedSearch,
       ],
@@ -141,6 +146,7 @@ export default function VclaimVisitsPage() {
         if (tanggalAwal) qs.set("tanggal_awal", tanggalAwal);
         if (tanggalAkhir) qs.set("tanggal_akhir", tanggalAkhir);
         if (jenisPelayanan !== "all") qs.set("jenis_pelayanan", jenisPelayanan);
+        if (selectedPoli) qs.set("poli", selectedPoli);
         if (statusMonitoring !== "all") qs.set("status_monitoring", statusMonitoring);
         if (appliedSearch) qs.set("search", appliedSearch);
         qs.set("limit", "5000");
@@ -164,6 +170,7 @@ export default function VclaimVisitsPage() {
     setTanggalAwal("");
     setTanggalAkhir("");
     setJenisPelayanan("all");
+    setSelectedPoli("");
     setStatusMonitoring("all");
     setSearchInput("");
     setAppliedSearch("");
@@ -290,6 +297,7 @@ export default function VclaimVisitsPage() {
 
   const displayedCount = data?.items.length ?? 0;
   const filteredTotal = data?.total ?? 0;
+  const availablePolis = data?.available_polis ?? [];
 
   return (
     <div className="space-y-5">
@@ -482,6 +490,27 @@ export default function VclaimVisitsPage() {
               <option value="all">Semua Layanan</option>
               <option value="RJ">Rawat Jalan (RJ)</option>
               <option value="RI">Rawat Inap (RI)</option>
+            </select>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <label htmlFor="visits-poli-filter" className="sr-only">
+              Filter Poliklinik
+            </label>
+            <Filter className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
+            <select
+              id="visits-poli-filter"
+              value={selectedPoli}
+              onChange={(e) => setSelectedPoli(e.target.value)}
+              className="min-h-[44px] min-w-[160px] max-w-[240px] cursor-pointer rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bpjs-600 sm:min-h-0"
+            >
+              <option value="">
+                Semua Poli{availablePolis.length > 0 ? ` (${availablePolis.length})` : ""}
+              </option>
+              {availablePolis.map((p) => (
+                <option key={p} value={p}>
+                  {p}
+                </option>
+              ))}
             </select>
           </div>
           <div>

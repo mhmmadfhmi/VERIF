@@ -450,7 +450,12 @@ def _finalize_upload_batch(
                 # diagnoses or uncoded non-rehab procedures (e.g. partial API glitch) and run
                 # one targeted recovery pass — unless AI already failed with a hard quota/auth error.
                 from app.services.ai_coder import _is_merged_or_unsplit_text
-                from app.services.coding_helper import build_koding_entry, is_rehab_context_text
+                from app.services.coding_helper import (
+                    build_koding_entry,
+                    is_numbering_noise_text,
+                    is_rehab_context_text,
+                    is_vital_signs_tindakan_text,
+                )
 
                 first_alert_code = str((ai_res.get("ai_alert") or {}).get("code") or "")
                 is_fatal_ai_err = first_alert_code in {"quota_exceeded", "auth_invalid", "unconfigured"}
@@ -466,11 +471,26 @@ def _finalize_upload_batch(
                         .all()
                     )
                     for mr_c in batch_mrs_check:
-                        ent_c = build_koding_entry(mr_c, include_db_saran=False)
-                        drows_c = ent_c.get("diagnosa_rows") or []
+                        mr_meta_c = mr_c.extracted_metadata or {}
+                        ko_c = mr_meta_c.get("koding_override") or {}
+                        if ko_c.get("diagnosa_rows"):
+                            drows_c = ko_c.get("diagnosa_rows") or []
+                            trows_c = ko_c.get("tindakan_rows") or []
+                            is_konsul_c = len(
+                                {
+                                    str(d.get("poli") or "").strip().lower()
+                                    for d in drows_c
+                                    if isinstance(d, dict) and str(d.get("poli") or "").strip() not in {"", "-"}
+                                }
+                            ) > 1 or bool((mr_meta_c.get("konsultasi_info") or {}).get("ada"))
+                        else:
+                            ent_c = build_koding_entry(mr_c, include_db_saran=False)
+                            drows_c = ent_c.get("diagnosa_rows") or []
+                            trows_c = ent_c.get("tindakan_rows") or []
+                            is_konsul_c = bool(ent_c.get("is_konsul"))
                         has_missed_diag = any(
                             isinstance(d, dict)
-                            and str(d.get("diagnosa") or "").strip() not in {"", "-"}
+                            and not is_numbering_noise_text(d.get("diagnosa"))
                             and (
                                 not str(d.get("icd10") or "").strip()
                                 or (
@@ -483,19 +503,18 @@ def _finalize_upload_batch(
                         if has_missed_diag:
                             out_missed.append(mr_c.id)
                             continue
-                        if ent_c.get("is_konsul"):
+                        if is_konsul_c:
                             continue
-                        mr_meta_c = mr_c.extracted_metadata or {}
                         is_rehab_c = is_rehab_context_text(
                             mr_meta_c.get("poli_pdf"),
                             *[d.get("poli") for d in drows_c if isinstance(d, dict)],
                         )
                         if not is_rehab_c:
-                            trows_c = ent_c.get("tindakan_rows") or []
                             has_missed_tind = any(
                                 isinstance(t, dict)
                                 and str(t.get("tindakan") or "").strip() not in {"", "-"}
                                 and not str(t.get("icd9") or "").strip()
+                                and not is_vital_signs_tindakan_text(str(t.get("tindakan") or ""))
                                 and not is_rehab_context_text(t.get("poli"))
                                 and "(rehab medik)" not in str(t.get("tindakan") or "").lower()
                                 for t in trows_c
@@ -526,8 +545,18 @@ def _finalize_upload_batch(
                         still_missed = _find_missed_mr_ids()
                         rec_failed = max(int(rec_res.get("ai_failed_terms", 0) or 0), len(still_missed))
                         ai_res["ai_failed_terms"] = rec_failed
+                        missed_seps = [
+                            str(r.no_sep).strip()
+                            for r in db.query(MedicalRecordCheck).filter(MedicalRecordCheck.id.in_(still_missed)).all()
+                            if r.no_sep
+                        ] if still_missed else []
+                        rec_failed_seps = list(dict.fromkeys([*(rec_res.get("failed_seps") or []), *missed_seps]))
+                        if rec_failed_seps:
+                            ai_res["failed_seps"] = rec_failed_seps[:20]
                         if rec_res.get("ai_alert"):
                             ai_res["ai_alert"] = rec_res["ai_alert"]
+                            if rec_failed_seps and not ai_res["ai_alert"].get("failed_seps"):
+                                ai_res["ai_alert"]["failed_seps"] = rec_failed_seps[:20]
                         elif rec_failed == 0:
                             ai_res["ai_alert"] = None
                         elif not ai_res.get("ai_alert"):
@@ -535,6 +564,10 @@ def _finalize_upload_batch(
                                 f"{rec_failed} SEP masih belum mendapat kode AI lengkap",
                                 failed_terms=rec_failed,
                             )
+                            if rec_failed_seps:
+                                ai_res["ai_alert"]["failed_seps"] = rec_failed_seps[:20]
+                                sep_prev = ", ".join(rec_failed_seps[:8]) + (f" (+{len(rec_failed_seps) - 8} lainnya)" if len(rec_failed_seps) > 8 else "")
+                                ai_res["ai_alert"]["message"] = f"{ai_res['ai_alert']['message']} No. SEP: {sep_prev}"
                     except Exception as rec_exc:
                         ai_res["ai_alert"] = classify_ai_error(rec_exc, failed_terms=len(missed_ids))
                         ai_res["ai_failed_terms"] = len(missed_ids)
@@ -545,12 +578,15 @@ def _finalize_upload_batch(
                     "icd9_filled": ai_res.get("icd9_filled", 0),
                     "tokens_used": ai_res.get("tokens_used", 0),
                     "ai_failed_terms": ai_res.get("ai_failed_terms", 0),
+                    "failed_seps": ai_res.get("failed_seps") or [],
                 }
                 if ai_res.get("ai_failed_terms", 0) > 0:
                     alert_part = ai_res.get("ai_alert") or classify_ai_error(
                         (ai_res.get("ai_warnings") or [""])[0],
                         failed_terms=ai_res.get("ai_failed_terms", 0),
                     )
+                    if ai_res.get("failed_seps") and not alert_part.get("failed_seps"):
+                        alert_part["failed_seps"] = ai_res["failed_seps"]
                     mapping_meta["ai_alert"] = {
                         **alert_part,
                         "batch_id": batch.id,
@@ -864,6 +900,7 @@ def process_upload_batch(
     custom_mapping: Optional[Dict[str, str]] = None,
     auto_validate: bool = True,
     excel_password: str = "",
+    duplicate_action: str = "overwrite",
 ) -> dict:
     batch = db.query(UploadBatch).filter(UploadBatch.id == batch_id).first()
     if not batch:
@@ -1145,10 +1182,16 @@ def process_upload_batch(
                         db.expunge(row_old)
 
                 merged_visits: List[Dict[str, Any]] = []
+                skipped_duplicates = 0
+                skip_existing = (duplicate_action or "").strip().lower() == "skip"
                 for v in visits:
                     old = existing_by_sep.get(v["no_sep"])
                     if old is None:
                         merged_visits.append(v)
+                        continue
+                    if skip_existing:
+                        # User chose to keep existing SEP rows (and their koding link)
+                        skipped_duplicates += 1
                         continue
                     old_raw = old.raw_data if isinstance(old.raw_data, dict) else {}
                     new_raw = v.get("raw_data") if isinstance(v.get("raw_data"), dict) else {}
@@ -1244,9 +1287,15 @@ def process_upload_batch(
                         )
                     )
             batch.total_rows = len(visits) + dup_in_file + len(errors)
-            batch.success_rows = len(visits)
+            batch.success_rows = len(merged_visits) if visits else 0
             batch.error_rows = len(errors)
             batch.error_report = errors
+            if skipped_duplicates:
+                batch.column_mapping = {
+                    **(batch.column_mapping or {}),
+                    "skipped_duplicates": skipped_duplicates,
+                }
+                flag_modified(batch, "column_mapping")
 
         elif batch.file_type == "pdf":
             pdf_res = extract_pdf_text_and_analyze(raw_bytes, batch.filename)

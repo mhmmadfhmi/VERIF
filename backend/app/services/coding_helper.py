@@ -71,6 +71,7 @@ ICD10_RULES: List[Tuple[List[str], str, str]] = [
     (["emfisema", "emphysema"], "J43.9", "Emphysema, unspecified"),
     (["chf", "adhf", "gagal jantung", "heart failure", "dekompensasi kordis"], "I50.0", "Congestive heart failure"),
     (["cad", "coronary artery", "penyakit jantung koroner", "angina"], "I25.1", "Atherosclerotic heart disease"),
+    (["pad", "peripheral arterial disease", "peripheral artery disease", "peripheral vascular disease", "penyakit arteri perifer"], "I73.9", "Peripheral vascular disease, unspecified"),
     (["acos", "asthma copd overlap"], "J44.90", "Asthma COPD overlap syndrome (ACOS)"),
     (["ppok eksaserbasi", "copd eksaserbasi", "ppok akut", "acute exacerbation of copd", "ppok ae"], "J44.1", "Chronic obstructive pulmonary disease with acute exacerbation, unspecified"),
     (["ppok", "copd", "penyakit paru obstruktif"], "J44.9", "Chronic obstructive pulmonary disease, unspecified"),
@@ -180,6 +181,7 @@ ICD10_RULES: List[Tuple[List[str], str, str]] = [
     (["lower abdominal pain", "nyeri perut bawah", "nyeri abdomen", "abdominal pain", "nyeri perut"], "R10.4", "Other and unspecified abdominal pain"),
     (["nyeri epigastrium", "epigastric pain"], "R10.1", "Pain localized to upper abdomen"),
     (["cml", "chronic myeloid leukemia"], "C92.1", "Chronic myeloid leukaemia, BCR/ABL-positive"),
+    (["demam tifoid", "tifoid", "typhoid", "typhus abdominalis", "febris tifoid", "obs tifoid"], "A01.0", "Typhoid fever"),
     (["febris", "demam"], "R50.9", "Fever, unspecified"),
     (["tia", "transient ischaemic attack"], "G45.9", "Transient cerebral ischaemic attack, unspecified"),
     (["hiperkolesterolemia", "hypercholesterolemia", "hipercoleterolemia", "kolesterol tinggi"], "E78.0", "Pure hypercholesterolaemia"),
@@ -189,10 +191,46 @@ ICD10_RULES: List[Tuple[List[str], str, str]] = [
     (["dhf tanpa syok", "dhf without shock", "dbd tanpa syok"], "A91.1", "Dengue hemorrhagic fever, without shock"),
     (["dhf", "dengue", "dbd", "demam berdarah"], "A91", "Dengue haemorrhagic fever"),
     (["apendisitis", "appendicitis", "usus buntu"], "K35.8", "Other and unspecified acute appendicitis"),
+    (["ckd st 5", "ckd stage 5", "ckd grade 5", "ckd stadium 5", "esrd", "pgk stage 5", "pgk st 5"], "N18.5", "Chronic kidney disease, stage 5"),
     (["ckd", "gagal ginjal kronis", "chronic kidney"], "N18.9", "Chronic kidney disease"),
     (["aki", "gagal ginjal akut"], "N17.9", "Acute kidney failure"),
+    (["ccs", "chronic coronary syndrome", "sindrom koroner kronis"], "I25.1", "Atherosclerotic heart disease"),
+    (["hepatitis b", "hep b", "hbsag positif"], "B18.1", "Chronic viral hepatitis B without delta-agent"),
+    (["hepatitis c", "hep c"], "B18.2", "Chronic viral hepatitis C"),
+    (["afrvr", "af rvr", "atrial fibrillation", "fibrilasi atrium", "af normo", "af slow"], "I48", "Atrial fibrillation and flutter"),
+    (["pvc", "vpc", "ves", "premature ventricular", "ventricular extrasystole"], "I49.3", "Ventricular premature depolarization"),
+    (["ms mo", "ms mod", "ms moderate", "ms mild", "ms severe", "mitral stenosis", "stenosis mitral"], "I05.0", "Mitral stenosis"),
+    (["efusi pleura", "pleural effusion", "effusi pleura"], "J90", "Pleural effusion, not elsewhere classified"),
+    (["renal cyst", "kista ginjal", "kista renal"], "N28.1", "Cyst of kidney, acquired"),
+    (["congestive hepatopathy", "hepatopati kongestif", "cardiac hepatopathy"], "K76.1", "Chronic passive congestion of liver"),
+    (["rbbb", "crbbb", "right bundle branch block"], "I45.1", "Other and unspecified right bundle-branch block"),
+    (["lbbb", "clbbb", "left bundle branch block"], "I44.7", "Left bundle-branch block, unspecified"),
+    (["dcm", "dilated cardiomyopathy", "kardiomiopati dilatasi"], "I42.0", "Dilated cardiomyopathy"),
+    (["post ich", "ich fase kronik", "post perdarahan intraserebral"], "I69.1", "Sequelae of intracerebral haemorrhage"),
+    (["post ivh", "post sah", "post perdarahan subaraknoid"], "I69.2", "Sequelae of other nontraumatic intracranial haemorrhage"),
+    (["post stroke", "sequele stroke", "sequelae stroke", "sequelle stroke", "sequelae of stroke", "stroke fase kronik", "post snh", "post stroke non hemoragik", "post stroke non-hemoragik"], "I69.3", "Sequelae of cerebral infarction"),
+    (["disartria", "dysarthria"], "R47.1", "Dysarthria and anarthria"),
+    (["cp spastik diplegik", "spastic diplegic", "cp diplegi"], "G80.1", "Spastic diplegic cerebral palsy"),
+    (["omi", "old myocardial infarction", "infark miokard lama"], "I25.2", "Old myocardial infarction"),
     (["hipokalemia"], "E87.6", "Hypokalaemia"),
-    (["edema paru", "pulmonary edema"], "J81", "Pulmonary oedema"),
+    (
+        [
+            "alo/edem paru",
+            "alo edem paru",
+            "alo/edema paru",
+            "alo edema paru",
+            "edem paru",
+            "edema paru",
+            "oedema paru",
+            "pulmonary edema",
+            "pulmonary oedema",
+            "acute lung edema",
+            "acute lung oedema",
+            "alo",
+        ],
+        "J81",
+        "Pulmonary oedema",
+    ),
     (["ispa", "infeksi saluran pernapasan"], "J06.9", "Acute upper respiratory infection"),
     (["gastroenteritis", "diare", "gea"], "A09.9", "Gastroenteritis and colitis of unspecified origin"),
     (["snh", "stroke iskemik", "infark serebri", "cva infark", "cerebral infarction"], "I63.9", "Cerebral infarction, unspecified"),
@@ -259,7 +297,10 @@ ICD9_RULES: List[Tuple[List[str], str, str]] = [
     (["benda asing kornea", "foreign body cornea", "corpus alienum kornea", "corpal kornea"], "98.21", "Removal of superficial foreign body from eye without incision"),
     (["urinalisis", "urine lengkap"], "91.39", "Microscopic examination of urine"),
     (["pewarnaan bta", "pewarnaan gram"], "90.49", "Microscopic examination of specimen from lower respiratory tract and of sputum"),
-    (["t3", "t4", "tsh", "radioimmunoassay", "laboratorium", "kimia klinik", "hematologi", "immuno-serologi", "sampling", "- lab", "cek darah"], "90.59", "Microscopic examination of blood / clinical laboratory"),
+    (["pemeriksaan urin", "urinalisis", "urin rutin", "cek urin", "lab urin", "urine"], "91.39", "Microscopic examination of urine, other microscopic examination"),
+    (["pemeriksaan bta", "bta", "sputum bta", "tes bta", "cek bta", "pewarnaan bta"], "90.49", "Microscopic examination of sputum / BTA, other microscopic examination"),
+    (["pemeriksaan feces", "pemeriksaan feses", "feces", "feses", "tinja", "cek feses", "feses rutin"], "90.99", "Microscopic examination of lower gastrointestinal tract and stool, other microscopic examination"),
+    (["pemeriksaan darah", "darah rutin", "darah lengkap", "cek darah", "lab darah", "t3", "t4", "tsh", "radioimmunoassay", "laboratorium", "kimia klinik", "hematologi", "immuno-serologi", "sampling", "- lab"], "90.59", "Microscopic examination of blood / clinical laboratory"),
     (["tambalan sementara", "tumpatan"], "23.2", "Restoration of tooth by filling"),
     (["saluran akar"], "23.70", "Root canal, not otherwise specified"),
     (["pencabutan gigi", "ekstraksi gigi"], "23.09", "Extraction of other tooth"),
@@ -313,6 +354,20 @@ def is_konsultasi_dokter_text(text: str) -> bool:
     )
 
 
+def is_vital_signs_tindakan_text(text: str) -> bool:
+    """Deteksi pengukuran vital sign rutin (non-prosedur ICD-9) agar tidak memicu kode keliru atau antrean AI berulang."""
+    low = re.sub(r"\s+", " ", (text or "").strip().lower())
+    if not low:
+        return False
+    return bool(
+        re.search(
+            r"\b(?:mengukur|pengukuran|pemeriksaan|cek|ukur)\s+vital\s*signs?\b"
+            r"|^\s*vital\s*signs?(?:\s*\([^()]*\))?\s*$",
+            low,
+        )
+    )
+
+
 def classify_excluded_tindakan(text: str) -> Optional[str]:
     """Kembalikan kategori pengecualian ('biaya_obat' / 'konsul_dokter') atau None."""
     if is_biaya_obat_text(text):
@@ -338,12 +393,13 @@ def _clean_poli(val: Any) -> str:
 
 SINGKATAN_DIAGNOSA = sorted(
     [
-        "IMPAKSI", "STEMI", "NSTEMI", "GERD", "ISPA", "PPOK", "COPD", "OMSK", "GBRE", "ADHD", "BPPV", "ADHF", "BPH",
+        "IMPAKSI", "STEMI", "NSTEMI", "AFRVR", "GERD", "ISPA", "PPOK", "COPD", "OMSK", "GBRE", "ADHD", "BPPV", "ADHF", "BPH",
         "CHF", "CAD", "CKD", "HHD", "DHF", "SLE", "CVD", "AMI", "UAP", "SNH", "ICH", "STT",
+        "RBBB", "LBBB", "CRBBB", "CLBBB",
         "LBP", "HNP", "CTS", "ISK", "GDD", "GBE", "ASD", "VSD", "KME", "KMD", "KMP",
         "DMT2", "DMT1", "T2DM", "T1DM", "SOPT", "GEA", "AKI", "TIA", "BBLR", "RDS", "DBD",
-        "CML", "ITP", "AUB", "LPR", "AMS", "AMK", "BMK", "KMK", "OSA", "OHS",
-        "SPD", "CPSP", "CPPS", "MTPS", "MGD",
+        "CML", "ITP", "AUB", "LPR", "AMS", "AMK", "BMK", "KMK", "OSA", "OHS", "ALO",
+        "SPD", "CPSP", "CPPS", "MTPS", "MGD", "PAD", "CCS", "DCM", "OMI", "PVC", "VPC", "VES", "THD",
         "OA", "RA", "HF", "HT", "DM", "TB", "AF", "PH", "DS", "ID",
     ],
     key=len,
@@ -420,8 +476,20 @@ _CLINICAL_ABBR_EXPANSIONS: List[Tuple[re.Pattern, str]] = [
     (re.compile(r"\bph\b(?!\s*[0-9])", re.I), "Pulmonary Hypertension"),
     (re.compile(r"\badhd\b", re.I), "Attention Deficit Hyperactivity Disorder"),
     (re.compile(r"\b(?:chf|adhf)\b", re.I), "Congestive Heart Failure"),
+    (re.compile(r"\balo\b", re.I), "Acute Lung Oedema Pulmonary Oedema"),
+    (re.compile(r"\bedem(?:a)?\s+paru\b", re.I), "Pulmonary Oedema"),
     (re.compile(r"\bckd\b", re.I), "Chronic Kidney Disease"),
     (re.compile(r"\bcad\b", re.I), "Coronary Artery Disease"),
+    (re.compile(r"\bpad\b", re.I), "Peripheral Arterial Disease"),
+    (re.compile(r"\bccs\b", re.I), "Chronic Coronary Syndrome"),
+    (re.compile(r"\bafrvr\b", re.I), "Atrial Fibrillation Rapid Ventricular Response"),
+    (re.compile(r"\baf\b", re.I), "Atrial Fibrillation"),
+    (re.compile(r"\b(?:pvc|vpc|ves)\b", re.I), "Ventricular Premature Depolarization"),
+    (re.compile(r"\b(?:rbbb|crbbb)\b", re.I), "Right Bundle Branch Block"),
+    (re.compile(r"\b(?:lbbb|clbbb)\b", re.I), "Left Bundle Branch Block"),
+    (re.compile(r"\bdcm\b", re.I), "Dilated Cardiomyopathy"),
+    (re.compile(r"\bomi\b", re.I), "Old Myocardial Infarction"),
+    (re.compile(r"\baki\b", re.I), "Acute Kidney Injury"),
     (re.compile(r"\bhhd\b", re.I), "Hypertensive Heart Disease"),
     (re.compile(r"\bgerd\b", re.I), "Gastro-oesophageal Reflux Disease"),
     (re.compile(r"\bomsk\b", re.I), "Chronic Suppurative Otitis Media"),
@@ -657,6 +725,47 @@ def _expand_glued_segment(seg: str, _depth: int = 0) -> List[str]:
     return [seg]
 
 
+def is_numbering_noise_text(val: Any) -> bool:
+    """True when text is pure numbering/punctuation noise (e.g. '(1.2)', '(9)', '1.', '-') with no clinical words."""
+    s = str(val or "").strip()
+    if not s or s in {"-", "--", "."}:
+        return True
+    if re.search(r"[A-Za-z]{2,}", s):
+        return False
+    if re.search(r"\b[A-TV-Z][0-9]{2}\b", s.upper()):
+        return False
+    return True
+
+
+_NEURO_EC_DEFICIT_RE = re.compile(
+    r"\b(?:hemipares[ie]\w*|hemipleg\w*|monopares[ie]\w*|monopleg\w*|parapares[ie]\w*|parapleg\w*|"
+    r"tetrapares[ie]\w*|tetrapleg\w*|quadripares[ie]\w*|quadripleg\w*|disartr\w*|dysartr\w*|"
+    r"afasi\w*|aphasi\w*|disfagi\w*|dysphagi\w*|gdd|global\s+developmental\s+delay|parese|paresis)\b",
+    re.IGNORECASE,
+)
+_NEURO_EC_CAUSE_RE = re.compile(
+    r"\b(?:ich|ivh|sah|snh|stroke|sequel\w*|infark|infarction|cp|cerebral\s+palsy|spastik)\b",
+    re.IGNORECASE,
+)
+_NEURO_EC_SEP_RE = re.compile(r"\s+(?:e\.?\s*c\.?)\s+", re.IGNORECASE)
+
+
+def split_neuro_ec_pair(text: str) -> Optional[Tuple[str, str]]:
+    """Split neurological deficit + etiology written with 'e.c.' (e.g. 'Hemiparese sinistra e.c ICH') so both get coded."""
+    s = str(text or "").strip()
+    if not s or ";" in s or not _NEURO_EC_SEP_RE.search(s):
+        return None
+    parts = _NEURO_EC_SEP_RE.split(s, maxsplit=1)
+    if len(parts) != 2:
+        return None
+    left, right = parts[0].strip(" ;,-"), parts[1].strip(" ;,-")
+    if not left or not right:
+        return None
+    if _NEURO_EC_DEFICIT_RE.search(left) and _NEURO_EC_CAUSE_RE.search(right):
+        return left, right
+    return None
+
+
 def split_merged_diagnosa(val: Any) -> str:
     """Clean 'Diagnosa :' prefixes and split merged diagnoses such as 'GDDDS', 'LBPOA Genu', 'GDDUnderweight', or 'SciaticaOA genu'."""
     if not val:
@@ -807,6 +916,8 @@ def split_merged_diagnosa(val: Any) -> str:
             "dx", "sin", "dektra", "dextra", "dekstra", "sinistra", "bilateral", "ad", "as", "ads", "od", "os", "ods",
         }
         for seg in raw_segs:
+            if is_numbering_noise_text(seg):
+                continue
             seg_norm = re.sub(r"\s+", " ", seg.strip().lower())
             if not seg_norm or seg_norm in seen_lower:
                 continue
@@ -1606,6 +1717,175 @@ def is_hf_chf_adhf_diagnosa(diag_text: str) -> bool:
     return bool(_HF_CHF_ADHF_RE.search(s))
 
 
+_PPOK_DIAG_RE = re.compile(
+    r"\b(?:ppok|copd|penyakit\s+paru\s+obstruktif\s+kronik|chronic\s+obstructive\s+pulmonary(?:\s+disease)?)\b",
+    re.IGNORECASE,
+)
+_SPIRO_EVIDENCE_RE = re.compile(
+    r"\b(?:spirometri|spirometry|fev1|vep1|fvc|kvp|89\.37)\b",
+    re.IGNORECASE,
+)
+_SPIRO_NEGATION_RE = re.compile(
+    r"\b(?:tidak\s+ada|belum\s+ada|blm\s+ada|tanpa|no|negatif|neg|tidak\s+dilakukan|belum\s+dilakukan)\s+(?:hasil\s+)?(?:spirometri|spirometry)\b",
+    re.IGNORECASE,
+)
+
+
+def is_ppok_diagnosa(diag_text: str) -> bool:
+    """True when a diagnosis item represents PPOK / COPD."""
+    s = str(diag_text or "").strip()
+    if not s:
+        return False
+    return bool(_PPOK_DIAG_RE.search(s))
+
+
+_SPIRO_MONTH_MAP: Dict[str, int] = {
+    "jan": 1, "januari": 1, "january": 1,
+    "feb": 2, "februari": 2, "february": 2, "peb": 2,
+    "mar": 3, "mrt": 3, "maret": 3, "march": 3,
+    "apr": 4, "april": 4,
+    "mei": 5, "may": 5,
+    "jun": 6, "juni": 6, "june": 6,
+    "jul": 7, "juli": 7, "july": 7,
+    "agu": 8, "agust": 8, "agustus": 8, "ags": 8, "aug": 8, "august": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "okt": 10, "oktober": 10, "oct": 10, "october": 10,
+    "nov": 11, "nop": 11, "november": 11,
+    "des": 12, "desember": 12, "dec": 12, "december": 12,
+}
+
+
+def _parse_ym_from_spiro_text(txt: str, ref_year: int, ref_month: int) -> List[Tuple[int, int]]:
+    """Extract all (year, month) dates from spirometri text."""
+    s = str(txt or "").strip()
+    if not s:
+        return []
+    out: List[Tuple[int, int]] = []
+    # 1. Numeric dd/mm/yyyy or dd/mm/yy or yyyy-mm-dd
+    for m in re.finditer(r"\b(\d{4})[-/](\d{1,2})(?:[-/]\d{1,2})?\b", s):
+        y, mo = int(m.group(1)), int(m.group(2))
+        if 1990 <= y <= 2099 and 1 <= mo <= 12:
+            out.append((y, mo))
+    for m in re.finditer(r"\b(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})\b", s):
+        mo, y_raw = int(m.group(2)), int(m.group(3))
+        y = (2000 + y_raw) if y_raw < 100 else y_raw
+        if 1990 <= y <= 2099 and 1 <= mo <= 12:
+            out.append((y, mo))
+    # 2. Month name + optional 2/4-digit year (e.g. 'BLN JULI 24', '29 jan', 'okt 26', 'april 2026')
+    month_pat = "|".join(sorted(_SPIRO_MONTH_MAP.keys(), key=len, reverse=True))
+    for m in re.finditer(
+        rf"\b({month_pat})\b(?:\s*[-/,]?\s*(\d{{2,4}}))?",
+        s,
+        re.IGNORECASE,
+    ):
+        mo = _SPIRO_MONTH_MAP.get(m.group(1).lower())
+        if not mo:
+            continue
+        yr_tok = m.group(2)
+        if yr_tok:
+            yv = int(yr_tok)
+            if yv <= 31 and not (20 <= yv <= 39):
+                # Likely a day number without year (e.g. 'jan 29')
+                y = ref_year if mo <= ref_month else (ref_year - 1)
+            else:
+                y = (2000 + yv) if yv < 100 else yv
+        else:
+            y = ref_year if mo <= ref_month else (ref_year - 1)
+        if 1990 <= y <= 2099:
+            out.append((y, mo))
+    return out
+
+
+def _is_spiro_within_6_months(spiro_text: str, sep_date_iso: str = "") -> bool:
+    """Return True if spiro has no parseable date OR latest performed spiro <= sep_ym is < 6 months old (by month)."""
+    s = str(spiro_text or "").strip()
+    if not s or _SPIRO_NEGATION_RE.search(s):
+        return False
+    m_sep = re.match(r"^(\d{4})-(\d{2})", str(sep_date_iso or "").strip())
+    if not m_sep:
+        return True
+    sep_y, sep_m = int(m_sep.group(1)), int(m_sep.group(2))
+    dates = _parse_ym_from_spiro_text(s, ref_year=sep_y, ref_month=sep_m)
+    if not dates:
+        return True
+    past_or_current = [(y, m) for (y, m) in dates if (y * 12 + m) <= (sep_y * 12 + sep_m)]
+    if not past_or_current:
+        return False
+    latest_y, latest_m = max(past_or_current, key=lambda ym: ym[0] * 12 + ym[1])
+    diff_months = (sep_y - latest_y) * 12 + (sep_m - latest_m)
+    return 0 <= diff_months < 6
+
+
+def _extract_spiro_header_snippet(text: str) -> str:
+    """Extract clean Spirometri date/month snippet (e.g. 'BLN JULI 24 - JAN 25 - juli 25 - mrt 26') from clinical text."""
+    s = str(text or "").strip()
+    if not s:
+        return ""
+    m = re.search(
+        r"\b(?:spirometri|spirometry|spiro)\b\s*[:\-]?\s*([^\r\n|;]+)",
+        s,
+        re.IGNORECASE,
+    )
+    if not m:
+        return ""
+    tail = m.group(1).strip()
+    # Stop before VC/FVC/FEV1/Kes/Tanda Vital metrics so only the date/month sequence remains
+    tail = re.split(r"(?:\b|(?<=\d))(?:vc|fvc|fev1|vep1|kvp|svc|kes|kesan|tanda\s+vital)\b\s*[:\-]?", tail, maxsplit=1, flags=re.IGNORECASE)[0].strip(" :;-")
+    return tail[:120] if tail else ""
+
+
+def _resolve_sep_date_iso(meta: Optional[Dict[str, Any]] = None, sep_date_iso: str = "") -> str:
+    if sep_date_iso and re.match(r"^\d{4}-\d{2}", sep_date_iso):
+        return sep_date_iso
+    if isinstance(meta, dict):
+        for k in ("tgl_sep", "tanggal_sep", "tgl_sep_pdf", "periode"):
+            iso = _to_iso_date(str(meta.get(k) or ""))
+            if iso:
+                return iso
+    return ""
+
+
+def _text_has_spiro(txt: str) -> bool:
+    s = str(txt or "").strip()
+    if not s:
+        return False
+    cleaned = _SPIRO_NEGATION_RE.sub(" ", s)
+    return bool(_SPIRO_EVIDENCE_RE.search(cleaned))
+
+
+def has_spirometri_evidence(
+    meta: Optional[Dict[str, Any]] = None,
+    clinical_context: str = "",
+    diag_text: str = "",
+    tindakan_rows: Optional[List[Dict[str, Any]]] = None,
+    sep_date_iso: str = "",
+) -> bool:
+    """Check whether patient has valid Spirometri evidence within < 6 calendar months of Tgl SEP."""
+    eff_sep_iso = _resolve_sep_date_iso(meta=meta, sep_date_iso=sep_date_iso)
+    # 1. Spirometry procedure performed on this visit -> always valid (0 months)
+    for tr in tindakan_rows or []:
+        if isinstance(tr, dict):
+            if _text_has_spiro(str(tr.get("tindakan") or "")) or "89.37" in str(tr.get("icd9") or ""):
+                return True
+    if isinstance(meta, dict):
+        if _text_has_spiro(str(meta.get("tindakan_pdf") or "")):
+            return True
+        for rit in meta.get("rincian_items") or []:
+            if isinstance(rit, dict) and _text_has_spiro(str(rit.get("nama_item") or "")):
+                return True
+        for pm in ([meta.get("pengkajian_medis")] + list(meta.get("pengkajian_medis_list") or [])):
+            if isinstance(pm, dict) and _text_has_spiro(str(pm.get("tindakan") or "")):
+                return True
+
+    # 2. Check penunjang_info.spirometri or extracted spiro snippet against < 6 months rule
+    disp = extract_spiro_display(meta=meta, clinical_context=clinical_context, tindakan_rows=tindakan_rows)
+    if disp:
+        return _is_spiro_within_6_months(disp, sep_date_iso=eff_sep_iso)
+    if _text_has_spiro(diag_text):
+        return _is_spiro_within_6_months(diag_text, sep_date_iso=eff_sep_iso)
+    return False
+
+
 _IGNORED_PENUNJANG_VALS = {
     "",
     "-",
@@ -1716,6 +1996,41 @@ def extract_echo_display(meta: Optional[Dict[str, Any]] = None) -> str:
             val = m_echo.group(1).strip()
             if val and val.lower() not in {"-", "--", "none", "null", "nan", "n/a", "na"}:
                 return val
+    return ""
+
+
+def extract_spiro_display(
+    meta: Optional[Dict[str, Any]] = None,
+    clinical_context: str = "",
+    tindakan_rows: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    """Return clean Spirometri result string for Excel export when present."""
+    if isinstance(meta, dict):
+        penunjang = meta.get("penunjang_info") if isinstance(meta.get("penunjang_info"), dict) else {}
+        direct = str(penunjang.get("spirometri") or "").strip()
+        if direct and direct.lower() not in {"-", "--", "none", "null", "nan", "n/a", "na"}:
+            return direct
+        ringkasan = str(penunjang.get("ringkasan_hasil") or "")
+        if ringkasan:
+            m_spiro = re.search(r"\[spirometri\]\s*([^\n|\[]+)", ringkasan, re.IGNORECASE)
+            if m_spiro:
+                val = m_spiro.group(1).strip()
+                if val and val.lower() not in {"-", "--", "none", "null", "nan", "n/a", "na"}:
+                    return val
+    for tr in tindakan_rows or []:
+        if isinstance(tr, dict):
+            t_name = str(tr.get("tindakan") or "").strip()
+            if t_name and (re.search(r"\b(?:spirometri|spirometry)\b", t_name, re.I) or "89.37" in str(tr.get("icd9") or "")):
+                return t_name
+    ctx = clinical_context or (extract_supporting_clinical_text(meta) if isinstance(meta, dict) else "")
+    if ctx:
+        for seg in re.split(r"[\r\n|]+", ctx):
+            seg_s = seg.strip()
+            if seg_s and re.search(r"\b(?:spirometri|spirometry|spiro)\b", seg_s, re.I):
+                if not _SPIRO_NEGATION_RE.search(seg_s):
+                    snip = _extract_spiro_header_snippet(seg_s)
+                    if snip:
+                        return snip
     return ""
 
 
@@ -1991,6 +2306,8 @@ def apply_clinical_im_decision_rules(
         and not _has_positive_hnp_radiculopathy(diag_text or "")
     ):
         return "M51.2", "Other specified intervertebral disc displacement", False
+    if raw == "R51" and not re.search(r"\bfacial\s+pain\b", diag_low):
+        return "R51.0", "Headache, unspecified", True
     if "," in raw or "†" in (code_str or "") or "*" in (code_str or "") or "+" in (code_str or ""):
         return None
 
@@ -2794,9 +3111,13 @@ def build_koding_entry(
     clinical_context_text = extract_supporting_clinical_text(meta)
 
     def _append_diag_segments(poli_name: str, diag_text: str, fallback_text: str = "") -> None:
-        segments = [s.strip() for s in re.split(r"\s*;\s*|\n+", diag_text or "") if s.strip() and s.strip() != "-"]
+        segments = [
+            s.strip()
+            for s in re.split(r"\s*;\s*|\n+", diag_text or "")
+            if s.strip() and not is_numbering_noise_text(s)
+        ]
         if not segments:
-            segments = [diag_text.strip() or "-"]
+            segments = ["-"]
         for seg_txt in segments:
             sugg = [] if has_diag_override else suggest_icd10_for_text(
                 seg_txt,
@@ -2954,7 +3275,10 @@ def build_koding_entry(
         diagnosa_rows = [
             {**dr, "diagnosa": split_merged_diagnosa(dr.get("diagnosa", ""))}
             for dr in override["diagnosa_rows"]
+            if not is_numbering_noise_text(dr.get("diagnosa", ""))
         ]
+        if not diagnosa_rows:
+            diagnosa_rows = [{"poli": meta.get("poli_pdf") or "-", "diagnosa": "-", "icd10": "", "deskripsi_icd10": ""}]
     if override.get("tindakan_rows"):
         ov_tind = override["tindakan_rows"]
         if not meta.get("koding_manual"):
@@ -3142,11 +3466,19 @@ def build_koding_entry(
     tonometri_raw, tonometri_max = extract_tonometri_info(meta=meta, clinical_context=clinical_context_text)
     tonometri_gt20 = bool(tonometri_max is not None and tonometri_max > 20.0)
     echo_raw = extract_echo_display(meta)
+    spiro_raw = extract_spiro_display(meta=meta, clinical_context=clinical_context_text, tindakan_rows=tindakan_rows)
 
     if not meta.get("koding_manual"):
         im_idx_row = build_icd10_ref_index(icd10_refs) if icd10_refs else None
         is_ped_or_rehab = bool(is_rehab_poli or age_ctx.get("is_child_under15") or age_ctx.get("is_neonate"))
         echo_ef_val = extract_echo_ef_value(meta=meta, clinical_context=clinical_context_text)
+        sep_iso_spiro = _extract_mr_date_hint(mr_check)
+        has_spiro = has_spirometri_evidence(
+            meta=meta,
+            clinical_context=clinical_context_text,
+            tindakan_rows=tindakan_rows,
+            sep_date_iso=sep_iso_spiro,
+        )
         for dr in diagnosa_rows:
             if dr.get("sumber") == "manual" or "," in str(dr.get("icd10") or ""):
                 continue
@@ -3155,6 +3487,11 @@ def build_koding_entry(
             if echo_ef_val is not None and echo_ef_val > 50.0 and is_hf_chf_adhf_diagnosa(diag_s):
                 dr["icd10"] = "Z03.5"
                 dr["deskripsi_icd10"] = "Observation for other suspected cardiovascular diseases"
+                dr["icd10_db_is_im"] = False
+                continue
+            if not has_spiro and is_ppok_diagnosa(diag_s):
+                dr["icd10"] = "Z03.8"
+                dr["deskripsi_icd10"] = "Observation for other suspected diseases and conditions"
                 dr["icd10_db_is_im"] = False
                 continue
             # Restore M51.2 for HNP when doctor did not explicitly state radiculopathy/sciatica/ischialgia in Diagnosa.
@@ -3356,6 +3693,7 @@ def build_koding_entry(
         "tonometri": tonometri_raw,
         "tonometri_gt20": tonometri_gt20,
         "echo": echo_raw,
+        "spiro": spiro_raw,
         "koding_manual": bool(meta.get("koding_manual")),
         "uji_fungsi_sama_sep": uji_fungsi_sama_sep,
         "uji_fungsi_tanggal": uji_fungsi_tanggal,

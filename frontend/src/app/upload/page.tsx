@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useDropzone, FileRejection } from "react-dropzone";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -35,6 +36,7 @@ interface AiAlertInfo {
   message?: string;
   detail?: string;
   failed_terms?: number;
+  failed_seps?: string[];
   batch_id?: number;
   filename?: string;
   created_at?: string | null;
@@ -144,7 +146,12 @@ interface AiStatusResp {
 
 export default function UploadPage() {
   const { user, periode } = useAuth();
+  const router = useRouter();
   const queryClient = useQueryClient();
+  const [pendingVclaimBatch, setPendingVclaimBatch] = useState<{
+    id: number;
+    filename: string;
+  } | null>(null);
   const [selectedPeriode, setSelectedPeriode] = useState(
     /^\d{4}-\d{2}$/.test(periode) ? periode : "2026-12"
   );
@@ -567,11 +574,41 @@ export default function UploadPage() {
       }
 
       setUploadPct(60);
-      const res = await apiFetch<{ count: number }>("/uploads", {
+      const res = await apiFetch<{
+        count: number;
+        uploaded?: Array<{
+          id: number;
+          filename: string;
+          source_system: string;
+          status: string;
+        }>;
+      }>("/uploads", {
         method: "POST",
         body: fd,
       });
       setUploadPct(100);
+      const vclaimPending = (res.uploaded || []).filter(
+        (b) =>
+          b.status === "siap_impor" &&
+          (b.source_system === "vclaim" || b.source_system === "vclaim_meninggal")
+      );
+      if (vclaimPending.length > 0) {
+        setSelectedFiles([]);
+        setPendingVclaimBatch({
+          id: vclaimPending[0].id,
+          filename: vclaimPending[0].filename,
+        });
+        setUploadSuccess(
+          vclaimPending.length === 1
+            ? `${res.count} file berhasil diunggah. File V-Claim perlu konfirmasi SEP duplikat sebelum diimpor.`
+            : `${res.count} file berhasil diunggah. ${vclaimPending.length} file V-Claim menunggu konfirmasi SEP duplikat; mulai dari ${vclaimPending[0].filename}.`
+        );
+        queryClient.invalidateQueries({ queryKey: ["uploads-history"] });
+        queryClient.invalidateQueries({ queryKey: ["validation-summary"] });
+        queryClient.invalidateQueries({ queryKey: ["validations"] });
+        queryClient.invalidateQueries({ queryKey: ["vclaim-visits"] });
+        return;
+      }
       setUploadSuccess(
         `${res.count} file berhasil diunggah dan sedang diproses otomatis.`
       );
@@ -1255,6 +1292,11 @@ export default function UploadPage() {
                               <p className={isSevereProblem ? "text-rose-800" : "text-amber-900"}>
                                 {aiAlert?.message || aiWarn}
                               </p>
+                              {aiAlert?.failed_seps && aiAlert.failed_seps.length > 0 && (
+                                <p className="font-mono text-[10px] text-rose-800">
+                                  No. SEP Gagal AI: {aiAlert.failed_seps.join(", ")}
+                                </p>
+                              )}
                               <button
                                 type="button"
                                 disabled={!aiStatus?.configured || retryBatchAiMutation.isPending}
@@ -1346,6 +1388,47 @@ export default function UploadPage() {
                     Ya, Rollback Batch Ini
                   </>
                 )}
+              </button>
+            </div>
+          </div>
+        )}
+      </AccessibleOverlay>
+
+      <AccessibleOverlay
+        open={pendingVclaimBatch !== null}
+        onClose={() => setPendingVclaimBatch(null)}
+        title="Konfirmasi Impor V-Claim"
+        subtitle={pendingVclaimBatch ? pendingVclaimBatch.filename : ""}
+        maxWidthClass="max-w-xl"
+      >
+        {pendingVclaimBatch && (
+          <div className="space-y-4 text-sm text-slate-700">
+            <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs leading-relaxed text-amber-950">
+              <div className="font-bold">File V-Claim belum diimpor</div>
+              <p className="mt-1">
+                Untuk melindungi data koding/rekam medis, impor V-Claim harus melewati
+                pemeriksaan SEP duplikat. Di langkah berikutnya Anda dapat memilih
+                <strong> Timpa Data Lama</strong> atau <strong>Lewati SEP Duplikat</strong>.
+              </p>
+            </div>
+            <div className="flex flex-wrap justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPendingVclaimBatch(null)}
+                className="min-h-[38px] rounded-lg border border-slate-300 bg-white px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Nanti
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const id = pendingVclaimBatch.id;
+                  setPendingVclaimBatch(null);
+                  router.push(`/vclaim/import?batch_id=${id}`);
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-bpjs-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-bpjs-700"
+              >
+                Lanjut Konfirmasi
               </button>
             </div>
           </div>

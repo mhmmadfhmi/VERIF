@@ -26,6 +26,7 @@ from app.services.audit_service import log_audit
 from app.services.coding_helper import (
     build_koding_entry,
     filter_mr_by_date_range,
+    is_vital_signs_tindakan_text,
     normalize_clinical_diagnosis_text,
     resolve_mr_dates,
     suggest_icd10_for_text,
@@ -1033,6 +1034,7 @@ def _expand_excel_rows_for_entry(
     include_sitb: bool = False,
     include_tono: bool = False,
     include_echo: bool = False,
+    include_spiro: bool = False,
 ) -> List[Dict[str, Any]]:
     """Build Excel rows per SEP (Konsul split per clinic) with joined diagnosa/ICD-10 and tindakan/ICD-9."""
     poli_list = entry.get("poliklinik") or []
@@ -1106,13 +1108,16 @@ def _expand_excel_rows_for_entry(
     seen_tind = set()
     for t in all_tinds:
         name = str(t.get("tindakan") or "").strip()
+        row_codes = _split_code_items(t.get("icd9"))
+        if (name and is_vital_signs_tindakan_text(name)) or (row_codes and all(c == "89.10" for c in row_codes)):
+            continue
         if name:
             key = re.sub(r"\s+", " ", name.lower())
             if key not in seen_tind:
                 seen_tind.add(key)
                 tind_names.append(name)
-        for c in _split_code_items(t.get("icd9")):
-            if c == "89.07":
+        for c in row_codes:
+            if c in {"89.07", "89.10"}:
                 continue
             if c not in tind_codes:
                 tind_codes.append(c)
@@ -1172,6 +1177,8 @@ def _expand_excel_rows_for_entry(
         row_dict["Tonometri"] = str(entry.get("tonometri") or "").strip()
     if include_echo:
         row_dict["Echo"] = str(entry.get("echo") or "").strip()
+    if include_spiro:
+        row_dict["Spirometri"] = str(entry.get("spiro") or "").strip()
     row_dict["Status Export"] = export_status
 
     return [row_dict]
@@ -1403,6 +1410,7 @@ def _export_koding_excel(
     has_any_sitb = any(str(e.get("no_sitb") or "").strip() for _, e in exported_pairs)
     has_any_tono = any(str(e.get("tonometri") or "").strip() for _, e in exported_pairs)
     has_any_echo = any(str(e.get("echo") or "").strip() for _, e in exported_pairs)
+    has_any_spiro = any(str(e.get("spiro") or "").strip() for _, e in exported_pairs)
 
     rows: List[Dict[str, Any]] = []
     sep_row_spans: List[tuple[int, int, List[Dict[str, Any]]]] = []
@@ -1420,6 +1428,7 @@ def _export_koding_excel(
             include_sitb=has_any_sitb,
             include_tono=has_any_tono,
             include_echo=has_any_echo,
+            include_spiro=has_any_spiro,
         )
         rows.extend(sep_rows)
         end_excel_row = cur_excel_row + len(sep_rows) - 1

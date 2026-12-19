@@ -535,6 +535,120 @@ def test_vclaim_kunjungan_csv_upload_mapping_and_visits(client: TestClient):
     assert items_ri[0]["no_rm"] == "12345"
 
 
+def test_vclaim_duplicate_sep_confirmation_skip_and_overwrite(client: TestClient):
+    tok = _login(client, "admin", "admin123")
+    headers = {"Authorization": f"Bearer {tok}"}
+    per = "2026-09"
+    sep = "0290R0270926V900101"
+    try:
+        csv1 = (
+            "NOSEP,TGLSEP,RIRJ,NOKARTU,MR,NAMAPESERTA,DIAGNOSA,POLI\n"
+            f"{sep},2026-09-01,RJ,000111***0001,777,PASIEN LAMA,A09.0,IGD\n"
+        ).encode("utf-8")
+        up1 = client.post(
+            "/uploads",
+            data={"periode": per, "source_system": "vclaim", "auto_process": "true"},
+            files={"files": ("dup1.csv", csv1, "text/csv")},
+            headers=headers,
+        )
+        assert up1.status_code == 200, up1.text
+        b1 = up1.json()["uploaded"][0]
+        # Auto-process is blocked for V-Claim until the user confirms import
+        assert b1["status"] == "siap_impor"
+        prev1 = client.post(
+            f"/vclaim/preview-mapping/{b1['id']}",
+            json={"password": ""},
+            headers=headers,
+        ).json()
+        dmap = prev1["detected_mapping"]
+        imp1 = client.post(
+            "/vclaim/import",
+            json={"batch_id": b1["id"], "column_mapping": dmap},
+            headers=headers,
+        )
+        assert imp1.status_code == 200, imp1.text
+        assert imp1.json()["success_rows"] == 1
+
+        # Second upload with same SEP -> duplicate check must flag it
+        csv2 = (
+            "NOSEP,TGLSEP,RIRJ,NOKARTU,MR,NAMAPESERTA,DIAGNOSA,POLI\n"
+            f"{sep},2026-09-02,RJ,000111***0001,888,PASIEN BARU,A09.1,POLI BARU\n"
+        ).encode("utf-8")
+        up2 = client.post(
+            "/uploads",
+            data={"periode": per, "source_system": "vclaim", "auto_process": "false"},
+            files={"files": ("dup2.csv", csv2, "text/csv")},
+            headers=headers,
+        )
+        assert up2.status_code == 200, up2.text
+        b2 = up2.json()["uploaded"][0]
+        prev2 = client.post(
+            f"/vclaim/preview-mapping/{b2['id']}",
+            json={"password": ""},
+            headers=headers,
+        ).json()
+        dmap2 = prev2["detected_mapping"]
+        chk = client.post(
+            f"/vclaim/check-duplicates/{b2['id']}",
+            json={"column_mapping": dmap2, "excel_password": ""},
+            headers=headers,
+        )
+        assert chk.status_code == 200, chk.text
+        body = chk.json()
+        assert body["duplicate_seps"] == 1
+        assert body["with_koding"] == 0
+        assert body["samples"][0]["no_sep"] == sep
+
+        # Skip: existing visit stays unchanged
+        imp_skip = client.post(
+            "/vclaim/import",
+            json={
+                "batch_id": b2["id"],
+                "column_mapping": dmap2,
+                "duplicate_action": "skip",
+            },
+            headers=headers,
+        )
+        assert imp_skip.status_code == 200, imp_skip.text
+        assert imp_skip.json()["success_rows"] == 0
+        rows = client.get(f"/vclaim/visits?search={sep}", headers=headers).json()["items"]
+        assert len(rows) == 1
+        assert rows[0]["nama_pasien"] == "PASIEN LAMA"
+        assert rows[0]["poli_tujuan"] == "IGD"
+
+        # Overwrite: existing visit replaced with new data
+        imp_ow = client.post(
+            "/vclaim/import",
+            json={
+                "batch_id": b2["id"],
+                "column_mapping": dmap2,
+                "duplicate_action": "overwrite",
+            },
+            headers=headers,
+        )
+        assert imp_ow.status_code == 200, imp_ow.text
+        assert imp_ow.json()["success_rows"] == 1
+        rows2 = client.get(f"/vclaim/visits?search={sep}", headers=headers).json()["items"]
+        assert len(rows2) == 1
+        assert rows2[0]["nama_pasien"] == "PASIEN BARU"
+        assert rows2[0]["poli_tujuan"] == "POLI BARU"
+    finally:
+        from app.database import SessionLocal
+        from app.models import UploadBatch, VclaimVisit
+
+        db = SessionLocal()
+        try:
+            db.query(VclaimVisit).filter(VclaimVisit.periode == per).delete(
+                synchronize_session=False
+            )
+            db.query(UploadBatch).filter(UploadBatch.periode == per).delete(
+                synchronize_session=False
+            )
+            db.commit()
+        finally:
+            db.close()
+
+
 def test_upload_deduplicates_by_unique_sep(client: TestClient):
     tok = _login(client, "admin", "admin123")
     headers = {"Authorization": f"Bearer {tok}"}
@@ -7785,6 +7899,26 @@ def test_simgos_kunjungan_import_and_monitoring_status(client: TestClient):
             headers=headers,
         )
         assert up_vc.status_code == 200, up_vc.text
+        vc_batch = up_vc.json()["uploaded"][0]
+        # V-Claim Excel/CSV must wait for duplicate-SEP confirmation, not auto-import
+        assert vc_batch["status"] == "siap_impor"
+        prev_vc = client.post(
+            f"/vclaim/preview-mapping/{vc_batch['id']}",
+            json={"password": ""},
+            headers=headers,
+        )
+        assert prev_vc.status_code == 200, prev_vc.text
+        imp_vc = client.post(
+            "/vclaim/import",
+            json={
+                "batch_id": vc_batch["id"],
+                "column_mapping": prev_vc.json()["detected_mapping"],
+                "duplicate_action": "overwrite",
+            },
+            headers=headers,
+        )
+        assert imp_vc.status_code == 200, imp_vc.text
+        assert imp_vc.json()["success_rows"] == 1
 
         # Check monitoring summary and statuses across all 4 SEPs
         res1 = client.get(f"/vclaim/visits?periode={per}", headers=headers)
@@ -7808,6 +7942,23 @@ def test_simgos_kunjungan_import_and_monitoring_status(client: TestClient):
         assert by_sep1[sep_vclaim]["no_kartu"] == "0000122693962"
         assert by_sep1[sep_vclaim]["poli_tujuan"] == "Poli Penyakit Dalam"
         assert by_sep1[sep_vclaim]["sumber_import"] == "simgos+vclaim"
+
+        # Poli filter: dropdown options come from unfiltered base set, filter narrows rows
+        assert b1["available_polis"] == [
+            "Instalasi Rehab Medik",
+            "Poli Jantung",
+            "Poli Penyakit Dalam",
+            "Poli Saraf",
+        ]
+        r_poli = client.get(
+            f"/vclaim/visits?periode={per}&poli=Poli Penyakit Dalam",
+            headers=headers,
+        )
+        assert r_poli.status_code == 200, r_poli.text
+        bp = r_poli.json()
+        assert {it["no_sep"] for it in bp["items"]} == {sep_vclaim}
+        assert bp["summary"]["total"] == 1
+        assert bp["available_polis"] == b1["available_polis"]
 
         # 6. Status filters return exact subsets while keeping summary intact
         for st_val, expected_sep in [
@@ -8168,6 +8319,32 @@ def test_anti_merge_diagnosa_split_and_2poli_preservation(client: TestClient):
         db.query(MedicalRecordCheck).filter(MedicalRecordCheck.no_sep.in_(test_seps)).delete(synchronize_session=False)
         db.commit()
         db.close()
+
+
+def test_numbering_noise_and_vital_signs_excluded_from_ai_failures():
+    from app.services.ai_coder import _strip_icd9_doctor_note
+    from app.services.coding_helper import (
+        is_numbering_noise_text,
+        is_vital_signs_tindakan_text,
+        split_merged_diagnosa,
+    )
+
+    assert is_numbering_noise_text("(1.2)") is True
+    assert is_numbering_noise_text("(9)") is True
+    assert is_numbering_noise_text("TB PARU KLINIS") is False
+    assert (
+        split_merged_diagnosa("(1.2); TB PARU KLINIS; HIPOKALEMIA (2.89)")
+        == "TB PARU KLINIS ; HIPOKALEMIA (2.89)"
+    )
+
+    assert (
+        _strip_icd9_doctor_note(
+            "Mengukur Vital Sign (Tindakan Medis) ( dr.Hj. VIENNA ROSALINDA, Sp.JP(K), FIHA,FAsCC )"
+        )
+        == "Mengukur Vital Sign (Tindakan Medis)"
+    )
+    assert is_vital_signs_tindakan_text("Mengukur Vital Sign (Tindakan Medis)") is True
+    assert is_vital_signs_tindakan_text("Ekokardiografi") is False
 
 
 def test_fix_lbp_hnp_priority_rehab_icd9_pairing_and_collision_guards(client: TestClient):
@@ -8580,6 +8757,266 @@ def test_strict_5_principles_doctor_text_vol3_no_site_guessing_strict_im(client:
     assert suggest_icd10_for_text("DHF syok")[0]["kode"] == "A91.0"
     assert suggest_icd10_for_text("ACOS")[0]["kode"] == "J44.90"
     assert suggest_icd10_for_text("Fraktur kompresi lumbal")[0]["kode"] == "S32.00"
+
+
+def test_alo_combines_with_hf_chf_adhf_into_i501():
+    from app.database import SessionLocal
+    from app.models import MedicalRecordCheck
+    from app.services.ai_coder import validate_upload_batch_with_who
+    from app.services.coding_helper import build_koding_entry, suggest_icd10_for_text
+    from app.services.icd10 import get_icd10_service
+
+    # 1. Local rules map ALO / ALO/edem paru -> J81 (not R60.9), and PAD -> I73.9 (not M72.1 Knuckle pads)
+    assert suggest_icd10_for_text("ALO")[0]["kode"] == "J81"
+    assert suggest_icd10_for_text("ALO/edem paru")[0]["kode"] == "J81"
+    assert suggest_icd10_for_text("PAD")[0]["kode"] == "I73.9"
+    from app.services.ai_coder import _is_cross_chapter_collision_code
+    assert _is_cross_chapter_collision_code("PAD", "M72.1") is True
+
+    # 2. WHO check_combination_rules suggests I50.1 for J81 + I50.0 / I50.9
+    svc = get_icd10_service()
+    res = svc.suggest_batch([
+        {"diagnosis_text": "ADHF", "code": "I50.0"},
+        {"diagnosis_text": "ALO", "code": "J81"},
+    ])
+    assert any(cb.get("kode_gabungan") == "I50.1" for cb in res.get("saran_kode_gabungan") or [])
+
+    # 3. End-to-end validate_upload_batch_with_who combines ADHF/CHF/HF + ALO into I50.1
+    db = SessionLocal()
+    try:
+        db.query(MedicalRecordCheck).filter(
+            MedicalRecordCheck.no_sep == "0290R0271226V99888"
+        ).delete(synchronize_session=False)
+        mr = MedicalRecordCheck(
+            facility_id=1,
+            periode="2026-12",
+            no_sep="0290R0271226V99888",
+            nama_pasien="UJI ALO ADHF",
+            status="Lengkap",
+            extracted_metadata={
+                "poli_pdf": "Poli Jantung",
+                "pengkajian_medis": {"poli": "Poli Jantung", "diagnosis_a": "ADHF; ALO"},
+                "koding_override": {
+                    "diagnosa_rows": [
+                        {"poli": "Poli Jantung", "diagnosa": "ADHF", "icd10": "I50.0", "sumber": "ai"},
+                        {"poli": "Poli Jantung", "diagnosa": "ALO", "icd10": "J81", "sumber": "ai"},
+                    ],
+                    "tindakan_rows": [],
+                },
+            },
+        )
+        db.add(mr)
+        db.commit()
+        validate_upload_batch_with_who(db, facility_id=1, upload_batch_id=None, records_override=[mr])
+        db.commit()
+
+        entry = build_koding_entry(mr, include_db_saran=False)
+        assert [d["icd10"] for d in entry["diagnosa_rows"]] == ["I50.1"]
+        combos = ((mr.extracted_metadata or {}).get("koding_override") or {}).get("kaidah_kasus_icd10", {}).get("kode_gabungan_diterapkan") or []
+        assert any(cb.get("kode_gabungan") == "I50.1" for cb in combos)
+    finally:
+        db.query(MedicalRecordCheck).filter(
+            MedicalRecordCheck.no_sep == "0290R0271226V99888"
+        ).delete(synchronize_session=False)
+        db.commit()
+        db.close()
+
+
+def test_strict_cardiology_guards_chf_ckd_and_ppok_spiro():
+    from app.services.ai_coder import _is_cross_chapter_collision_code, validate_entry_with_who_case_rules
+    from app.services.coding_helper import suggest_icd10_for_text
+    from app.services.icd10 import get_icd10_service
+
+    # 1. Cross-chapter collision guards & deterministic cardiology/hospital mappings
+    expected = [
+        ("CCS", "I25.1", "D47.1"),
+        ("HEPATITIS B", "B18.1", "A06.4"),
+        ("AFRVR", "I48", "I49.0"),
+        ("PVC", "I49.3", "I49.2"),
+        ("Efusi pleura D", "J90", "I31.3"),
+        ("renal cyst dextra", "N28.1", "E27.8"),
+        ("MS MO", "I05.0", "I45.9"),
+        ("DEMAM TIFOID", "A01.0", "R50.9"),
+        ("Congestive Hepatopathy", "K76.1", "I87.8"),
+    ]
+    for diag, want_code, bad_code in expected:
+        assert _is_cross_chapter_collision_code(diag, bad_code) is True
+        assert _is_cross_chapter_collision_code(diag, want_code) is False
+        sugg = suggest_icd10_for_text(diag, use_ref_fallback=True)
+        assert sugg and sugg[0]["kode"] == want_code, f"{diag}: got {sugg}"
+
+    # 2. CHF + CKD -> I13.0, CHF + CKD st 5 -> I13.2
+    svc = get_icd10_service()
+    res_non_st5 = svc.suggest_batch([
+        {"diagnosis_text": "CHF", "code": "I50.0"},
+        {"diagnosis_text": "CKD", "code": "N18.9"},
+    ])
+    combos_non_st5 = [c["kode_gabungan"] for c in res_non_st5.get("saran_kode_gabungan") or []]
+    assert "I13.0" in combos_non_st5 and "I13.2" not in combos_non_st5
+
+    res_st5 = svc.suggest_batch([
+        {"diagnosis_text": "CHF", "code": "I50.0"},
+        {"diagnosis_text": "CKD st 5", "code": "N18.5"},
+    ])
+    combos_st5 = [c["kode_gabungan"] for c in res_st5.get("saran_kode_gabungan") or []]
+    assert "I13.2" in combos_st5
+
+    # 3. PPOK without Spirometri -> Z03.8 (ignoring Spironolactone), with Spirometri -> J44.9
+    entry_no_spiro = {
+        "diagnosa_rows": [{"poli": "Poli Paru", "diagnosa": "PPOK", "icd10": "J44.9", "sumber": "ai"}],
+        "tindakan_rows": [],
+    }
+    validate_entry_with_who_case_rules(
+        entry_no_spiro,
+        clinical_context="Rencana terapi: SPIRONOLACTONE 25 mg",
+        meta={"penunjang_info": {"spirometri": ""}},
+    )
+    assert entry_no_spiro["diagnosa_rows"][0]["icd10"] == "Z03.8"
+
+    entry_with_spiro = {
+        "diagnosa_rows": [{"poli": "Poli Paru", "diagnosa": "PPOK", "icd10": "J44.9", "sumber": "ai"}],
+        "tindakan_rows": [],
+    }
+    validate_entry_with_who_case_rules(
+        entry_with_spiro,
+        clinical_context="SPIROMETRI 10 OKT 27; FVC 30.6; FEV1 17.9",
+        meta={"penunjang_info": {"spirometri": "FEV1 17.9%"}},
+    )
+    assert entry_with_spiro["diagnosa_rows"][0]["icd10"] == "J44.9"
+
+
+def test_spiro_export_hide_8910_lab_icd9_and_hhd_alo_combos():
+    from app.routers.koding import _expand_excel_rows_for_entry
+    from app.services.coding_helper import suggest_icd9_for_text
+    from app.services.icd10 import get_icd10_service
+
+    # 1. ICD-9 Laboratorium rules
+    assert suggest_icd9_for_text("Pemeriksaan Darah Lengkap")[0]["kode"] == "90.59"
+    assert suggest_icd9_for_text("Pemeriksaan Urin Rutin")[0]["kode"] == "91.39"
+    assert suggest_icd9_for_text("Pemeriksaan BTA Sputum")[0]["kode"] == "90.49"
+    assert suggest_icd9_for_text("Pemeriksaan Feces Rutin")[0]["kode"] == "90.99"
+
+    # 2. Excel export includes Spirometri when present and hides 89.10 / Pengukuran tanda vital
+    entry = {
+        "periode": "2026-12",
+        "no_sep": "0290R0271226V99999",
+        "no_rm": "123456",
+        "diagnosa_rows": [{"poli": "Poli Paru", "diagnosa": "PPOK", "icd10": "J44.9"}],
+        "tindakan_rows": [
+            {"poli": "Poli Paru", "tindakan": "Pengukuran tanda vital", "icd9": "89.10"},
+            {"poli": "Poli Paru", "tindakan": "Spirometry", "icd9": "89.37"},
+        ],
+        "spiro": "FEV1 55% FVC 70%",
+    }
+    rows = _expand_excel_rows_for_entry(1, entry, include_spiro=True)
+    assert len(rows) == 1
+    assert rows[0]["Spirometri"] == "FEV1 55% FVC 70%"
+    assert "89.10" not in rows[0]["Kode ICD-9"]
+    assert "Pengukuran tanda vital" not in rows[0]["Tindakan"]
+    assert "89.37" in rows[0]["Kode ICD-9"]
+
+    # 3. Combination rules for HT+HHD, HHD+CHF, I11.0+ALO, I13.0+CKD+ALO
+    svc = get_icd10_service()
+    r_ht_hhd = svc.suggest_batch([{"diagnosis_text": "HT", "code": "I10"}, {"diagnosis_text": "HHD", "code": "I11.9"}])
+    assert "I11.9" in [c["kode_gabungan"] for c in r_ht_hhd.get("saran_kode_gabungan") or []]
+
+    r_hhd_chf = svc.suggest_batch([{"diagnosis_text": "HHD", "code": "I11.9"}, {"diagnosis_text": "CHF", "code": "I50.0"}])
+    assert "I11.0" in [c["kode_gabungan"] for c in r_hhd_chf.get("saran_kode_gabungan") or []]
+
+    r_i11_alo = svc.suggest_batch([{"diagnosis_text": "CHF ; HT", "code": "I11.0"}, {"diagnosis_text": "ALO", "code": "J81"}])
+    assert "I11.0" in [c["kode_gabungan"] for c in r_i11_alo.get("saran_kode_gabungan") or []]
+
+    r_i13_alo = svc.suggest_batch([
+        {"diagnosis_text": "CHF ; HT", "code": "I13.0"},
+        {"diagnosis_text": "CKD", "code": "N18.9"},
+        {"diagnosis_text": "ALO", "code": "J81"},
+    ])
+    assert "I13.0" in [c["kode_gabungan"] for c in r_i13_alo.get("saran_kode_gabungan") or []]
+
+
+def test_post_stroke_defaults_to_i69_3_except_haemorrhage():
+    from app.services.ai_coder import _is_cross_chapter_collision_code, validate_entry_with_who_case_rules
+    from app.services.coding_helper import suggest_icd10_for_text
+
+    assert suggest_icd10_for_text("Post stroke")[0]["kode"] == "I69.3"
+    assert suggest_icd10_for_text("Sequele Stroke")[0]["kode"] == "I69.3"
+    assert suggest_icd10_for_text("Post ICH")[0]["kode"] == "I69.1"
+    assert _is_cross_chapter_collision_code("Post stroke", "I69.4") is True
+
+    entry = {
+        "diagnosa_rows": [{"poli": "Poli Saraf", "diagnosa": "Post Stroke", "icd10": "I69.4", "sumber": "ai"}],
+        "tindakan_rows": [],
+    }
+    validate_entry_with_who_case_rules(entry)
+    assert entry["diagnosa_rows"][0]["icd10"] == "I69.3"
+
+
+def test_spiro_6_month_calendar_rule_and_clean_display():
+    from app.services.ai_coder import validate_entry_with_who_case_rules
+    from app.services.coding_helper import extract_spiro_display, has_spirometri_evidence
+
+    # 1. Clean display extraction (stops before VC/FEV1 metrics)
+    disp = extract_spiro_display(
+        clinical_context="S: sesak; SPIRO BLN JULI 24 - JAN 25 - juli 25 - mrt 26: VC: 70,2; FEV1: 81,2"
+    )
+    assert disp == "BLN JULI 24 - JAN 25 - juli 25 - mrt 26"
+
+    # 2. 6-month rule by calendar month (not day count): 29 Jan -> 1 Jul = 6 months -> expired (Z03.8)
+    meta_jan = {"penunjang_info": {"spirometri": "29 jan"}, "tgl_sep": "2026-07-01"}
+    assert has_spirometri_evidence(meta=meta_jan, sep_date_iso="2026-07-01") is False
+    e_expired = {
+        "diagnosa_rows": [{"poli": "Poli Paru", "diagnosa": "PPOK", "icd10": "J44.9", "sumber": "ai"}],
+        "tindakan_rows": [],
+        "tgl_sep": "2026-07-01",
+    }
+    validate_entry_with_who_case_rules(e_expired, meta=meta_jan)
+    assert e_expired["diagnosa_rows"][0]["icd10"] == "Z03.8"
+
+    # 3. 29 Jan -> 30 Jun = 5 months (< 6) -> still valid (J44.9)
+    meta_jun = {"penunjang_info": {"spirometri": "29 jan"}, "tgl_sep": "2026-06-30"}
+    assert has_spirometri_evidence(meta=meta_jun, sep_date_iso="2026-06-30") is True
+    e_valid = {
+        "diagnosa_rows": [{"poli": "Poli Paru", "diagnosa": "PPOK", "icd10": "J44.9", "sumber": "ai"}],
+        "tindakan_rows": [],
+        "tgl_sep": "2026-06-30",
+    }
+    validate_entry_with_who_case_rules(e_valid, meta=meta_jun)
+    assert e_valid["diagnosa_rows"][0]["icd10"] == "J44.9"
+
+    # 4. Multi-date string: latest 'okt 26' vs '2026-12-07' -> 2 months -> valid
+    meta_okt = {"penunjang_info": {"spirometri": "BLN SEPT 24 - MRT 25 - OKT 25 - APRIL 26 - okt 26"}, "tgl_sep": "2026-12-07"}
+    assert has_spirometri_evidence(meta=meta_okt, sep_date_iso="2026-12-07") is True
+
+    # 5. R51 -> R51.0 (IM) unification
+    e_r51 = {
+        "diagnosa_rows": [{"poli": "Poli Jantung", "diagnosa": "CEPHALGIA", "icd10": "R51", "sumber": "ai"}],
+        "tindakan_rows": [],
+    }
+    validate_entry_with_who_case_rules(e_r51)
+    assert e_r51["diagnosa_rows"][0]["icd10"] == "R51.0"
+
+
+def test_neuro_ec_pair_codes_both():
+    from app.services.ai_coder import validate_entry_with_who_case_rules
+    from app.services.coding_helper import split_neuro_ec_pair
+
+    assert split_neuro_ec_pair("Hemiparese sinistra e.c ICH") == ("Hemiparese sinistra", "ICH")
+    assert split_neuro_ec_pair("anemia ec ckd") is None  # Keep dagger-asterisk intact
+
+    e_ich = {
+        "diagnosa_rows": [{"poli": "Poli Saraf", "diagnosa": "Hemiparese sinistra e.c ICH", "icd10": "G81.9", "sumber": "ai"}],
+        "tindakan_rows": [],
+    }
+    validate_entry_with_who_case_rules(e_ich)
+    assert [d["icd10"] for d in e_ich["diagnosa_rows"]] == ["G81.9", "I61.9"]
+
+    e_dis = {
+        "diagnosa_rows": [{"poli": "Poli Rehab Medik", "diagnosa": "Disartria ec stroke fase kronik", "icd10": "R47.1", "sumber": "ai"}],
+        "tindakan_rows": [],
+    }
+    validate_entry_with_who_case_rules(e_dis)
+    assert [d["icd10"] for d in e_dis["diagnosa_rows"]] == ["R47.1", "I69.3"]
+
 
 
 

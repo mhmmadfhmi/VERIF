@@ -7,13 +7,18 @@ from sqlalchemy.orm import Session, defer
 
 from app.database import get_db
 from app.models import EklaimClaim, MedicalRecordCheck, UploadBatch, User, VclaimVisit
-from app.schemas import VclaimImportRequest, VclaimPreviewRequest
+from app.schemas import (
+    VclaimDuplicateCheckRequest,
+    VclaimImportRequest,
+    VclaimPreviewRequest,
+)
 from app.security import decrypt_file, require_roles
 from app.services.audit_service import log_audit
 from app.services.batch_processor import process_upload_batch
 from app.services.parsers import (
     VCLAIM_CANONICAL_FIELDS,
     detect_vclaim_column_mapping,
+    parse_vclaim_excel,
     read_vclaim_dataframe,
 )
 
@@ -86,6 +91,92 @@ def preview_vclaim_mapping_with_password(
     )
 
 
+@router.post("/check-duplicates/{batch_id}")
+def check_vclaim_duplicates(
+    batch_id: int,
+    payload: VclaimDuplicateCheckRequest,
+    current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    batch = db.query(UploadBatch).filter(
+        UploadBatch.id == batch_id,
+        UploadBatch.facility_id == current_user.facility_id,
+    ).first()
+    if not batch or batch.file_type not in {"excel", "csv"}:
+        raise HTTPException(status_code=404, detail="Batch Excel/CSV V-Claim tidak ditemukan.")
+
+    raw = decrypt_file(Path(batch.encrypted_path))
+    try:
+        visits, _errors, _mapping, _cols = parse_vclaim_excel(
+            raw,
+            batch.filename,
+            custom_mapping=payload.column_mapping,
+            password=payload.excel_password or "",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400, detail=f"Gagal membaca file Excel: {exc}"
+        ) from exc
+
+    by_sep: dict = {}
+    for v in visits:
+        sep = (v.get("no_sep") or "").strip()
+        if sep:
+            by_sep[sep] = v
+    seps = list(by_sep.keys())
+
+    existing_visit: dict = {}
+    existing_koding: set = set()
+    for i in range(0, len(seps), 500):
+        chunk = seps[i : i + 500]
+        for row in (
+            db.query(VclaimVisit.no_sep, VclaimVisit.nama_pasien, VclaimVisit.no_rm, VclaimVisit.poli_tujuan)
+            .filter(
+                VclaimVisit.facility_id == current_user.facility_id,
+                VclaimVisit.no_sep.in_(chunk),
+            )
+            .all()
+        ):
+            existing_visit[row[0]] = row
+        for (sep,) in (
+            db.query(MedicalRecordCheck.no_sep)
+            .filter(
+                MedicalRecordCheck.facility_id == current_user.facility_id,
+                MedicalRecordCheck.no_sep.in_(chunk),
+            )
+            .distinct()
+            .all()
+        ):
+            existing_koding.add(sep)
+
+    duplicate_seps = [s for s in seps if s in existing_visit]
+    with_koding = sum(1 for s in duplicate_seps if s in existing_koding)
+    max_samples = 25
+    samples = []
+    for sep in duplicate_seps[:max_samples]:
+        old = existing_visit[sep]
+        if old is None:
+            continue
+        samples.append(
+            {
+                "no_sep": sep,
+                "nama_pasien": old[1] or (by_sep[sep].get("nama_pasien") or ""),
+                "no_rm": old[2] or (by_sep[sep].get("no_rm") or ""),
+                "poli": old[3] or (by_sep[sep].get("poli_tujuan") or ""),
+                "in_koding": sep in existing_koding,
+            }
+        )
+    return {
+        "total_seps": len(seps),
+        "duplicate_seps": len(duplicate_seps),
+        "with_koding": with_koding,
+        "samples": samples,
+        "has_more": len(duplicate_seps) > max_samples,
+    }
+
+
 @router.post("/import")
 def import_vclaim(
     payload: VclaimImportRequest,
@@ -106,6 +197,7 @@ def import_vclaim(
         custom_mapping=payload.column_mapping,
         auto_validate=True,
         excel_password=payload.excel_password or "",
+        duplicate_action=payload.duplicate_action or "overwrite",
     )
     if res.get("status") == "gagal":
         raise HTTPException(
@@ -177,8 +269,6 @@ def list_vclaim_visits(
             base_q = base_q.filter(VclaimVisit.jenis_pelayanan.in_(["RJ", "Rawat Jalan"]))
         else:
             base_q = base_q.filter(VclaimVisit.jenis_pelayanan == jp)
-    if poli and poli != "all":
-        base_q = base_q.filter(VclaimVisit.poli_tujuan.ilike(f"%{poli.strip()}%"))
     if search:
         like = f"%{search.strip()}%"
         base_q = base_q.filter(
@@ -190,6 +280,19 @@ def list_vclaim_visits(
                 VclaimVisit.poli_tujuan.ilike(like),
             )
         )
+    available_polis = sorted(
+        {
+            str(p).strip()
+            for (p,) in base_q.with_entities(VclaimVisit.poli_tujuan)
+            .filter(VclaimVisit.poli_tujuan.isnot(None), VclaimVisit.poli_tujuan != "")
+            .distinct()
+            .all()
+            if p and str(p).strip()
+        },
+        key=lambda s: s.lower(),
+    )
+    if poli and poli != "all":
+        base_q = base_q.filter(VclaimVisit.poli_tujuan.ilike(f"%{poli.strip()}%"))
 
     in_eklaim_cond = exists().where(
         and_(
@@ -358,5 +461,6 @@ def list_vclaim_visits(
     return {
         "total": total,
         "summary": summary,
+        "available_polis": available_polis,
         "items": items,
     }

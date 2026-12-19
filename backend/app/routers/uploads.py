@@ -183,6 +183,15 @@ async def upload_files(
             else:
                 eff_source = "dokumen"
 
+        # Excel/CSV V-Claim must go through duplicate-SEP confirmation before import,
+        # because overwriting a visit also affects its koding/medical-record link.
+        needs_vclaim_confirmation = (
+            auto_process
+            and file_type in {"excel", "csv"}
+            and eff_source == "vclaim"
+        )
+        should_auto_process = auto_process and not needs_vclaim_confirmation
+
         safe_name = sanitize_filename(filename, fallback=f"upload{ext}")
         safe_periode = re.sub(r"[^0-9A-Za-z_-]", "_", periode or "")[:20] or "periode"
         enc_name = f"{safe_periode}_{uuid.uuid4().hex}{ext}.enc"
@@ -201,14 +210,14 @@ async def upload_files(
             periode=periode,
             file_size=len(raw_bytes),
             encrypted_path=str(dest_path),
-            status="antrean" if auto_process else "siap_impor",
-            progress=10 if auto_process else 0,
+            status="antrean" if should_auto_process else "siap_impor",
+            progress=10 if should_auto_process else 0,
         )
         db.add(batch)
         db.commit()
         db.refresh(batch)
 
-        if auto_process:
+        if should_auto_process:
             if settings.USE_CELERY:
                 from app.celery_app import process_upload_batch_task
                 process_upload_batch_task.delay(

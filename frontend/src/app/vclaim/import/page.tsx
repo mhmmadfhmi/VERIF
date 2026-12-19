@@ -1,12 +1,12 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Eye, EyeOff, FileSpreadsheet, Lock, UploadCloud } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
-import { Card } from "@/components/ui/Primitives";
+import { AccessibleOverlay, Card } from "@/components/ui/Primitives";
 
 interface PreviewMappingRes {
   batch_id: number;
@@ -19,6 +19,22 @@ interface PreviewMappingRes {
   preview_rows: Array<Record<string, string>>;
   total_rows: number;
 }
+
+interface DuplicateInfoRes {
+  total_seps: number;
+  duplicate_seps: number;
+  with_koding: number;
+  samples: Array<{
+    no_sep: string;
+    nama_pasien: string;
+    no_rm: string;
+    poli: string;
+    in_koding: boolean;
+  }>;
+  has_more: boolean;
+}
+
+type DuplicateAction = "overwrite" | "skip";
 
 const FIELD_LABELS: Record<string, string> = {
   no_sep: "No. SEP (Wajib)",
@@ -55,13 +71,48 @@ export default function VclaimImportPage() {
   const [preview, setPreview] = useState<PreviewMappingRes | null>(null);
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
+  const [duplicateInfo, setDuplicateInfo] = useState<DuplicateInfoRes | null>(null);
   const [importResult, setImportResult] = useState<{
     success_rows: number;
     error_rows: number;
   } | null>(null);
   const [errMsg, setErrMsg] = useState("");
+  const [autoLoading, setAutoLoading] = useState(false);
+  const autoLoadedRef = useRef(false);
 
   const canEdit = user?.role === "admin";
+
+  useEffect(() => {
+    if (autoLoadedRef.current) return;
+    autoLoadedRef.current = true;
+    const batchParam = new URLSearchParams(window.location.search).get("batch_id");
+    const batchId = Number(batchParam);
+    if (!batchParam || !Number.isFinite(batchId) || batchId <= 0) return;
+    setUploadedBatchId(batchId);
+    setAutoLoading(true);
+    setErrMsg("");
+    (async () => {
+      try {
+        const prev = await apiFetch<PreviewMappingRes>(
+          `/vclaim/preview-mapping/${batchId}`,
+          {
+            method: "POST",
+            body: JSON.stringify({ password: "" }),
+          }
+        );
+        setPreview(prev);
+        setMapping(prev.detected_mapping);
+      } catch (err) {
+        setErrMsg(
+          err instanceof Error
+            ? err.message
+            : "Gagal memuat pratinjau file V-Claim"
+        );
+      } finally {
+        setAutoLoading(false);
+      }
+    })();
+  }, []);
 
   async function handleAnalyzeExcel(e: React.FormEvent) {
     e.preventDefault();
@@ -107,6 +158,36 @@ export default function VclaimImportPage() {
     setLoading(true);
     setErrMsg("");
     try {
+      const dup = await apiFetch<DuplicateInfoRes>(
+        `/vclaim/check-duplicates/${preview.batch_id}`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            column_mapping: mapping,
+            excel_password: excelPassword || "",
+          }),
+        }
+      );
+      if (dup.duplicate_seps > 0) {
+        setDuplicateInfo(dup);
+        setLoading(false);
+        return;
+      }
+      await runImport("overwrite");
+    } catch (err) {
+      setErrMsg(
+        err instanceof Error ? err.message : "Gagal memeriksa SEP duplikat"
+      );
+      setLoading(false);
+    }
+  }
+
+  async function runImport(action: DuplicateAction) {
+    if (!preview) return;
+    setLoading(true);
+    setErrMsg("");
+    setDuplicateInfo(null);
+    try {
       const res = await apiFetch<{ success_rows: number; error_rows: number }>(
         "/vclaim/import",
         {
@@ -115,6 +196,7 @@ export default function VclaimImportPage() {
             batch_id: preview.batch_id,
             column_mapping: mapping,
             excel_password: excelPassword || "",
+            duplicate_action: action,
           }),
         }
       );
@@ -223,6 +305,15 @@ export default function VclaimImportPage() {
               </div>
             </div>
           </div>
+
+          {autoLoading && (
+            <div
+              role="status"
+              className="rounded-lg border border-bpjs-200 bg-bpjs-50 px-3 py-2 text-sm text-bpjs-900"
+            >
+              Memuat pratinjau file V-Claim yang baru diunggah...
+            </div>
+          )}
 
           {errMsg && (
             <div
@@ -363,6 +454,98 @@ export default function VclaimImportPage() {
           )}
         </Card>
       )}
+      <AccessibleOverlay
+        open={Boolean(duplicateInfo)}
+        onClose={() => {
+          if (!loading) setDuplicateInfo(null);
+        }}
+        title="SEP Duplikat Terdeteksi"
+        subtitle="Data kunjungan dengan No. SEP ini sudah ada di database."
+        maxWidthClass="max-w-2xl"
+      >
+        {duplicateInfo && (
+          <div className="space-y-4">
+            <div
+              role="alert"
+              className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+            >
+              <p className="font-semibold">
+                {duplicateInfo.duplicate_seps.toLocaleString("id-ID")} dari{" "}
+                {duplicateInfo.total_seps.toLocaleString("id-ID")} SEP di file sudah ada.
+              </p>
+              <p className="mt-1 text-xs">
+                {duplicateInfo.with_koding > 0
+                  ? `${duplicateInfo.with_koding.toLocaleString("id-ID")} SEP di antaranya sudah memiliki data koding/rekam medis. `
+                  : ""}
+                Menimpa data akan mengganti isi kunjungan dengan data Excel, data koding yang
+                sudah ada tetap tersimpan. Melewati duplikat akan mempertahankan data lama.
+              </p>
+            </div>
+
+            <div className="max-h-64 overflow-auto rounded-lg border border-slate-200">
+              <table className="w-full text-left text-xs">
+                <thead className="sticky top-0 bg-slate-50 text-slate-700">
+                  <tr>
+                    <th className="px-3 py-2">No. SEP</th>
+                    <th className="px-3 py-2">Nama</th>
+                    <th className="px-3 py-2">No. RM</th>
+                    <th className="px-3 py-2">Poli</th>
+                    <th className="px-3 py-2">Koding</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {duplicateInfo.samples.map((s) => (
+                    <tr key={s.no_sep}>
+                      <td className="whitespace-nowrap px-3 py-1.5 font-mono text-slate-800">
+                        {s.no_sep}
+                      </td>
+                      <td className="px-3 py-1.5 text-slate-800">{s.nama_pasien || "-"}</td>
+                      <td className="px-3 py-1.5 font-mono text-slate-700">{s.no_rm || "-"}</td>
+                      <td className="px-3 py-1.5 text-slate-700">{s.poli || "-"}</td>
+                      <td className="px-3 py-1.5 text-slate-700">
+                        {s.in_koding ? "Ada" : "-"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {duplicateInfo.has_more && (
+              <p className="text-xs text-slate-600">
+                Menampilkan {duplicateInfo.samples.length} SEP pertama dari{" "}
+                {duplicateInfo.duplicate_seps.toLocaleString("id-ID")} duplikat.
+              </p>
+            )}
+
+            <div className="flex flex-wrap justify-end gap-2 border-t border-slate-200 pt-3">
+              <button
+                type="button"
+                onClick={() => setDuplicateInfo(null)}
+                disabled={loading}
+                className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 sm:min-h-0"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => runImport("skip")}
+                disabled={loading}
+                className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50 sm:min-h-0"
+              >
+                {loading ? "Memproses..." : "Lewati SEP Duplikat"}
+              </button>
+              <button
+                type="button"
+                onClick={() => runImport("overwrite")}
+                disabled={loading}
+                className="min-h-[44px] rounded-lg bg-bpjs-600 px-4 py-2 text-sm font-semibold text-white hover:bg-bpjs-700 disabled:opacity-50 sm:min-h-0"
+              >
+                {loading ? "Memproses..." : "Timpa Data Lama"}
+              </button>
+            </div>
+          </div>
+        )}
+      </AccessibleOverlay>
     </div>
   );
 }
